@@ -1,0 +1,33 @@
+h12_train: provenance and licences
+
+Code
+- h12_train's own code (src/, tests/) is part of this repository and under its terms.
+- SuperMimic (third_party/supermimic, HybridRobotics) and mjlab (third_party/mjlab_research,
+  HybridRobotics' fork of mjlab) are Apache License 2.0. They are git submodules, used
+  unmodified; h12_train subclasses and wraps them. marl/representation.py's
+  build_world_model mirrors supermimic.runners.supermimic_runner.build_world_model, and
+  tasks.py's h12_sensor_actor_group mirrors supermimic's _sensor_actor_group (Apache-2.0).
+- GMR (third_party/GMR, General Motion Retargeting, Yanjie Ze) is MIT; the repository's
+  tools/amass uses it to retarget AMASS to the H1-2. h12_train does not import it.
+
+Robot model
+- src/h12_train/robot/xmls/h1_2_magpie.xml and its meshes (xmls/assets/) are derived
+  from the Correll Lab's CL_Assets (third_party/CL_Assets: mujoco_assets/h1_2_handless.xml,
+  mujoco_assets/h1_2_magpie.xml and meshes/h1_2/), whose H1-2 model comes from Unitree
+  Robotics' H1-2 description. CL_Assets has no licence file in this checkout; its terms,
+  and Unitree's for the H1-2 description and meshes, govern these files.
+  xmls/README.md states how the MJCF was derived.
+- The gains, limits and estop ratios in robot/h12_constants.py are transcribed from the
+  GOLEM stack's configuration (golem_safety, golem_lowerbody_rl, golem_upper_ik).
+
+Motion data
+- No motion data is shipped. The tests generate their clips procedurally
+  (tests/conftest.py) and write their own synthetic SOMA CSV.
+- clips.read_soma_csv reads the CSV layout of NVIDIA's soma-retargeter. Its sample
+  motions (BONES-SEED) are under the NVIDIA Sample Data Evaluation License and are not
+  redistributable; do not commit them or anything retargeted from them.
+- Clips, motions and run directories under data/ derived from AMASS (and the SMPL /
+  SMPL-X body models it uses) inherit AMASS's and SMPL-X's licence terms: non-commercial
+  research use, no redistribution. The same holds for the policies, world models and
+  exports trained on them (data/runs/*): do not redistribute them or use them
+  commercially.

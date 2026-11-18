@@ -1,3 +1,12 @@
 [submodule "third_party/CL_Assets"]
 	path = third_party/CL_Assets
 	url = git@github.com:correlllab/CL_Assets.git
+[submodule "third_party/supermimic"]
+	path = third_party/supermimic
+	url = https://github.com/HybridRobotics/supermimic.git
+[submodule "third_party/mjlab_research"]
+	path = third_party/mjlab_research
+	url = https://github.com/HybridRobotics/mjlab_research.git
+[submodule "third_party/GMR"]
+	path = third_party/GMR
+	url = https://github.com/YanjieZe/GMR.git

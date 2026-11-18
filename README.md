@@ -93,6 +93,28 @@ ones are deleted, not kept beside it. `logs/deploy_baselines/mid360v2` keeps the
 with, for the bag replays. The node runs at the policy's `control_dt` and reads the gains, stance, action scales, command
 filter and ranges from `export.yaml`.
 
+## SuperMimic (MuJoCo, mjlab)
+
+A separate track, outside Isaac Lab: two-agent SuperMimic training of the H1-2 on retargeted motion
+(`docs/supermimic/plan.md`). `h12_train/` is its uv project (`h12_train/README.md`); `tools/amass/` turns AMASS
+into H1-2 clips with GMR (`tools/amass/README.md`). Both use the submodules `third_party/supermimic`,
+`third_party/mjlab_research`, `third_party/GMR` and `third_party/CL_Assets`, and write to `data/`. From a fresh
+clone:
+
+```bash
+git lfs install
+git submodule update --init --recursive   # CL_Assets is an SSH URL: needs a GitHub SSH key with access to it
+python3 tools/amass/gmr_patch.py apply    # GMR's H1-2 gets the URDF shoulder-roll limits (idempotent)
+```
+
+and `uv` (https://docs.astral.sh/uv/), which builds each project's environment on its first `uv run`
+(`third_party/GMR` for `tools/amass`, `h12_train` for training). The GMR patch
+(`patches/gmr_h1_2_shoulder_roll_urdf_limit.patch`) narrows the shoulder roll inward to 0.19 rad, the H1-2 URDF's
+limit, so the retargeted arms stay off the torso; only the retarget stage needs it in GMR's working tree.
+
+AMASS and the SMPL-X body models are non-commercial licences: the pkls, clips, motions, reports and policies
+derived from them must not be committed or redistributed. `data/` is gitignored for that reason.
+
 ## Gotchas
 
 - One Isaac process at a time on the GPU; a small job beside training is fine if memory allows. "fail to launch kernel"

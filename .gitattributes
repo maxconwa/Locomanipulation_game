@@ -12,3 +12,6 @@
 *.hdf5 filter=lfs diff=lfs merge=lfs -text
 
 *.bat text eol=crlf
+
+# h12_train's H1-2 meshes
+h12_train/src/h12_train/robot/xmls/assets/*.STL filter=lfs diff=lfs merge=lfs -text

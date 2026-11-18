@@ -1,0 +1,51 @@
+# h12_train: the Unitree H1-2 as an mjlab entity, its tracking and SuperMimic tasks, and
+# the kinematic clip format with its conversion to mjlab motions.
+[build-system]
+requires = ["uv_build>=0.8.19,<0.9.0"]
+build-backend = "uv_build"
+
+[project]
+name = "h12_train"
+version = "0.1.0"
+description = "SuperMimic training for the Unitree H1-2."
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "mjlab",
+    "supermimic",
+    "numpy",
+    "scipy",
+    "mujoco-core",  # provides the `mujoco` module
+    "torch",
+    "tensordict",
+    "tyro",
+    "pyyaml",
+    "imageio",
+    "wandb",
+]
+
+# mjlab imports every package in this group when it is imported, so upstream scripts
+# (supermimic's train.py and play.py) see the H1-2 tasks when run from this environment.
+[project.entry-points."mjlab.tasks"]
+h12_train = "h12_train.tasks"
+
+# Both upstreams are git submodules in the repository's third_party/, installed editable.
+[tool.uv.sources]
+mjlab = { path = "../third_party/mjlab_research", editable = true }
+supermimic = { path = "../third_party/supermimic", editable = true }
+
+[dependency-groups]
+dev = ["pytest>=9.0.2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# -rs prints each skipped test's reason (a missing GOLEM checkout, GPU or H12_TEST_CLIP).
+addopts = "-rs"
+
+# supermimic's lint settings (ruff reads the nearest pyproject.toml).
+[tool.ruff]
+src = ["src"]
+indent-width = 2
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B"]
+ignore = ["B011"]
