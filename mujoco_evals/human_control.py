@@ -1,4 +1,4 @@
-"""Drive a checkpoint by hand in MuJoCo: walk it with the arrow keys, then switch to reaching and move its wrist
+"""Drive a checkpoint by hand in MuJoCo: walk it with WASDQE or the arrow keys, then switch to reaching and move its wrist
 targets with the keys or the mouse.
 
     python mujoco_evals/human_control.py [--checkpoint <run>/checkpoints/agent_<N>.pt] [--physics robocasa|isaac]
@@ -15,11 +15,16 @@ estimator as on the robot, or by the true motion with --odometry true).
 
     Enter             switch between walking and reaching
   walking
+    W / S             forward speed +- 0.1 m/s
+    A / D             sideways speed, left / right, +- 0.05 m/s
+    Q / E             turn left / right, yaw rate +- 0.1 rad/s
     Up / Down         forward speed +- 0.1 m/s (training range +-0.7)
     Left / Right      turn left / right, yaw rate +- 0.1 rad/s (+-0.5)
     Page Up / Down    sideways speed, left / right, +- 0.05 m/s (+-0.3)
     End               stop
   reaching (targets start at the rest pose, in the robot's heading frame at the switch)
+    W / S, A / D      targets forward / back, left / right 2 cm
+    E / Q             targets up / down 2 cm
     Up / Down         targets forward / back 2 cm
     Left / Right      targets left / right 2 cm
     Page Up / Down    targets up / down 2 cm (low targets make it squat)
@@ -29,6 +34,9 @@ estimator as on the robot, or by the true motion with --odometry true).
   always
     Home, Backspace   reset the robot (it also resets by itself 2 s after a fall)
     Ctrl + right-drag on the robot pushes it
+
+Each press is one step (held, the key repeats): the viewer reports presses, not releases. W, A, S, D, Q and E are
+also the viewer's own shortcuts (wireframe, shadows, ...); run() undoes those toggles every step.
 
 The overlay shows the command, the pelvis velocity averaged over one gait cycle, and while reaching each wrist's
 error to its target and how far the estimator has moved the command off it.
@@ -68,7 +76,13 @@ GAIT_OBS = slice(81, 83)           # the gait phase in both actors' observations
 RESET_AFTER_FALL_S = 2.0
 
 KEY = {"ENTER": 257, "KP_ENTER": 335, "BACKSPACE": 259, "INSERT": 260, "RIGHT": 262, "LEFT": 263, "DOWN": 264,
-       "UP": 265, "PAGE_UP": 266, "PAGE_DOWN": 267, "HOME": 268, "END": 269}           # GLFW key codes
+       "UP": 265, "PAGE_UP": 266, "PAGE_DOWN": 267, "HOME": 268, "END": 269,
+       "W": 87, "A": 65, "S": 83, "D": 68, "Q": 81, "E": 69}                            # GLFW key codes
+# the viewer's shortcuts on those letters, held at their launch values: Q camera, E equality, A auto connect,
+# D static body (mjtVisFlag) and S shadow, W wireframe (mjtRndFlag)
+SHADOWED_VIS = (mujoco.mjtVisFlag.mjVIS_CAMERA, mujoco.mjtVisFlag.mjVIS_CONSTRAINT,
+                mujoco.mjtVisFlag.mjVIS_AUTOCONNECT, mujoco.mjtVisFlag.mjVIS_STATIC)
+SHADOWED_RND = (mujoco.mjtRndFlag.mjRND_SHADOW, mujoco.mjtRndFlag.mjRND_WIREFRAME)
 TARGET_COLORS = ((0.95, 0.45, 0.1, 0.9), (0.1, 0.55, 0.95, 0.9))                      # left orange, right blue
 IDLE_COLOR = (0.6, 0.6, 0.6, 0.35)
 
@@ -203,7 +217,9 @@ class Controller:
         if not self.reaching:
             v = sim.vel_cmd
             step = {KEY["UP"]: (0, VX_STEP), KEY["DOWN"]: (0, -VX_STEP), KEY["PAGE_UP"]: (1, VY_STEP),
-                    KEY["PAGE_DOWN"]: (1, -VY_STEP), KEY["LEFT"]: (2, WZ_STEP), KEY["RIGHT"]: (2, -WZ_STEP)}
+                    KEY["PAGE_DOWN"]: (1, -VY_STEP), KEY["LEFT"]: (2, WZ_STEP), KEY["RIGHT"]: (2, -WZ_STEP),
+                    KEY["W"]: (0, VX_STEP), KEY["S"]: (0, -VX_STEP), KEY["A"]: (1, VY_STEP),
+                    KEY["D"]: (1, -VY_STEP), KEY["Q"]: (2, WZ_STEP), KEY["E"]: (2, -WZ_STEP)}
             if key in step:
                 axis, dv = step[key]
                 v[axis] = round(float(np.clip(v[axis] + dv, -(VX_MAX, VY_MAX, WZ_MAX)[axis], (VX_MAX, VY_MAX, WZ_MAX)[axis])), 3)
@@ -220,7 +236,8 @@ class Controller:
                 sim.d.mocap_quat[self.mocap[arm]] = self.rest_anchor[arm, 3:]
             return
         move = {KEY["UP"]: (1, 0, 0), KEY["DOWN"]: (-1, 0, 0), KEY["LEFT"]: (0, 1, 0), KEY["RIGHT"]: (0, -1, 0),
-                KEY["PAGE_UP"]: (0, 0, 1), KEY["PAGE_DOWN"]: (0, 0, -1)}
+                KEY["PAGE_UP"]: (0, 0, 1), KEY["PAGE_DOWN"]: (0, 0, -1), KEY["W"]: (1, 0, 0), KEY["S"]: (-1, 0, 0),
+                KEY["A"]: (0, 1, 0), KEY["D"]: (0, -1, 0), KEY["E"]: (0, 0, 1), KEY["Q"]: (0, 0, -1)}
         if key in move:
             d_w = apply(np.zeros(3), self.goal_heading, np.r_[TARGET_STEP * np.array(move[key]), 1.0, 0, 0, 0])[:3]
             for arm in arms:
@@ -265,7 +282,7 @@ class Controller:
                      ("odometry drift", f"{100 * drift:.1f} cm ({self.odometry})")]
         if self.fallen_since:
             rows.append(("FELL", "resetting"))
-        rows.append(("keys", "Enter mode, arrows/PgUp/PgDn move, End stop, Home reset"))
+        rows.append(("keys", "Enter mode, WASDQE or arrows/PgUp/PgDn move, End stop, Home reset"))
         return "\n".join(r[0] for r in rows), "\n".join(r[1] for r in rows)
 
 
@@ -302,9 +319,16 @@ def main():
 
 def run(viewer, ctl: Controller):
     """The policy at 50 Hz in real time until the window closes."""
+    vis = {f: viewer.opt.flags[f] for f in SHADOWED_VIS}
+    rnd = {f: viewer.user_scn.flags[f] for f in SHADOWED_RND}
     next_t = time.perf_counter()
     while viewer.is_running():
         with viewer.lock():
+            # undo the viewer's own toggles on WASDQE (the viewer copies user_scn's changed flags to its scene)
+            for f, v in vis.items():
+                viewer.opt.flags[f] = v
+            for f, v in rnd.items():
+                viewer.user_scn.flags[f] = v
             ctl.step()
             left, right = ctl.overlay()
         viewer.set_texts((None, mujoco.mjtGridPos.mjGRID_TOPLEFT, left, right))

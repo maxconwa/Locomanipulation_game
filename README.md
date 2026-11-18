@@ -45,14 +45,14 @@ python scripts/skrl/play.py --checkpoint <run>/checkpoints/agent_<N>.pt
 python scripts/skrl/eval_final.py --checkpoint <run>/checkpoints/agent_<N>.pt --headless
 
 # deployment: networks + export.yaml, arm goals for the game commander, and parity with GOLEM's controller
-python scripts/skrl/export_marl.py --checkpoint <agent.pt> --out <GOLEM>/core_ws/src/locomotion_game_deploy/policies/marl_golem
+python scripts/skrl/export_marl.py --checkpoint <agent.pt> --out <GOLEM>/core_ws/src/locomotion_game_deploy/policies/marl_ik
 python scripts/skrl/export_arm_goals.py --checkpoint <agent.pt> --levels 4:10,7:10,10:10 --out <same dir> --headless
 python scripts/skrl/deploy_parity.py --checkpoint <agent.pt> --export <same dir> --deploy_pkg <GOLEM>/core_ws/src/locomotion_game_deploy --headless
 
 ```
 
-**Not yet ported to the paper task.** `eval_final.py`, `export_arm_goals.py`, `deploy_parity.py` and
-`mujoco_evals/eval_sim2sim_walk.py` still use names the task no longer has:
+**Not yet ported to the paper task.** `eval_final.py`, `export_arm_goals.py` and `deploy_parity.py` still use names
+the task no longer has:
 - the spread/drop curriculum (`spread_level`, `drop_level`, `goal_low`, `height_drop`, `settling`), now one depth
   `level`;
 - the RoboCasa physics (`events.passive_damping`, `action_delay_substeps`).
@@ -257,8 +257,10 @@ How to read the results:
 python mujoco_evals/eval_mujoco.py --checkpoint <agent.pt> --label <label> [--physics isaac] [--limit N]
 # the same state in both simulators, observations term by term and the arm IK targets (Isaac side first)
 python mujoco_evals/parity_check.py --side isaac && python mujoco_evals/parity_check.py --side mujoco
-# GOLEM's walking sim-to-sim test, Isaac side (scored by GOLEM's tests/locomanipulation_game/sim2sim_walk.py --score)
+# the walking test: one schedule of velocity commands (mujoco_evals/walk.py), the tracking ratio per segment;
+# Isaac side first, then MuJoCo, which prints both side by side
 python mujoco_evals/eval_sim2sim_walk.py --checkpoint <agent.pt> --out <dir> --headless
+python mujoco_evals/eval_walk_mujoco.py --checkpoint <agent.pt> --out <dir> [--physics robocasa|isaac] [--runs 4]
 ```
 
 ```bash
@@ -267,7 +269,7 @@ python mujoco_evals/human_control.py [--checkpoint <agent.pt>] [--physics roboca
 ```
 
 `human_control.py`:
-- **Walking:** the arrow keys and Page Up/Down set the velocity command, and End stops.
+- **Walking:** W/S, A/D and Q/E (or the arrow keys and Page Up/Down) set the velocity command, and End stops.
 - **Reaching:** Enter switches to reaching. The same keys then move the wrist targets 2 cm at a time, or you can
   drag them with the mouse (double-click a target, then Ctrl + right-drag).
 - **Overlay:** the command, the gait-cycle mean pelvis velocity, the wrist errors and the odometry drift.
