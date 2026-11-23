@@ -125,8 +125,17 @@ def velocity_bounds(
 class ClipTables:
   """Per-frame tables of the motion: tool-frame poses and the clip velocity command."""
 
-  def __init__(self, motion: MotionLoader, sampling: CommandSamplingCfg | None = None):
-    """Tabulate both over every frame of ``motion``; velocities clamped to ``sampling``'s ranges."""
+  def __init__(
+    self,
+    motion: MotionLoader,
+    sampling: CommandSamplingCfg | None = None,
+    exclude: torch.Tensor | None = None,
+  ):
+    """Tabulate both over every frame of ``motion``; velocities clamped to ``sampling``'s ranges.
+
+    ``exclude`` (T,) bool marks frames never used as sampled tool-frame commands
+    (``collision_mask``).
+    """
     self.motion = motion
     device = motion.joint_pos.device
     chunks = []
@@ -137,10 +146,51 @@ class ClipTables:
       pos, quat, _, _ = motion.body_state(frames)
       chunks.append(ee_features(*ee_in_pelvis(pos, matrix_from_quat(quat))))
     self.ee = torch.cat(chunks)  # (T, 2, 9)
+    # The frames sampled tool-frame commands are drawn from (``sample_commands``).
+    front_x = None if sampling is None else sampling.ee_front_x
+    keep = (
+      torch.ones(self.ee.shape[0], dtype=torch.bool, device=device)
+      if front_x is None
+      else (self.ee[..., 0] >= front_x).all(-1)
+    )
+    self.ee_excluded_share = 0.0  # of the frames that pass ``ee_front_x``
+    if exclude is not None:
+      if exclude.shape[0] != keep.shape[0]:
+        raise ValueError(
+          f"the collision mask has {exclude.shape[0]} frames, the motion {keep.shape[0]}"
+        )
+      bad = keep & exclude.to(device)
+      self.ee_excluded_share = float(bad.sum()) / max(float(keep.sum()), 1.0)
+      keep = keep & ~bad
+    self.ee_frames = keep.nonzero()[:, 0]
+    if self.ee_frames.numel() == 0:
+      raise ValueError(f"no clip frame has both tool frames {front_x} m in front")
     lo, hi = velocity_bounds(sampling or CommandSamplingCfg(), device)
     self.velocity = torch.minimum(
       torch.maximum(clip_velocity(motion), lo), hi
     )  # (T, 3)
+
+
+def collision_mask(path: str, motion_files: list[str]) -> torch.Tensor:
+  """Return the per-frame self-collision flags (bool) of ``motion_files`` concatenated in that order.
+
+  ``path`` is a file from ``scripts/ee_collision_mask.py``; every motion file must be in it.
+  """
+  import numpy as np
+  from pathlib import Path
+
+  with np.load(path) as data:  # each access of an npz entry decompresses it again
+    names, lengths, collide = data["names"], data["lengths"], data["collide"]
+  ends = np.cumsum(lengths)
+  where = {str(n): (e - k, e) for n, k, e in zip(names, lengths, ends)}
+  parts = []
+  for f in motion_files:
+    stem = Path(f).stem
+    if stem not in where:
+      raise ValueError(f"{path} has no entry for {stem}")
+    a, b = where[stem]
+    parts.append(collide[a:b])
+  return torch.from_numpy(np.concatenate(parts).astype(bool))
 
 
 def reference_aux_state(motion: MotionLoader, times: torch.Tensor) -> torch.Tensor:
@@ -191,11 +241,23 @@ def sample_commands(
   tables: ClipTables, n: int, cfg: CommandSamplingCfg, device: str | torch.device
 ) -> tuple[torch.Tensor, torch.Tensor]:
   """Sample ``n`` stage-2 commands: velocities uniform in range (some zero), tool-frame
-  poses of a random clip frame (both arms from the same frame)."""
+  poses of a random clip frame of ``tables.ee_frames`` (both arms from the same frame)."""
   lo, hi = velocity_bounds(cfg, device)
   vel = lo + (hi - lo) * torch.rand(n, 3, device=device)
+  if cfg.slow_prob > 0.0:
+    span = torch.tensor(
+      [cfg.slow_lin_vel, cfg.slow_lin_vel, cfg.slow_ang_vel], device=device
+    )
+    slow = span * (2 * torch.rand(n, 3, device=device) - 1)
+    slow = torch.maximum(torch.minimum(slow, hi), lo)
+    slow = torch.where(
+      torch.rand(n, 3, device=device) < cfg.slow_axis_zero_prob, 0.0, slow
+    )
+    vel = torch.where(torch.rand(n, 1, device=device) < cfg.slow_prob, slow, vel)
   vel = torch.where(torch.rand(n, 1, device=device) < cfg.stand_prob, 0.0, vel)
-  frames = torch.randint(0, tables.ee.shape[0], (n,), device=device)
+  frames = tables.ee_frames[
+    torch.randint(0, tables.ee_frames.shape[0], (n,), device=device)
+  ]
   return vel, tables.ee[frames].flatten(1)
 
 
@@ -207,7 +269,8 @@ class CommandProcess:
 
   ``vel`` (n, 3) and ``ee`` (n, 18) are the commands, ``clip`` (n,) 1.0 on the rows of a
   clip segment. Rows are selected by masks, not indices, so the world model's compiled
-  step can run it.
+  step can run it. Rows where ``always_clip`` (n,) is 1.0 are clip rows in every
+  segment (the distillation rows, ``CommandSamplingCfg.distill_share``).
   """
 
   def __init__(
@@ -216,6 +279,7 @@ class CommandProcess:
     """Start a segment on every row; ``dt`` is the control step, s."""
     self.tables, self.cfg, self.n, self.device = tables, cfg, n, device
     self.end_prob = dt / cfg.resample_s
+    self.always_clip = torch.zeros(n, device=device)
     self.start_all()
 
   def start_all(self) -> None:
@@ -225,15 +289,19 @@ class CommandProcess:
     reads predates the capture.
     """
     self.vel, self.ee = sample_commands(self.tables, self.n, self.cfg, self.device)
-    self.clip = (
-      torch.rand(self.n, device=self.device) < self.cfg.clip_command_prob
-    ).float()
+    self.clip = torch.maximum(
+      (torch.rand(self.n, device=self.device) < self.cfg.clip_command_prob).float(),
+      self.always_clip,
+    )
 
   def start(self, mask: torch.Tensor) -> None:
     """Start a new segment on the rows where ``mask`` (n,) is nonzero."""
     m = (mask > 0).float()
     vel, ee = sample_commands(self.tables, self.n, self.cfg, self.device)
-    clip = (torch.rand(self.n, device=self.device) < self.cfg.clip_command_prob).float()
+    clip = torch.maximum(
+      (torch.rand(self.n, device=self.device) < self.cfg.clip_command_prob).float(),
+      self.always_clip,
+    )
     self.clip = m * clip + (1 - m) * self.clip
     self.vel = m[:, None] * vel + (1 - m[:, None]) * self.vel
     self.ee = m[:, None] * ee + (1 - m[:, None]) * self.ee

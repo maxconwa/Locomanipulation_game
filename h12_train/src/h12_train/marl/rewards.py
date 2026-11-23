@@ -17,6 +17,8 @@ from supermimic.utils.tracking_reward import _reanchor_targets, tracking_reward
 
 from h12_train.marl.config import (
   AGENTS,
+  ANKLE_GROUND_HEIGHT,
+  FEET,
   JOINT_SLICES,
   LEG_BODIES,
   PELVIS,
@@ -38,6 +40,8 @@ class JointLimits:
   dq: torch.Tensor  # rad/s, estop |dq|
   tau: torch.Tensor  # N m, estop |tau|
   effort: torch.Tensor  # N m, the actuator's force limit
+  q_low: torch.Tensor  # rad, estop position range
+  q_high: torch.Tensor
 
   @staticmethod
   def for_joints(names, device) -> JointLimits:
@@ -55,6 +59,8 @@ class JointLimits:
       dq=t([ESTOP_LIMITS[n].dq for n in names]),
       tau=t([ESTOP_LIMITS[n].tau for n in names]),
       effort=t([a.effort for a in acts]),
+      q_low=t([ESTOP_LIMITS[n].q_low for n in names]),
+      q_high=t([ESTOP_LIMITS[n].q_high for n in names]),
     )
 
 
@@ -74,20 +80,33 @@ def estop_ratios(
   return dq_next.abs() / limits.dq, demand.abs() / limits.tau
 
 
-def estop_penalties(
-  cfg: EstopPenaltyCfg, vel_ratio: torch.Tensor, tau_ratio: torch.Tensor
+def estop_position_depth(
+  limits: JointLimits, q: torch.Tensor, margin: float
 ) -> torch.Tensor:
-  """Return each agent's estop penalty (B, 2), on its own joints: weighted excess past the margin."""
+  """Return, per joint, how deep ``q`` is in the ``margin`` rad band before its nearer estop position limit.
+
+  0 when the joint is more than ``margin`` inside the range, 1 at the limit, above 1 past it.
+  """
+  room = torch.minimum(q - limits.q_low, limits.q_high - q)
+  return (margin - room).clamp(min=0) / margin
+
+
+def estop_penalties(
+  cfg: EstopPenaltyCfg,
+  vel_ratio: torch.Tensor,
+  tau_ratio: torch.Tensor,
+  pos_depth: torch.Tensor | None = None,
+) -> torch.Tensor:
+  """Return each agent's estop penalty (B, 2), on its own joints: weighted excess past the margin.
+
+  ``pos_depth`` is ``estop_position_depth`` of the predicted next positions (None: no position term).
+  """
   vel = (vel_ratio - cfg.margin).clamp(min=0)
   tau = (tau_ratio - cfg.margin).clamp(min=0)
-  return torch.stack(
-    [
-      cfg.velocity * vel[..., JOINT_SLICES[a]].sum(-1)
-      + cfg.torque * tau[..., JOINT_SLICES[a]].sum(-1)
-      for a in AGENTS
-    ],
-    dim=-1,
-  )
+  cost = cfg.velocity * vel + cfg.torque * tau
+  if pos_depth is not None and cfg.position != 0.0:
+    cost = cost + cfg.position * pos_depth
+  return torch.stack([cost[..., JOINT_SLICES[a]].sum(-1) for a in AGENTS], dim=-1)
 
 
 def _k(err: torch.Tensor, kernel: Kernel) -> torch.Tensor:
@@ -228,16 +247,24 @@ def command_rewards(
   soft_joint_pos_limits: torch.Tensor,
   dt: float,
   estop: torch.Tensor | None = None,
+  lin_vel: torch.Tensor | None = None,
+  ang_vel: torch.Tensor | None = None,
 ) -> torch.Tensor:
   """Return ``(B, 3)``: the legs', arms' and (zero) team rewards on the command error.
 
   ``v_b``/``w_b`` are the pelvis twist in the pelvis frame; ``pos``/``rot`` the tracked
   bodies; ``ee_command`` (B, 18) the tool-frame goals as position + rot6d per arm;
-  ``estop`` (B, 2) each agent's ``estop_penalties``.
+  ``estop`` (B, 2) each agent's ``estop_penalties``; ``lin_vel``/``ang_vel`` the tracked
+  bodies' world velocities, needed when ``cfg.foot_clearance`` or ``cfg.stand_still`` is nonzero.
   """
   legs = (
     _k(torch.sum((v_b[..., :2] - vel_command[..., :2]) ** 2, -1), cfg.legs_lin_vel_xy)
     + _k((w_b[..., 2] - vel_command[..., 2]) ** 2, cfg.legs_ang_vel_z)
+    + _k(
+      torch.sum((v_b[..., :2] - vel_command[..., :2]) ** 2, -1),
+      cfg.legs_lin_vel_xy_fine,
+    )
+    + _k((w_b[..., 2] - vel_command[..., 2]) ** 2, cfg.legs_ang_vel_z_fine)
     + _penalties(cfg, "legs", joint_pos, action, last_action, soft_joint_pos_limits)
   )
   goal = ee_command.unflatten(-1, (2, 9))
@@ -248,10 +275,39 @@ def command_rewards(
     + _k((rotation_error_magnitude(ee_r, goal_rot) ** 2).mean(-1), cfg.arms_ee_ori)
     + _penalties(cfg, "arms", joint_pos, action, last_action, soft_joint_pos_limits)
   )
+  if cfg.foot_clearance != 0.0:
+    assert lin_vel is not None and ang_vel is not None
+    legs = legs + cfg.foot_clearance * foot_clearance_cost(cfg, pos, lin_vel, ang_vel)
+  if cfg.stand_still != 0.0:
+    assert lin_vel is not None
+    standing = (vel_command.abs().sum(-1) == 0).float()
+    speed = torch.sqrt((lin_vel[..., list(FEET), :] ** 2).sum(-1) + 1.0e-6).sum(-1)
+    legs = legs + cfg.stand_still * standing * speed
   if estop is not None:
     legs = legs + estop[..., 0]
     arms = arms + estop[..., 1]
   return torch.stack([dt * legs, dt * arms, torch.zeros_like(legs)], dim=-1)
+
+
+def foot_clearance_cost(
+  cfg: CommandRewardCfg, pos: torch.Tensor, lin_vel: torch.Tensor, ang_vel: torch.Tensor
+) -> torch.Tensor:
+  """Return the foot-clearance cost (B,), summed over the feet (``CommandRewardCfg.foot_clearance``).
+
+  ``pos``, ``lin_vel`` and ``ang_vel`` are the tracked bodies' world positions and
+  velocities; the floor is z = 0.
+  """
+  feet = list(FEET)
+  height = pos[..., feet, 2] - ANKLE_GROUND_HEIGHT
+  deficit = (cfg.foot_clearance_height - height).clamp(
+    min=0.0, max=cfg.foot_clearance_height
+  )
+  # sqrt(. + eps): the norm's gradient is undefined at a foot at rest.
+  speed = (
+    torch.sqrt((lin_vel[..., feet, :2] ** 2).sum(-1) + 1.0e-6)
+    + cfg.foot_yaw_radius * ang_vel[..., feet, 2].abs()
+  )
+  return ((deficit / cfg.foot_clearance_height) ** 2 * speed).sum(-1)
 
 
 def max_step_rewards(
@@ -272,7 +328,12 @@ def max_step_rewards(
     )
     return dt * torch.tensor([legs + team, arms + team])
   assert command is not None
-  legs = command.legs_lin_vel_xy.weight + command.legs_ang_vel_z.weight
+  legs = (
+    command.legs_lin_vel_xy.weight
+    + command.legs_ang_vel_z.weight
+    + command.legs_lin_vel_xy_fine.weight
+    + command.legs_ang_vel_z_fine.weight
+  )
   arms = command.arms_ee_pos.weight + command.arms_ee_ori.weight
   return dt * torch.tensor([legs, arms])
 

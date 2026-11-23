@@ -27,6 +27,7 @@ from h12_train.marl.rewards import (
   JointLimits,
   command_rewards,
   estop_penalties,
+  estop_position_depth,
   estop_ratios,
   imitation_rewards,
 )
@@ -81,10 +82,10 @@ class _TwoAgentWorldModelEnv(WorldModelEnv):
     """
     q, dq = self.representation.joint_state(rep_state).chunk(2, dim=-1)
     target = self.dynamics.proc(action) - self.representation.encoder_bias(self.sim_ctx)
-    vel, tau = estop_ratios(
-      self.joint_limits, q, dq, next_joint.chunk(2, dim=-1)[1], target
-    )
-    return estop_penalties(cfg, vel, tau)
+    q_next, dq_next = next_joint.chunk(2, dim=-1)
+    vel, tau = estop_ratios(self.joint_limits, q, dq, dq_next, target)
+    depth = estop_position_depth(self.joint_limits, q_next, cfg.position_margin)
+    return estop_penalties(cfg, vel, tau, depth)
 
   def _agent_td(
     self, goal_key: str, goal: torch.Tensor, history: torch.Tensor, **extra
@@ -170,15 +171,33 @@ class CommandWorldModelEnv(_TwoAgentWorldModelEnv):
   motion frame (``goals.reference_aux_state``), not the drifting predicted one; the arms'
   stage-1 goal is in the reference pelvis frame already. The termination is on the
   absolute pelvis height and tilt.
+
+  With ``sampling.distill_share`` a rollout that starts within ``distill_radius`` of the
+  reference is a distillation rollout (``self.distill`` 1.0): its commands stay the
+  clip's and its rewards and termination are stage 1's (``imitation``), so the command
+  encoders are also trained to reproduce the clip from its commands.
   """
 
   def __init__(
-    self, *args, rewards: CommandRewardCfg, sampling: CommandSamplingCfg, **kwargs
+    self,
+    *args,
+    rewards: CommandRewardCfg,
+    sampling: CommandSamplingCfg,
+    env: Any,
+    imitation: ImitationRewardCfg | None = None,
+    **kwargs,
   ) -> None:
     """Hold the reward settings and the command law of the batch."""
-    super().__init__(*args, **kwargs)
+    super().__init__(*args, env=env, **kwargs)
     self.reward_cfg = rewards
     self.sampling = sampling
+    self.imitation_cfg = imitation or ImitationRewardCfg()
+    self._distill = sampling.distill_share > 0.0
+    self.distill = torch.zeros(self.num_envs, device=self.device)
+    if self._distill:
+      terms = env.cfg.terminations
+      self._anchor_pos_threshold = terms["anchor_pos"].params["threshold"]
+      self._anchor_ori_threshold = terms["anchor_ori"].params["threshold"]
     self.commands = goals.CommandProcess(
       self.tables, sampling, self.num_envs, self.dt, self.device
     )
@@ -191,7 +210,8 @@ class CommandWorldModelEnv(_TwoAgentWorldModelEnv):
     term_prob = fall_probability(
       next_aux[..., 2], g_b, self.sampling, self._termination_softness
     )
-    pos, rot, _, _ = self.representation.world_frame_bodies(next_aux, next_rep)
+    pos, rot, lin, ang = self.representation.world_frame_bodies(next_aux, next_rep)
+    estop = self._estop(self.reward_cfg.estop, rep_state, next_joint, action)
     reward = command_rewards(
       self.reward_cfg,
       v_b,
@@ -205,12 +225,48 @@ class CommandWorldModelEnv(_TwoAgentWorldModelEnv):
       self.commands.ee,
       self.representation._soft_joint_pos_limits,
       self.dt,
-      estop=self._estop(self.reward_cfg.estop, rep_state, next_joint, action),
+      estop=estop,
+      lin_vel=lin,
+      ang_vel=ang,
     )
+    if self._distill:
+      ref_pos, ref_quat, ref_lin, ref_ang = self._ref_body_state
+      tracking = imitation_rewards(
+        self.imitation_cfg,
+        next_aux,
+        pos,
+        rot,
+        lin,
+        ang,
+        next_joint,
+        action,
+        last_action,
+        ref_pos,
+        ref_quat,
+        ref_lin,
+        ref_ang,
+        self.representation._soft_joint_pos_limits,
+        self.dt,
+        estop=estop,
+      )
+      d = self.distill
+      reward = d[:, None] * tracking + (1 - d[:, None]) * reward
+      term_prob = (
+        d * self._compute_term_prob(next_aux, ref_pos, ref_quat) + (1 - d) * term_prob
+      )
     return next_aux, next_rep, next_joint, term_prob, reward
 
   def _on_reset(self, batch: TensorDict) -> None:
-    """Start a command segment on every row (a rollout start is a segment start)."""
+    """Start a command segment on every row (a rollout start is a segment start).
+
+    The rows that start within ``distill_radius`` of the reference become distillation
+    rows for the rollout.
+    """
+    if self._distill:
+      ref_pos = self.motion.body_state(batch["motion_time"])[0][:, self._anchor_index]
+      near = torch.norm(self.aux_state[..., :3] - ref_pos, dim=-1)
+      self.distill = (near < self.sampling.distill_radius).float()
+      self.commands.always_clip = self.distill
     self.commands.start_all()
     super()._on_reset(batch)
 
@@ -232,10 +288,11 @@ class CommandWorldModelEnv(_TwoAgentWorldModelEnv):
     return self.commands.clip
 
   def _critic_obs(self) -> torch.Tensor:
-    """Return the full WM state, both commands and the sim context."""
-    return torch.cat(
-      [self.rep_state, self.commands.vel, self.commands.ee, self.sim_ctx], dim=-1
-    )
+    """Return the full WM state, both commands and the sim context (and, with distillation, its flag)."""
+    parts = [self.rep_state, self.commands.vel, self.commands.ee, self.sim_ctx]
+    if self._distill:
+      parts.append(self.distill[:, None])
+    return torch.cat(parts, dim=-1)
 
   def get_observations(self) -> TensorDict:
     """Return both agents' inputs (command, and the prior's goal and mask) and the critic's."""

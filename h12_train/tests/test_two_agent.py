@@ -867,3 +867,26 @@ def test_a_world_model_of_another_action_space_is_refused(stage1):
   )
   with pytest.raises(ValueError, match="another action space"):
     runner._load_world_model(bundle)
+
+
+def test_estop_position_penalty_starts_in_the_band_before_the_limit():
+  """A hip yaw at its estop position limit costs the legs ``position``; half way into the band costs half; outside costs nothing."""
+  from h12_train.marl.config import EstopPenaltyCfg
+  from h12_train.marl.rewards import JointLimits, estop_penalties, estop_position_depth
+  from h12_train.robot.h12_constants import ESTOP_LIMITS
+
+  names = robot_joint_names("h12")
+  limits = JointLimits.for_joints(names, "cpu")
+  cfg = EstopPenaltyCfg(position=-5.0, position_margin=0.05)
+  hip = names.index("left_hip_yaw_joint")
+  zero = torch.zeros(1, 27)
+  for room, cost in ((0.0, -5.0), (0.025, -2.5), (0.06, 0.0)):
+    q = torch.zeros(1, 27)
+    q[0, hip] = ESTOP_LIMITS["left_hip_yaw_joint"].q_high - room
+    pen = estop_penalties(
+      cfg, zero, zero, estop_position_depth(limits, q, cfg.position_margin)
+    )
+    assert float(pen[0, 0]) == pytest.approx(cost, abs=1e-4)
+    assert float(pen[0, 1]) == pytest.approx(0.0, abs=1e-6)
+  off = estop_penalties(EstopPenaltyCfg(), zero, zero, estop_position_depth(limits, q, 0.05))
+  assert float(off.abs().sum()) == 0.0

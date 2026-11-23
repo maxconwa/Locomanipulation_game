@@ -40,7 +40,11 @@ from supermimic.utils.gencoord_helpers import decompose_rep_state
 from tensordict import TensorDict
 
 from h12_train.marl import goals
-from h12_train.marl.actors import CommandActor, build_imitation_actor
+from h12_train.marl.actors import (
+  CommandActor,
+  build_imitation_actor,
+  build_latent_prior,
+)
 from h12_train.marl.config import (
   ACTION_DIMS,
   AGENTS,
@@ -71,6 +75,8 @@ from h12_train.marl.wm_env import CommandWorldModelEnv, ImitationWorldModelEnv
 
 # Shares of golem_safety's estop limits whose crossing the sim logs (``Safety/*``).
 ESTOP_LOG_LEVELS = (0.9, 1.0)
+# rad: the sim also logs how often a joint is this close to its estop position limit.
+ESTOP_POSITION_BAND = 0.05
 # |qfrc_actuator| at or above this share of the effort limit counts as saturated.
 SATURATED = 0.999
 
@@ -86,6 +92,16 @@ class TwoAgentRunnerCfg(BaseRunnerCfg):
   actor_hidden_dims: tuple[int, ...] = (2048, 1024, 512, 256)
   critic_hidden_dims: tuple[int, ...] = (256, 128)
   command_hidden_dims: tuple[int, ...] = (512, 256)
+  command_proprio: bool = False
+  """Stage 2: the command encoders also read the proprio history (``actors.CommandActor``)."""
+  decoder_history_length: int = 0
+  """Stage 2: the stage-1 actors' history length when the command encoders read a
+  longer one (``history_length`` is then the command encoders' and the buffers');
+  0: the same as ``history_length``."""
+  command_prior: str = ""
+  """Stage 2: a latent prior file of ``scripts/fit_prior.py`` (``{agent: state dict}``);
+  the command encoders then output residuals on it. Empty: no prior."""
+  command_prior_hidden_dims: tuple[int, ...] = (512, 256)
   policy: ActorCriticPolicyLearnerCfg = field(
     default_factory=ActorCriticPolicyLearnerCfg
   )
@@ -157,7 +173,19 @@ class TwoAgentRunner(BaseRunner[TwoAgentRunnerCfg]):
 
   def _make_tables(self) -> None:
     """Tabulate the clips' tool-frame poses and velocity commands."""
-    self.tables = goals.ClipTables(self.motion, self._sampling())
+    sampling, exclude = self._sampling(), None
+    if sampling.ee_collision_mask is not None:
+      files = self.env.unwrapped.cfg.commands["motion"].motion_file
+      exclude = goals.collision_mask(
+        str(from_repo_path(sampling.ee_collision_mask)),
+        [files] if isinstance(files, str) else list(files),
+      )
+    self.tables = goals.ClipTables(self.motion, sampling, exclude)
+    if exclude is not None:
+      print(
+        f"[INFO] tool-frame commands: {self.tables.ee_frames.numel()} source frames, "
+        f"{100 * self.tables.ee_excluded_share:.2f}% dropped as self-colliding"
+      )
     self.obs_dim = self._representation.proprio_obs_dim(self._num_actions)
 
   def _build_critics(self, critic_dim: int) -> None:
@@ -257,7 +285,7 @@ class TwoAgentRunner(BaseRunner[TwoAgentRunnerCfg]):
     """
     n = self._num_actions
     q, dq = curr_states[:, 7 : 7 + n], curr_states[:, 13 + n :]
-    dq_next = next_states[:, 13 + n :]
+    q_next, dq_next = next_states[:, 7 : 7 + n], next_states[:, 13 + n :]
     robot = self.env.unwrapped.scene["robot"]
     # The actuator's target: the clipped processed action less the encoder bias.
     target = (
@@ -266,10 +294,17 @@ class TwoAgentRunner(BaseRunner[TwoAgentRunnerCfg]):
     )
     vel, tau = estop_ratios(self.joint_limits, q, dq, dq_next, target)
     force = robot.data.qfrc_actuator.abs() / self.joint_limits.effort
+    # Room (rad) to the nearer estop position limit; negative past it.
+    room = torch.minimum(
+      q_next - self.joint_limits.q_low, self.joint_limits.q_high - q_next
+    )
     alive = (~dones.bool()).float()
     for a in AGENTS:
       sl = JOINT_SLICES[a]
       counts = {f"{a}_force_saturated": force[:, sl].max(-1).values >= SATURATED}
+      least = room[:, sl].min(-1).values
+      counts[f"{a}_q_over_estop"] = least < 0.0
+      counts[f"{a}_q_within_{ESTOP_POSITION_BAND}"] = least < ESTOP_POSITION_BAND
       for level in ESTOP_LOG_LEVELS:
         counts[f"{a}_dq_over_{level}"] = vel[:, sl].max(-1).values > level
         counts[f"{a}_tau_demand_over_{level}"] = tau[:, sl].max(-1).values > level
@@ -632,6 +667,7 @@ class CommandRunner(TwoAgentRunner):
     )
     stage1 = torch.load(self.stage1_dir / "actors.pt", map_location=self.device)
     dims = imitation_goal_dims(self)
+    decoder_history = self.cfg.decoder_history_length or self.cfg.history_length
     self.actors = {}
     for a in AGENTS:
       imitation = build_imitation_actor(
@@ -640,23 +676,54 @@ class CommandRunner(TwoAgentRunner):
         dims[a],
         self.cfg.latent_dim,
         self.cfg.actor_hidden_dims,
-        self.cfg.history_length,
+        decoder_history,
       ).to(self.device)
       imitation.load_state_dict(stage1[a])
+      prior = None
+      if self.cfg.command_prior:
+        prior = build_latent_prior(
+          self.obs_dim,
+          decoder_history,
+          self.cfg.command_prior_hidden_dims,
+          self.cfg.latent_dim,
+        ).to(self.device)
+        prior.load_state_dict(
+          torch.load(from_repo_path(self.cfg.command_prior), map_location=self.device)[
+            a
+          ]
+        )
       self.actors[a] = CommandActor(
         imitation,
         goals.COMMAND_DIMS[a],
         self.cfg.command_hidden_dims,
         self.sampling.prior_weight,
+        self.cfg.command_proprio,
+        prior,
+        self.sampling.residual_weight,
+        self.cfg.history_length,
       ).to(self.device)
     cmd_dim = sum(goals.COMMAND_DIMS.values())
     self._build_critics(
-      self._representation.rep_state_dim + cmd_dim + self._sim_context.output_dim
+      self._representation.rep_state_dim
+      + cmd_dim
+      + self._sim_context.output_dim
+      + int(self.sampling.distill_share > 0.0)
     )
     dt = self.env.unwrapped.step_dt
     self.commands = goals.CommandProcess(
       self.tables, self.sampling, self.env.num_envs, dt, self.device
     )
+    # The sim's distillation envs (env_cfgs.distill_envs) always follow the clip.
+    n = self.env.num_envs
+    self.commands.always_clip = (
+      torch.arange(n, device=self.device) < round(self.sampling.distill_share * n)
+    ).float()
+    self.commands.start_all()
+    step_reward = max_step_rewards(None, self.reward_cfg, dt)
+    if self.sampling.distill_share > 0.0:
+      step_reward = torch.maximum(
+        step_reward, max_step_rewards(ImitationRewardCfg(), None, dt)
+      )
     self._errors: dict[str, torch.Tensor] = {}
     self._error_steps = torch.zeros((), device=self.device)
     wm_env = CommandWorldModelEnv(
@@ -668,7 +735,7 @@ class CommandRunner(TwoAgentRunner):
       tables=self.tables,
       history_length=self.cfg.history_length,
       termination_softness=self.cfg.termination_softness,
-      max_step_reward=max_step_rewards(None, self.reward_cfg, dt),
+      max_step_reward=step_reward,
       joint_limits=self.joint_limits,
       rewards=self.reward_cfg,
       sampling=self.sampling,

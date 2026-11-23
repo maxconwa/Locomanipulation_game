@@ -174,7 +174,7 @@ check them against `reports/filter_report.csv` after the probe.
 |---|---|---|
 | `pelvis_z_min` / `_max` | 0.70 / 1.30 m (max GUESS) | sitting, squatting, kneeling / jumping |
 | `tilt_max_deg` | 35 | pelvis z from vertical: lying, bending to the floor |
-| `penetration_m` | -0.05 m | lowest foot point |
+| `penetration_m` | -0.08 m (was -0.05; probe: clean walks dip to -9 cm) | lowest foot point |
 | `nonfoot_clearance_m` | 0.04 m | any non-ankle body (shins: knee end) on the floor |
 | `airborne_m`, `max_flight_s`, `max_airborne_frac` | 0.03 m, 0.35 s, 0.5 (GUESS) | jumps (running flight is ~0.1-0.15 s); also a 10-cm platform step, whose raised half is airborne after re-grounding |
 | `limit_violation_rad` | 0.02 | joint beyond the model range |

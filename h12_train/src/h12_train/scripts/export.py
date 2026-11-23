@@ -52,7 +52,7 @@ class ExportConfig:
 def random_inputs(actor, n: int, scale: float) -> tuple[torch.Tensor, torch.Tensor]:
   """Return ``n`` histories and commands around the actor's normaliser means, ``scale`` stds wide."""
   obs_n, cmd_n = actor.imitation.obs_normalizer, actor.command_normalizer
-  h = actor.imitation.history_length
+  h = actor.history_length
   obs = obs_n._mean.cpu() + scale * obs_n._std.cpu() * torch.randn(
     n, h, obs_n._mean.shape[-1]
   )

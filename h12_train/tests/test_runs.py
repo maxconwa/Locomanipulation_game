@@ -85,6 +85,7 @@ def _tables(frames: int = 100) -> SimpleNamespace:
   return SimpleNamespace(
     ee=t[:, None, None].expand(frames, 2, 9).clone(),
     velocity=torch.stack([t, -t, t / 2], dim=-1),
+    ee_frames=torch.arange(frames),
   )
 
 

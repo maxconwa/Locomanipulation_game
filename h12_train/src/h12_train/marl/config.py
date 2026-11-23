@@ -44,6 +44,14 @@ UPPER_BODIES = tuple(
     "right_wrist_yaw_link",
   )
 )
+FEET = (
+  TRACKED_BODIES.index("left_ankle_roll_link"),
+  TRACKED_BODIES.index("right_ankle_roll_link"),
+)
+# m: the ankle_roll_link frame's height above the floor with the sole flat on it (the
+# MJCF's foot geometry: measured on the training model at the knees-bent keyframe, whose
+# height puts the soles on the floor).
+ANKLE_GROUND_HEIGHT = 0.0455
 WRISTS = (
   TRACKED_BODIES.index("left_wrist_yaw_link"),
   TRACKED_BODIES.index("right_wrist_yaw_link"),
@@ -71,11 +79,19 @@ class EstopPenaltyCfg:
   is summed over the agent's joints and weighted. The velocity is the predicted next
   state's; the torque demand is the first substep's: the state before the step and the
   clamped target of the step's action.
+
+  The position term is on the predicted next ``q``: per joint, how deep it is inside the
+  band of ``position_margin`` rad before the nearer estop position limit, as a share of
+  the band (0 outside the band, 1 at the limit, more past it), summed and weighted. The
+  estop range is 0.1 mm inside the MJCF's joint range, so a joint resting on its stop
+  latches the estop.
   """
 
   margin: float = 0.9  # share of the estop limit where the penalties start
   velocity: float = -5.0  # per unit of |dq| / dq_estop past the margin
   torque: float = -5.0  # per unit of the torque demand / tau_estop past the margin
+  position: float = 0.0  # per joint at its estop position limit; 0 turns the term off
+  position_margin: float = 0.05  # rad before the limit where the position term starts
 
 
 @dataclass(frozen=True)
@@ -108,11 +124,27 @@ class CommandRewardCfg:
 
   legs_lin_vel_xy: Kernel = Kernel(1.0, 0.5)  # m/s, pelvis frame
   legs_ang_vel_z: Kernel = Kernel(1.0, 0.5)  # rad/s
+  # Second, narrow kernels on the same errors: the wide ones barely tell a 0.2 m/s
+  # error from none, which is the whole of a slow command. Weight 0: off.
+  legs_lin_vel_xy_fine: Kernel = Kernel(0.0, 0.15)  # m/s
+  legs_ang_vel_z_fine: Kernel = Kernel(0.0, 0.15)  # rad/s
   arms_ee_pos: Kernel = Kernel(1.0, 0.1)  # m, pelvis frame
   arms_ee_ori: Kernel = Kernel(1.0, 0.4)  # rad
   action_rate: float = -0.1  # per agent, on its own raw action
   joint_limit: float = -2.0  # per agent, rad past its joints' soft limits
   estop: EstopPenaltyCfg = EstopPenaltyCfg()
+  foot_clearance: float = 0.0
+  """Legs: weight (negative to penalise) of the foot-clearance term, summed over the
+  feet: ``(deficit / foot_clearance_height)^2 * speed``, where ``deficit`` is how far
+  the ankle is below ``foot_clearance_height`` above its flat-footed height (0 once it
+  is that high) and ``speed`` the ankle's horizontal speed (m/s) plus
+  ``foot_yaw_radius`` times its yaw rate. A foot that slides or pivots on the floor pays
+  its full speed; one that is planted, or lifted to the height, pays nothing."""
+  foot_clearance_height: float = 0.08  # m above the flat-footed ankle height
+  stand_still: float = 0.0
+  """Legs: weight (negative to penalise) of both ankles' speed (m/s, summed) on the rows
+  whose velocity command is exactly zero: a robot told to stand keeps its feet planted."""
+  foot_yaw_radius: float = 0.1  # m per rad/s of foot yaw rate
 
 
 @dataclass(frozen=True)
@@ -134,8 +166,60 @@ class CommandSamplingCfg:
   lin_vel_y: tuple[float, float] = (-0.5, 0.5)  # m/s
   ang_vel_z: tuple[float, float] = (-1.0, 1.0)  # rad/s
   stand_prob: float = 0.1  # share of sampled velocity commands set to zero
+  slow_prob: float = 0.0
+  """Share of sampled velocity commands drawn from the slow ranges instead: uniform in
+  +-``slow_lin_vel`` (x and y) and +-``slow_ang_vel`` (yaw), each axis then set to zero
+  with probability ``slow_axis_zero_prob`` (a planner's commands are slow and often on
+  one or two axes). ``stand_prob`` applies after it."""
+  slow_lin_vel: float = 0.3  # m/s
+  slow_ang_vel: float = 0.5  # rad/s
+  slow_axis_zero_prob: float = 0.3
   resample_s: float = 3.0  # mean segment length, s
   clip_command_prob: float = 0.25  # share of segments that follow the clip
   prior_weight: float = 0.1  # latent-BC weight, as supermimic's latent_bc_weight
+  distill_share: float = 0.0
+  """Share of the sim envs that follow the clip for whole episodes (SuperMimic's
+  distillation objective, its §4.5 and Appendix G): their commands are always the
+  clip's, they end as stage 1's episodes do (pelvis height and tilt off the reference)
+  or ``distill_reset_radius`` from the reference, and imagined rollouts that start
+  within ``distill_radius`` of the reference keep the clip's commands and are scored by
+  the stage-1 rewards (``ImitationRewardCfg``) and termination, not the command
+  rewards. 0: every env and rollout follows the command law above."""
+  distill_radius: float = 0.3  # m, pelvis to reference pelvis, at a rollout's start
+  distill_reset_radius: float = 0.6  # m, ends a distillation env's episode in the sim
+  residual_weight: float = 0.0
+  """With a latent prior (``TwoAgentRunnerCfg.command_prior``): weight of the command
+  encoder's mean squared residual on the prior's pre-tanh latent, on every row."""
+  ee_front_x: float | None = None
+  """m, pelvis frame. Sampled tool-frame commands come only from clip frames where both
+  tool frames are at least this far in front of the pelvis (clip poses, so reachable);
+  None: any clip frame. Clip segments keep the clip's own poses."""
+  ee_collision_mask: str | None = None
+  """A file from ``scripts/ee_collision_mask.py``: sampled tool-frame commands skip the
+  clip frames whose arm pose self-collides on a standing robot. None: no such filter."""
   fall_height: float = 0.6  # m, pelvis height below which an episode ends
   fall_tilt: float = 1.0  # rad, pelvis tilt past which an episode ends
+
+
+@dataclass(frozen=True)
+class RandomisationCfg:
+  """Stage-2 sim randomisation on top of the task's own; every default is off.
+
+  The task already randomises foot friction, the torso's COM and the encoder bias, which
+  the world model reads as its sim context. What this adds, the world model does not
+  see: it fits the mean over them and the spread stays in its error. Gains and inertia
+  are drawn per env at startup. The delay is on the position target, between the action
+  term and the actuator: each env holds one lag for ``action_delay_hold_s`` and then
+  draws another.
+  """
+
+  action_delay_steps: tuple[int, int] = (0, 0)  # physics steps (5 ms) a target is late
+  action_delay_hold_s: float = 5.0  # s an env keeps one lag
+  kp_scale: tuple[float, float] = (1.0, 1.0)  # of every actuator's kp
+  kd_scale: tuple[float, float] = (1.0, 1.0)  # of every actuator's kd
+  mass_scale: tuple[float, float] = (1.0, 1.0)  # of every body's mass and inertia
+
+  @property
+  def active(self) -> bool:
+    """Whether any term differs from the nominal sim."""
+    return self != RandomisationCfg(action_delay_hold_s=self.action_delay_hold_s)

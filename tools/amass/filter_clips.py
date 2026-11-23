@@ -45,7 +45,7 @@ THRESHOLDS = dict(
     pelvis_z_min=0.70,  # m, lower = sitting, deep squat, kneeling (H1-2 stands at ~1.0)
     pelvis_z_max=1.30,  # m, higher = jumping or a retarget glitch; GUESS
     tilt_max_deg=35.0,  # deg, pelvis z axis from vertical (bending to the floor, lying)
-    penetration_m=-0.05,  # m, a foot point lower than this is through the floor
+    penetration_m=-0.08,  # m (loosened from -0.05 after the probe: GMR foot jitter reaches -9 cm in clean walks), a foot point lower than this is through the floor
     nonfoot_clearance_m=0.04,  # m, a non-ankle body (shins: knee end) lower than this touches the floor
     airborne_m=0.03,  # m, every point higher than this = no ground contact
     max_flight_s=0.35,  # s, longest airborne run; running flight is ~0.1-0.15 s

@@ -44,12 +44,25 @@ class ExportedCommandActor(nn.Module):
     self.decoder = copy.deepcopy(actor.imitation.decoder).cpu()
     self.command_normalizer = copy.deepcopy(actor.command_normalizer).cpu()
     self.command_encoder = copy.deepcopy(actor.command_encoder).cpu()
+    self.proprio = bool(actor.proprio)
+    self.decoder_cols = int(actor._decoder_cols)
+    self.has_prior = actor.latent_prior is not None
+    self.latent_prior = (
+      copy.deepcopy(actor.latent_prior).cpu() if self.has_prior else nn.Identity()
+    )
 
   def forward(self, history: torch.Tensor, command: torch.Tensor) -> torch.Tensor:
     """Return the action for the proprio history (B, H, obs) and the command (B, C)."""
-    z = torch.tanh(self.command_encoder(self.command_normalizer(command)))
     hist = self.obs_normalizer(history).flatten(1)
-    return self.decoder(torch.cat([z, hist], dim=-1))
+    x = self.command_normalizer(command)
+    if self.proprio:
+      x = torch.cat([x, hist], dim=-1)
+    u = self.command_encoder(x)
+    recent = hist[:, hist.shape[1] - self.decoder_cols :]
+    if self.has_prior:
+      u = u + self.latent_prior(recent)
+    z = torch.tanh(u)
+    return self.decoder(torch.cat([z, recent], dim=-1))
 
 
 def script_actor(actor: CommandActor) -> torch.jit.ScriptModule:
