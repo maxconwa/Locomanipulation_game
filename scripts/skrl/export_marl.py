@@ -14,8 +14,8 @@ candidate folder under logs/):
                      default_joint_pos, the per-joint action scales, max_ik_step, gait_period, zero_cmd_eps,
                      command_ranges, command_filter_tau, engage_blend_s (the legs' engage blend, when the run had one), leg_action_lowpass_hz (the legs'
                      target low-pass, when the run had one) and arm_goals (false: the run never trained an arm goal,
-                     and the deploy refuses one), arm_ik (mdp.IKPostureArmAction's IK, when the run used it); and the
-                     source files.
+                     and lmg_deploy refuses the export), arm_ik (mdp.IKPostureArmAction's IK, when the run used it);
+                     and the source files.
   arm_seed_table.npz with arm_ik.posture_from_command: per arm the run's goal-table poses (poses_<arm>, pelvis frame,
                      x y z qw qx qy qz) and their joint angles (joints_<arm>), for the IK's posture lookup.
 Needs only torch and pyyaml; no simulator.
@@ -145,7 +145,7 @@ limits = read_target_limits(Path(run_dir))
 export = {
     "rest_pose": rest,
     "target_limits": {name: [round(low, 6), round(high, 6)] for name, (low, high) in limits.items()} if limits else None,
-    # the actors observe each leg's gait phase cos after its sin (lmg_deploy controller: legs 97, arms 125)
+    # the actors observe each leg's gait phase cos after its sin (lmg_deploy's gait_phase_cos)
     # (a term the run removed is in env.yaml too, as null)
     "gait_phase_cos": isinstance(legs_terms.get("gait_phase_cos"), dict),
     "imu": read_imu(Path(run_dir)),

@@ -4,7 +4,7 @@
 # arms.residual_scale), max_ik_step, gait_period, zero_cmd_eps, command_ranges, command_filter_tau, rest_pose,
 # target_limits, gait_phase_cos, imu. The values below are the fallbacks, from the Mid360v2 policy (50 Hz, the earlier
 # gains and stance), which runs on this file with its own export.yaml; the rest (joint names, limits, observation
-# sizes, the IK's damping, the SLAM frame) is the same for every run.
+# sizes, the IK's damping) is the same for every run.
 
 control_dt: 0.02            # decimation 10 x sim dt 0.002 (env.sim.dt=0.002 env.decimation=10)
 
@@ -73,12 +73,6 @@ arms:
   ik_damping: 0.05
   max_ik_step: 0.1          # rad per joint per policy step
 
-# FAST-LIO's body frame (/Odometry, camera_init -> body): the MID360's IMU chip, livox_imu_link in the URDF, the
-# frame FAST-LIO integrates /livox/imu in (h12_slam mid360.yaml; the lidar extrinsic is livox_link in it). Forward
-# kinematics takes its pose to the pelvis, through the torso joint. Configs before 10-19 named livox_link, 5 cm and
-# 0.7 deg away.
-slam_frame: livox_imu_link
-
 # Gait clock (manager_based mdp/rewards.py)
 gait_period: 0.8
 zero_cmd_eps: 0.1
@@ -94,5 +88,5 @@ settle_to_arm_s: 0.0
 settle_to_nav_s: 0.0
 
 # The navigation rest pose: wrist poses (x, y, z, qw, qx, qy, qz), pelvis frame, left then right,
-# from the run's arm_target_tables.pt (default_poses). null: forward kinematics at the default pose.
+# from the run's arm_target_tables.pt (default_poses); export.yaml sets it. lmg_deploy refuses null (no tables).
 rest_pose: null
