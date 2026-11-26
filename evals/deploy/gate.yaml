@@ -17,13 +17,15 @@ parity:                      # evals/deploy/parity.py (Isaac): the deploy contro
   tolerance: 2.0e-3          # every term's worst difference (its own default)
 
 bag_replay:                  # evals/deploy/bag_replay.py: real bags through the deploy controller
-  bags: [mid360v2_deploy, mid360v2_deploy_2]
-  bags_dir: ~/bags/mid360v2_failure_2026-10-20
-  deployed: mid360v2         # the policy that ran when the bags were recorded
-  deployed_export: logs/deploy_baselines/mid360v2
-  # the deployed policy's replayed leg targets against the recorded ones: "the replay is the node". It holds only for
-  # the lmg_deploy that recorded the bags (2026-10-20); GOLEM tracks main, whose controller has changed since (on main
-  # it replays at median 0.043 rad), so it is reported, not gated, unless gate_target_check is true
+  # Coop300k_s42 @ 150k standing on the robot (2026-11-24): the bags the lmg_deploy of today can replay (it runs only
+  # exports on the calibrated torso IMU; the Mid360v2 bags' policy read /livox/imu)
+  bags: [coop150k_standing_1, coop150k_standing_2]
+  bags_dir: ~/bags/coop150k_2026-11-24
+  deployed: coop150k         # the policy that ran when the bags were recorded
+  deployed_export: logs/deploy_baselines/coop150k   # GOLEM lmg_deploy's policies/h12 as of 461093a (Coop300k_s42 @ 150k)
+  # the deployed policy's replayed leg targets against the recorded ones: "the replay is the node". GOLEM lmg_deploy
+  # 45d1b32 replays these bags at median 3.4e-4 / 3.5e-4 rad, p99 2.1e-2 / 2.4e-2 (bag_replay's default lowstate_lag
+  # 1; at lag 2 the first 60 s of standing_1 give 1.8e-4, p99 7.4e-3): reported, not gated, unless gate_target_check
   gate_target_check: false
   max_target_median: 1.0e-3  # rad
   max_target_p99: 1.0e-2

@@ -89,5 +89,6 @@ training env (Isaac); the MuJoCo stress grid, 180 s stands, a small command afte
 the robot's bags through lmg_deploy's controller; and `deploy/golem/run.sh`: the export under lmg_deploy in GOLEM's
 RoboCasa sim with the full bringup, THE program on `/cmd_vel`, scored from the sim's own recording. It uses `~/GOLEM`
 as it is checked out (the report records the commit): an export the checked-out lmg_deploy can't run (e.g. the
-lowstate IMU on an older lmg_deploy) fails there. A check that cannot run is NOT RUN, which fails the gate.
+lowstate IMU on an older lmg_deploy, or an export format today's lmg_deploy no longer runs) fails there. A check that
+cannot run is NOT RUN, which fails the gate.
 `scripts/train_candidate.sh` runs the gate on each candidate (`GOLEM_RUN=1` adds the GOLEM run).

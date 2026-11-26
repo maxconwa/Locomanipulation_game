@@ -176,7 +176,8 @@ def check_bag_replay(a, g, d: Path, export: Path):
                 problems.append(f"{bag}: {actor} LSTM outside its sim range {100 * v:.1f}% of steps")
         if any(f is not None for f in (cand.get("sim_falls") or [])):
             problems.append(f"{bag}: fell in MuJoCo on the bag's commands")
-    refused = [m for m in missing if "IMU calibration" in m]
+    # lmg_deploy's refusals: no calibration for a calibrated export, an export format it no longer runs
+    refused = [m for m in missing if "IMU calibration" in m or "no longer supported" in m]
     if refused:  # the node itself would refuse this export on this GOLEM: a deploy failure, not a missing check
         return FAIL, "lmg_deploy refuses the export: " + refused[0], details
     if missing:
