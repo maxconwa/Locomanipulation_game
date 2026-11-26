@@ -1,10 +1,13 @@
 """Bag replay: a real robot bag's sensor streams through exported policies, offline, as GOLEM's marl_deploy_node fed
 them. Do the real streams push the LSTM where simulation never did?
 
-GOLEM lmg_deploy's own MarlController, LivoxImu and LivoxAttitude are imported (read only, from --golem) and stepped
-at the times the node actually published (/safety/lowcmd_lower_in), on the latest /lowstate, /livox/imu, /Odometry
-and /cmd_vel before each. The engage tick is found from the recorded targets: the pre-pose ramp ends on the default
-pose, and the first tick after it whose leg targets leave it is the policy's first step.
+GOLEM lmg_deploy's own MarlController and GyroLowpass are imported (read only, from --golem) and stepped at the times
+the node actually published (/safety/lowcmd_lower_in), on the latest /lowstate and /cmd_vel before each. As the node
+does, every policy reads the torso IMU as /lowstate reports it (LowState.imu_state; the only IMU this lmg_deploy runs:
+an export on another is refused), its gyroscope through the export's GyroLowpass at every /lowstate sample (dt from
+LowState.tick), and the robot's torso-IMU calibration applied by the controller. The engage tick is found from the
+recorded targets: the pre-pose ramp ends on the default pose, and the first tick after it whose leg targets leave it
+is the policy's first step.
 
 Every --policy runs on the same recorded states. Only the one that was deployed (--deployed) saw its own actions
 come back as those states; the others are open loop (what they would have read, not what they would have done).
@@ -17,8 +20,8 @@ z = (obs - mean) / std (clamped at +-5 inside the network). With --sim_seeds, th
 bag's own velocity commands as the reference range, and the report counts the real steps outside it. A policy at
 another rate than the node's ticks steps on its own clock, on the latest /lowstate.
 
-    python -m evals.deploy.bag_replay --bag <bag dir> --deployed mid360v2 \
-        --policy mid360v2=logs/deploy_baselines/mid360v2 [--policy name=<export dir> ...] \
+    python -m evals.deploy.bag_replay --bag <bag dir> --deployed coop150k \
+        --policy coop150k=logs/deploy_baselines/coop150k [--policy name=<export dir> ...] \
         [--sim_seeds 4] [--out logs/hw_bag_replay/<bag>]
 
 Any python with numpy, torch, pinocchio, pyyaml, mujoco (for --sim_seeds) and rosbags, or GOLEM's ros container
@@ -56,13 +59,6 @@ parser.add_argument("--imu_calibration_file", default=None,
 parser.add_argument("--urdf", default=os.path.join(os.environ.get("CL_ASSETS_DIR", str(REPO / "third_party/CL_Assets")),
                                                    "ros_assets", "h1_2_magpie.urdf"))
 parser.add_argument("--template", default=str(REPO / "evals/deploy/hw_deploy_template.yaml"))
-parser.add_argument("--imu", choices=("livox", "lowstate"), default="livox",
-                    help="the deployed policy's IMU. lowstate: LowState.imu_state, as the node did up to GOLEM 8d1eddd "
-                         "(2026-10-16 bags); the other policies always read /livox/imu as today's node does")
-parser.add_argument("--attitude", choices=("fastlio", "filter"), default="fastlio")
-parser.add_argument("--odom_timeout", type=float, default=1.0)
-parser.add_argument("--imu_trim_deg", type=float, nargs=3, default=(0.0, 0.0, 0.0), metavar=("ROLL", "PITCH", "YAW"),
-                    help="the deployed node's imu_offset_*_deg (Explicit500 on 10-16: 0.5 -2.5 0)")
 parser.add_argument("--steps_offset", type=int, default=-1,
                     help="joined mid-episode: the node's gait-clock step count at the first tick (unknown from the bag); "
                          "-1 picks the one whose replayed leg targets match the recording best over --fit_seconds")
@@ -82,19 +78,14 @@ from evals.mujoco.common import load_deploy_cfg  # noqa: E402
 
 sys.path.insert(0, os.path.join(args.golem, "core_ws/src/lmg_deploy"))
 from lmg_deploy.controller import ARM_START, NUM_JOINTS, MarlController, RobotState  # noqa: E402
+from lmg_deploy.gyro_lowpass import GyroLowpass  # noqa: E402
+from lmg_deploy.imu_calibration import load_calibration  # noqa: E402
 from lmg_deploy.kinematics import ArmKinematics  # noqa: E402
-from lmg_deploy.livox_attitude import LivoxAttitude, in_imu_frame  # noqa: E402
-from lmg_deploy.livox_imu import LIVOX_IMU_FRAME, LivoxImu, livox_to_imu_rotation  # noqa: E402
 from lmg_deploy.networks import load_network  # noqa: E402
-from lmg_deploy.rotations import imu_mount_quat, quat_apply, quat_conjugate, quat_mul, xyzw_to_wxyz  # noqa: E402
 
-try:  # lmg_deploy from 2026-11-21 on: the robot's torso-IMU calibration, which the node hands its controller
-    from lmg_deploy.imu_calibration import load_calibration  # noqa: E402
-    IMU_CALIBRATION = load_calibration(args.imu_calibration_file or os.path.join(
-        args.golem, "core_ws/src/lmg_deploy/config/imu_calibration.yaml"), "h12")
-    CONTROLLER_KW = {"imu_calibration": IMU_CALIBRATION}
-except ImportError:
-    CONTROLLER_KW = {}
+# the robot's torso-IMU calibration, which the node hands its controller (it refuses to start without one)
+IMU_CALIBRATION = load_calibration(args.imu_calibration_file or os.path.join(
+    args.golem, "core_ws/src/lmg_deploy/config/imu_calibration.yaml"), "h12")
 try:  # the rosbags package where it is installed; else ROS 2's own reader (GOLEM's ros container, gate.py)
     from rosbags.highlevel import AnyReader  # noqa: E402
     from rosbags.typesys import Stores, get_types_from_msg, get_typestore  # noqa: E402
@@ -138,82 +129,56 @@ class Replayer:
         self.kin = ArmKinematics(args.urdf, joint_names=cfg["joint_names"], ee_frames=cfg["arms"]["ee_frames"],
                                  arm_joint_names=[cfg["joint_names"][ARM_START:ARM_START + 7],
                                                   cfg["joint_names"][ARM_START + 7:]],
-                                 extra_frames=list(dict.fromkeys([cfg["slam_frame"], LIVOX_IMU_FRAME, self.imu_frame])))
+                                 extra_frames=[self.imu_frame])
         self.kin.update(np.zeros(NUM_JOINTS))
-        self.r_imu_livox = livox_to_imu_rotation(self.kin, self.imu_frame)
-        self.livox = LivoxImu(self.r_imu_livox, tau_s=0.5,
-                              gyro_lowpass_hz=float((cfg.get("imu") or {}).get("gyro_lowpass_hz", 0.0)))
-        self.attitude = LivoxAttitude() if args.attitude == "fastlio" else None
+        # the gyro low-pass the run trained with, per /lowstate sample, as the node runs it (absent: none)
+        cutoff = float((cfg.get("imu") or {}).get("gyro_lowpass_hz", 0.0))
+        self.gyro_lowpass = GyroLowpass(cutoff) if cutoff > 0 else None
+        self.last_tick = None
+        self.gyro_of = {}   # LowState.tick -> the filtered gyroscope after that sample (the recent ones)
         self.probes = {a: Probe(os.path.join(folder, cfg[a]["policy"]), cfg[a]["num_obs"], cfg[a]["num_actions"])
                        for a in ("legs", "arms")}
-        self.ctrl = MarlController(cfg, self.kin, self.probes["legs"], self.probes["arms"], **CONTROLLER_KW)
-        # --imu lowstate and the trim were the deployed node's settings; the others read today's node (livox, no trim)
-        self.deployed = name == args.deployed
-        trim = np.radians(args.imu_trim_deg) if self.deployed else np.zeros(3)
-        self.mount = imu_mount_quat(*trim) if np.any(trim) else None
-        self.slam_time = None
-        self.targets, self.attitude_source, self.times = [], [], []
+        self.ctrl = MarlController(cfg, self.kin, self.probes["legs"], self.probes["arms"],
+                                   imu_calibration=IMU_CALIBRATION)
+        self.targets, self.times = [], []
         # a policy at another rate than the node's ticks (the sport-mode runs' 100 Hz) steps on its own clock, on
         # the latest /lowstate (replay)
         self.dt = float(cfg["control_dt"])
         self.own_clock = False
         self.next_t: float | None = None
 
-    def on_imu(self, stamp, gyro, acc):
-        self.livox.update(stamp, gyro, acc)
-        if self.attitude is not None:
-            self.attitude.add_imu(stamp, gyro, acc)
+    def on_lowstate(self, msg):
+        """Filter a /lowstate sample's gyroscope as the node does (marl_deploy_node._on_lowstate): dt from
+        LowState.tick (ms); a first sample or a gap restarts the filter."""
+        gyro = np.asarray(msg.imu_state.gyroscope, dtype=np.float64)
+        if self.gyro_lowpass is not None:
+            dt = 0.0 if self.last_tick is None else 1e-3 * ((msg.tick - self.last_tick) & 0xFFFFFFFF)
+            gyro = self.gyro_lowpass(gyro, dt)
+        self.last_tick = msg.tick
+        self.gyro_of[msg.tick] = gyro
+        while len(self.gyro_of) > args.lowstate_lag + 2:
+            del self.gyro_of[next(iter(self.gyro_of))]
 
-    def on_odom(self, t, stamp, pos, quat):
-        self.ctrl.set_slam_pose(pos, quat)
-        self.slam_time = t
-        if self.attitude is not None:
-            self.attitude.add_pose(stamp, quat)
-
-    def robot_state(self, msg, now: float) -> RobotState:
-        motors = msg.motor_state
-        if args.imu == "lowstate" and self.deployed:
-            # the node before 2026-10-16 14:50 (GOLEM 8d1eddd): the torso IMU's LowState.imu_state as it came
-            imu = msg.imu_state
-            quat, gyro, acc, source = (np.asarray(imu.quaternion, dtype=np.float64),
-                                       np.asarray(imu.gyroscope, dtype=np.float64),
-                                       np.asarray(imu.accelerometer, dtype=np.float64), "lowstate")
-        elif self.livox.ready:
-            gyro, acc = self.livox.gyro.copy(), self.livox.acc.copy()
-            fresh = self.slam_time is not None and now - self.slam_time <= args.odom_timeout
-            if self.attitude is not None and self.attitude.calibrated and fresh:
-                quat, source = in_imu_frame(self.attitude.quat(), self.r_imu_livox), "fastlio"
-            else:
-                quat, source = self.livox.quat(), "filter"
-        else:
-            quat, gyro, acc, source = np.array([1.0, 0, 0, 0]), np.zeros(3), np.zeros(3), "none"
-        if self.mount is not None:
-            quat = quat_mul(quat, quat_conjugate(self.mount))
-            gyro, acc = quat_apply(self.mount, gyro), quat_apply(self.mount, acc)
-        self.attitude_source.append(source)
+    def robot_state(self, msg) -> RobotState:
+        """The controller's state from a /lowstate, as the node builds it: the torso IMU as reported (the controller
+        calibrates it), the gyroscope as filtered after that sample."""
+        motors, imu = msg.motor_state, msg.imu_state
+        gyro = self.gyro_of.get(msg.tick)
         return RobotState(q=np.array([motors[i].q for i in range(NUM_JOINTS)], dtype=np.float64),
                           dq=np.array([motors[i].dq for i in range(NUM_JOINTS)], dtype=np.float64),
-                          quat=quat, gyro=gyro, acc=acc)
+                          quat=np.asarray(imu.quaternion, dtype=np.float64),
+                          gyro=(np.asarray(imu.gyroscope, dtype=np.float64) if gyro is None else gyro).copy())
 
     def engage(self, msg, now):
-        if self.attitude is not None and not self.attitude.calibrated:
-            why = self.attitude.calibrate()
-            if why is not None:
-                print(f"[replay] {self.name}: FAST-LIO attitude not levelled at engage ({why}); filter attitude")
-        self.attitude_source.clear()
-        self.ctrl.reset(self.robot_state(msg, now))
+        self.ctrl.reset(self.robot_state(msg))
         self.ctrl.set_velocity_command(np.zeros(3))
-        self.attitude_source.clear()
 
     def step(self, msg, now):
-        if self.attitude is not None and not self.attitude.calibrated:
-            self.attitude.calibrate()   # joined mid-episode: level at the first still second
-        self.targets.append(self.ctrl.step(self.robot_state(msg, now)).q)
+        self.targets.append(self.ctrl.step(self.robot_state(msg)).q)
         self.times.append(now)
 
 
-WANTED = {"/lowstate", "/livox/imu", "/Odometry", "/cmd_vel", "/safety/lowcmd_lower_in", "/marl_deploy_node/state",
-          "/estop/triggered"}
+WANTED = {"/lowstate", "/cmd_vel", "/safety/lowcmd_lower_in", "/marl_deploy_node/state", "/estop/triggered"}
 
 
 def read_bag_ros2(bag: str):
@@ -251,10 +216,6 @@ def read_bag(bag: str):
             yield conn.topic, t * 1e-9, reader.deserialize(raw, conn.msgtype)
 
 
-def stamp(msg) -> float:
-    return msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
-
-
 def replay(players: list[Replayer], steps_offset: int = 0, max_seconds: float = 0.0):
     """Steps every player at the node's publish ticks after engage; a player whose control_dt differs from the
     node's (the deployed policy's, else the first player's) steps on its own clock instead, from the engage tick
@@ -272,18 +233,10 @@ def replay(players: list[Replayer], steps_offset: int = 0, max_seconds: float = 
             history.append(msg)
             lowstate = history[max(0, len(history) - 1 - args.lowstate_lag)]
             for p in players:
+                p.on_lowstate(msg)
                 while engaged and p.own_clock and p.next_t is not None and t >= p.next_t:
                     p.step(lowstate, t)
                     p.next_t += p.dt
-        elif topic == "/livox/imu":
-            w, a = msg.angular_velocity, msg.linear_acceleration
-            for p in players:
-                p.on_imu(stamp(msg), np.array([w.x, w.y, w.z]), np.array([a.x, a.y, a.z]))
-        elif topic == "/Odometry":
-            o, pos = msg.pose.pose.orientation, msg.pose.pose.position
-            q = xyzw_to_wxyz(np.array([o.x, o.y, o.z, o.w]))
-            for p in players:
-                p.on_odom(t, stamp(msg), np.array([pos.x, pos.y, pos.z]), q)
         elif topic == "/cmd_vel":
             cmd = np.array([msg.linear.x, msg.linear.y, msg.angular.z])
             if engaged:
@@ -450,10 +403,10 @@ def main():
                "events": [(float(e[0] - ticks[0]), e[1], e[2]) for e in events], "policies": {}}
     npz = {"t": t, "recorded_legs_target": recorded, "cmd": cmds}
     md = [f"# Bag replay: {Path(args.bag).name}", "",
-          f"{len(ticks)} policy steps ({t[-1]:.1f} s) after engage; attitude {args.attitude}, IMU trim "
-          f"{tuple(args.imu_trim_deg)} deg. Open loop for every policy but the deployed one ({args.deployed}).", ""]
+          f"{len(ticks)} policy steps ({t[-1]:.1f} s) after engage; the torso IMU (/lowstate), calibration "
+          f"{IMU_CALIBRATION}. Open loop for every policy but the deployed one ({args.deployed}).", ""]
     for p in players:
-        info = {"attitude": {s: p.attitude_source.count(s) for s in set(p.attitude_source)}}
+        info = {}
         targets = np.array(p.targets)
         npz[f"{p.name}_legs_target"] = targets[:, :NUM_LEGS]
         pt = np.array(p.times) - ticks[0]   # this policy's step times (the ticks', unless on its own clock)
