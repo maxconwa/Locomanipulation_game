@@ -9,8 +9,10 @@ yaw frame (central differences over 0.1 s) and yaw rate, resampled to 100 Hz; sc
 out) with the sport-mode tracking code (evals/common/legs_metrics.py): direction cos and turn sense, the gate's
 criteria, plus linear and angular error and the feet's lift from the leg angles. Falls: the pelvis tilted past
 fall_tilt_rad or under fall_height_m after the band's release. E-stops: golem_safety's estop_command_written or
-estop diagnostic lines in launch.log. Faults: a "fault" node state. Arm goals: the node's own wrist distances
-(~/wrist_error) over each goal's last 0.5 s. Writes <out>/score.json and score.md; exit 0 when every check passes.
+estop diagnostic lines in launch.log. Faults: a "fault" node state. Arm goals (/grasp_frame_target): each grasp
+frame's distance to its target (drive.py's, from the node's /{left,right}_grasp_frame_pose) over each goal's last
+0.5 s before its slot's end, against gate.yaml's arm_reach_m; the action's own results are reported beside it, not
+judged. Writes <out>/score.json and score.md; exit 0 when every check passes.
 """
 
 from __future__ import annotations
@@ -178,16 +180,22 @@ def score(out_dir: str, gate: dict) -> dict:
         check("every move followed (cos v, turn sense)", False, "the program never started")
     goals = [e for e in events if e["name"] == "arm_goal"]
     if goals:
-        w = np.load(os.path.join(out_dir, "lmg_evals.npz"))["wrist"]
-        reached = []
-        for i, e in enumerate(goals):
-            t_end = goals[i + 1]["sim"] if i + 1 < len(goals) else e["sim"] + 5.0
-            rows = w[(w[:, 0] > t_end - 0.5) & (w[:, 0] <= t_end)] if len(w) else np.zeros((0, 1))
-            # the node's ~/wrist_error: each wrist's distance to its goal (m)
+        w = np.load(os.path.join(out_dir, "lmg_evals.npz"))["grasp"]
+        ends = {e.get("index"): e for e in events if e["name"] == "arm_goal_end"}
+        reached, succeeded = [], 0
+        for e in goals:
+            end = ends.get(e.get("index"))
+            # the goal's slot end (drive.py: GOAL_EVERY_S after it was sent); none: the drive stopped in it
+            t_end = end["slot_end"] if end and end.get("slot_end") is not None else e["sim"] + 5.0
+            rows = w[(w[:, 0] > t_end - 0.5) & (w[:, 0] <= t_end)] if len(w) else np.zeros((0, 5))
+            # each grasp frame's distance to its target (m)
             err = float(np.nanmax(rows[:, 1:3])) if len(rows) else float("nan")
             reached.append(bool(np.isfinite(err) and err <= g["arm_reach_m"]))
+            succeeded += bool(end and end.get("success"))
         share = float(np.mean(reached))
-        check("arm goals reached", share >= g["min_arm_reached"], f"{sum(reached)} of {len(reached)}")
+        check("arm goals reached", share >= g["min_arm_reached"],
+              f"{sum(reached)} of {len(reached)} with both grasp frames within {g['arm_reach_m']:g} m; the action reported"
+              f" success for {succeeded}")
     result["passed"] = all(c["pass"] for c in checks)
     return result
 
