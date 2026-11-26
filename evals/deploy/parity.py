@@ -9,11 +9,10 @@ actions, residual filter), and compares:
   targets        the deploy joint targets for the env's action vs the targets the env applied (the legs' engage
                  blend from where the env's started, over the export's engage_blend_s against the env's)
   gyro_lowpass   lmg_deploy's gyro low-pass on env 0's IMU samples vs the env's
-For an export on the calibrated torso IMU (export.yaml imu.orientation: calibrated) the controller gets an IMU
-calibration (--imu_calibration_deg) and the quaternion the robot would report with that offset, so the observations
-also check lmg_deploy's calibration against the level quaternion the env reads.
-Writes the worst differences per term to <out>/parity.json. Exits 1 when any is over --tolerance. The arm goals' odometry is FAST-LIO's on the robot and
-the true motion here: not compared.
+The export is on the calibrated torso IMU (export.yaml imu.orientation: calibrated; lmg_deploy refuses any other), so
+the controller gets an IMU calibration (--imu_calibration_deg) and the quaternion the robot would report with that
+offset, and the observations also check lmg_deploy's calibration against the level quaternion the env reads.
+Writes the worst differences per term to <out>/parity.json. Exits 1 when any is over --tolerance.
 
     python -m evals.deploy.parity --checkpoint <run>/checkpoints/agent_<N>.pt --export <export dir> \
         --deploy_pkg ~/GOLEM/core_ws/src/lmg_deploy [--steps 600] [--out <dir>]
@@ -67,7 +66,7 @@ from evals.mujoco.common import load_deploy_cfg  # noqa: E402
 sys.path.insert(0, args.deploy_pkg)
 from lmg_deploy.controller import ARM_START, NUM_LEGS, MarlController, Mode, RobotState  # noqa: E402
 from lmg_deploy.kinematics import ArmKinematics  # noqa: E402
-from lmg_deploy.livox_imu import GyroLowpass as DeployGyroLowpass  # noqa: E402
+from lmg_deploy.gyro_lowpass import GyroLowpass as DeployGyroLowpass  # noqa: E402
 from lmg_deploy.networks import load_network  # noqa: E402
 
 args.checkpoint, RUN_DIR, args.task, _ = replay_run(args.checkpoint, args.task, hydra_args)
@@ -85,19 +84,16 @@ def main(env_cfg, agent_cfg: dict):
     # the IMU frame too, as marl_deploy_node: arm_ik.gravity_offset reads the pelvis-frame gravity through it
     imu_frame = (cfg.get("imu") or {}).get("frame", "imu_link")
     kin = ArmKinematics(urdf, names, cfg["arms"]["ee_frames"], [names[ARM_START:ARM_START + 7], names[ARM_START + 7:]],
-                        extra_frames=list(dict.fromkeys([cfg["slam_frame"], imu_frame])))
+                        extra_frames=[imu_frame])
     legs_net = load_network(os.path.join(args.export, cfg["legs"]["policy"]), cfg["legs"]["num_obs"], cfg["legs"]["num_actions"])
     arms_net = load_network(os.path.join(args.export, cfg["arms"]["policy"]), cfg["arms"]["num_obs"], cfg["arms"]["num_actions"])
-    # a calibrated export: the robot's quaternion carries an offset lmg_deploy's calibration takes back out
-    calibrated = (cfg.get("imu") or {}).get("orientation") == "calibrated"
+    # the robot's quaternion carries an offset lmg_deploy's calibration takes back out (the controller refuses an
+    # export that is not on the calibrated torso IMU)
     roll, pitch, yaw = (float(v) for v in args.imu_calibration_deg.split(","))
-    if calibrated:
-        ctrl = MarlController(cfg, kin, legs_net, arms_net, imu_calibration={
-            "roll_deg": roll, "pitch_deg": pitch, "yaw_deg": yaw, "rotate_gyro": False})
-        offset_q = quat_from_euler_xyz(*(torch.tensor([math.radians(v)]) for v in (roll, pitch, yaw)))
-        print(f"[INFO] calibrated IMU: the robot's quaternion reads roll {roll}, pitch {pitch}, yaw {yaw} deg level")
-    else:
-        ctrl = MarlController(cfg, kin, legs_net, arms_net)
+    ctrl = MarlController(cfg, kin, legs_net, arms_net, imu_calibration={
+        "roll_deg": roll, "pitch_deg": pitch, "yaw_deg": yaw, "rotate_gyro": False})
+    offset_q = quat_from_euler_xyz(*(torch.tensor([math.radians(v)]) for v in (roll, pitch, yaw)))
+    print(f"[INFO] calibrated IMU: the robot's quaternion reads roll {roll}, pitch {pitch}, yaw {yaw} deg level")
     out_dir = args.out or os.path.join(args.export, "parity")
     os.makedirs(out_dir, exist_ok=True)
 
@@ -167,14 +163,11 @@ def main(env_cfg, agent_cfg: dict):
         if getattr(base, "joint_vel_lowpass", None) is not None:
             dq[base.joint_vel_lowpass_ids] = base.joint_vel_lowpass.output[i].to(dq.dtype)
         return RobotState(q=d.joint_pos[i, ids].double().cpu().numpy(), dq=dq[ids].double().cpu().numpy(),
-                          quat=reported_quat(imu.data.quat_w[i]),
-                          gyro=gyro, acc=imu.data.lin_acc_b[i].double().cpu().numpy())
+                          quat=reported_quat(imu.data.quat_w[i]), gyro=gyro)
 
     def reported_quat(quat_w: torch.Tensor) -> np.ndarray:
-        """The quaternion /lowstate would give: the true one, times the calibration's offset for a calibrated export."""
-        if calibrated:
-            quat_w = quat_mul(quat_w.unsqueeze(0), offset_q.to(quat_w.device))[0]
-        return quat_w.double().cpu().numpy()
+        """The quaternion /lowstate would give: the true one, times the calibration's offset."""
+        return quat_mul(quat_w.unsqueeze(0), offset_q.to(quat_w.device))[0].double().cpu().numpy()
 
     def sync(i: int = 0):
         ctrl.mode = Mode.ARM if bool(arm.arm_mode[i]) else Mode.NAV
@@ -185,16 +178,16 @@ def main(env_cfg, agent_cfg: dict):
         ctrl.legs_last = legs_term.applied_actions[i].double().cpu().numpy().copy()
         ctrl.arms_last = arms_term.applied_actions[i].double().cpu().numpy().copy()
         ctrl.residual = arms_term._residual[i].double().cpu().numpy().copy()
-        if getattr(ctrl, "arm_ik", None):  # IKPostureArmAction's state: its trajectory, integral, latch and posture base
-            ctrl.ik_q = arms_term._ik_q[i].double().cpu().numpy().copy()
-            ctrl.traj_v = arms_term._traj_v[i].double().cpu().numpy().copy()
-            ctrl.integral = arms_term._integral[i].double().cpu().numpy().copy()
-            ctrl.frozen, ctrl.settled_steps = bool(arms_term._frozen[i]), int(arms_term._settled_steps[i])
-            seed = arms_term._rest[i].clone()
-            if arms_term.cfg.posture_from_command:
-                for a, cols in enumerate(arms_term._arm_cols):
-                    seed[cols] = arm.seed_q[i, a]
-            ctrl.seed_q = seed.double().cpu().numpy()
+        # IKPostureArmAction's state: its trajectory, integral, latch and posture base
+        ctrl.ik_q = arms_term._ik_q[i].double().cpu().numpy().copy()
+        ctrl.traj_v = arms_term._traj_v[i].double().cpu().numpy().copy()
+        ctrl.integral = arms_term._integral[i].double().cpu().numpy().copy()
+        ctrl.frozen, ctrl.settled_steps = bool(arms_term._frozen[i]), int(arms_term._settled_steps[i])
+        seed = arms_term._rest[i].clone()
+        if arms_term.cfg.posture_from_command:
+            for a, cols in enumerate(arms_term._arm_cols):
+                seed[cols] = arm.seed_q[i, a]
+        ctrl.seed_q = seed.double().cpu().numpy()
         if hasattr(ctrl, "blend_from"):  # lmg_deploy's engage blend, started where the env's started
             ctrl.blend_from = (legs_term._blend_from[i].double().cpu().numpy().copy()
                                if ctrl.engage_blend_steps else None)
@@ -241,16 +234,8 @@ def main(env_cfg, agent_cfg: dict):
             target[legs] = ctrl.legs_targets(a_legs, state)
         else:
             target[legs] = ctrl._torque_bound(ctrl._bound(a_legs * ctrl.legs_scale + ctrl.default[legs], legs), state, legs)
-        arms = slice(ARM_START, len(names))
-        if getattr(ctrl, "arm_ik", None):  # the controller's own IKPostureArmAction mapping
-            target[arms] = ctrl._posture_arms(state, a_arms)
-        else:
-            ik = state.q[ARM_START:].copy()
-            for a in range(ctrl.num_arms):
-                cols = kin.arm_cols[a] - ARM_START
-                ik[cols] += kin.ik_step(a, ctrl.believed[a, :3], ctrl.believed[a, 3:], ctrl.ik_damping, ctrl.max_ik_step)
-            residual = ctrl.residual + ctrl.filter_alpha * (a_arms - ctrl.residual)
-            target[arms] = ctrl._torque_bound(ctrl._bound(ik + residual * ctrl.arms_scale, arms), state, arms)
+        # the controller's own IKPostureArmAction mapping
+        target[ARM_START:len(names)] = ctrl._posture_arms(state, a_arms)
 
         obs, _, terminated, truncated, _ = base.step(actions)
         states = base.state()
