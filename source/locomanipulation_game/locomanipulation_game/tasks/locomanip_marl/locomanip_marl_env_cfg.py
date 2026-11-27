@@ -159,8 +159,10 @@ ENGAGE_SMOOTH_STD = 0.7
 # The legs' targets through a one-pole low-pass at this cutoff (Hz) before their bounds (mdp.BoundedJointPositionAction;
 # lmg_deploy's leg_action_lowpass_hz): 0.99 of the 1.4 Hz stride passes (8 deg lag), 0.40 at 20 Hz (35 deg). Since
 # 2026-11-24: Coop300k_s42 @ 150k dithered its leg targets on the robot (hip roll 0.10-0.12 rad per step, 36-38% of the
-# steps reversing, FastEnv60k 0.04 and 22%), which locked into a 20 Hz hip-roll loop the sim plants don't have
-LEGS_TARGET_LOWPASS_HZ = 8.0
+# steps reversing, FastEnv60k 0.04 and 22%), which locked into a 20 Hz hip-roll loop the sim plants don't have.
+# 0 (off) since 2026-11-26: at 8 Hz the legs never learn to step (AblLowpass60k_s42, only this on over Coop300k_s42's
+# recipe: swing-height reward flat at 0.19 from 25k to 60k steps, cos 0.13; Coop300k_s42 1.58 and 0.79 by 60k)
+LEGS_TARGET_LOWPASS_HZ = 0.0
 # the motors' gain and strength draws (mdp.randomize_actuator_scales)
 # The real ankles give about 0.2 rad under 13-17 Nm at kp 80 through their parallel linkage (2026-11-20's pre-pose):
 # softer than the MJCF's, so their gains are drawn wider and lower than the rest's
