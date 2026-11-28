@@ -96,6 +96,9 @@ def configure_caps20(agent, env, cfg: dict | None):
             "q_idx": [offsets["joint_pos"] + j for j in joints], "dq_idx": [offsets["joint_vel"] + j for j in joints],
             "lag_hz": float(u.cfg.joint_vel_lowpass_hz) if lagged else 0.0,
             "scale_fn": (lambda: float(u.action_accel_scale)) if c.get("ramp", True) else None,
+            # outputs: the joints (of the agent's action term) whose action change is charged; absent: all of them
+            "out_idx": [list(u.action_manager.get_term(u.cfg.agent_action_terms[uid][0]).cfg.joint_names).index(n)
+                        for n in c["outputs"]] if c.get("outputs") else None,
         }
         print(f"[INFO] caps20 {uid}: {({k: v for k, v in agent.caps20[uid].items() if k != 'scale_fn'})}, ramp {c.get('ramp', True)}")
 

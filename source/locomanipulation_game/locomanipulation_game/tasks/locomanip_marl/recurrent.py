@@ -317,7 +317,10 @@ class RecurrentMAPPO(MAPPO):
                         mean_p, _ = policy.compute({"observations": perturbed, "rnn": [s.transpose(0, 1) for s in rnn_batch],
                                                     "terminated": sampled_terminated, "truncated": sampled_truncated},
                                                    role="policy")
-                        caps_term = (mean_p - outputs["mean_actions"]).square().sum(-1).mean()
+                        change = mean_p - outputs["mean_actions"]
+                        if caps.get("out_idx"):  # only these actions' change (e.g. the hip rolls'), not every joint's
+                            change = change[:, caps["out_idx"]]
+                        caps_term = change.square().sum(-1).mean()
                         caps_loss = caps_scale * caps_term
                         cumulative_caps_term += caps_term.item()
                         caps_steps += 1
