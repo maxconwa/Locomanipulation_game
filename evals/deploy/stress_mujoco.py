@@ -58,6 +58,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from evals.mujoco.common import load_deploy_cfg  # noqa: E402
 from evals.mujoco.policy import Recurrent  # noqa: E402
+from evals.mujoco.drive import load_params as drive_params  # noqa: E402
 from evals.mujoco.sim import (  # noqa: E402
     ALL_NAMES, ROBOT_JOINT_VEL_LOWPASS, MarlMujoco, imu_bias_ranges, mjcf_path, qrot)
 
@@ -80,6 +81,13 @@ CONDITIONS = {
     "hw_no_strength": {k: v for k, v in _HW.items() if k != "strength"},
     "hw_no_delay": {k: v for k, v in _HW.items() if k != "delay_ms"},
     "hw_no_enc": {k: v for k, v in _HW.items() if k != "enc"},
+    # the robot's drive (evals/mujoco/drive.py: the hip rolls' series elasticity, the 20 Hz resonance a rigid joint
+    # lacks) with the command delay fitted with it (delay_ms None: drive20.json's) and the robot's measured joint-velocity
+    # noise, alone and with the other hardware effects (_HW's 20 ms delay replaced by the fitted one: the ring's phase
+    # depends on it)
+    "drive20": {"drive": True, "jvel_noise": "measured", "dq_lowpass_hz": 21.0, "delay_ms": None, "obs_delay_ms": None},
+    "hw_drive20": dict(_HW, drive=True, jvel_noise="measured", delay_ms=None, obs_delay_ms=None),
+    "hang_hw_drive20": dict(_HW, drive=True, jvel_noise="measured", delay_ms=None, obs_delay_ms=None, hang_s=4.0),
     # engaged hanging from the gantry (feet HANG_LIFT up) for hang_s, then lowered onto the feet over LOWER_S and let go
     "hang": {"hang_s": 4.0},
     "hang_hw": dict(_HW, hang_s=4.0),
@@ -104,7 +112,7 @@ for _start in ("settled", "bag"):
 # motors' own latency unmeasured): 4 ms nominal, 20 in the hardware bundle (_HW). 10 until 2026-11-23
 NOMINAL = {"strength": 1.0, "gain": 1.0, "dq_lowpass_hz": 0.0, "delay_ms": 4.0, "torso_kg": 0.0, "enc": 0.0,
            "hang_s": 0.0, "lstm_reset_s": 0.0, "lstm_reset_which": "both", "prepose": "", "rope": 0.4,
-           "release": False, "imu_pitch": None, "vib_k": 0.0}
+           "release": False, "imu_pitch": None, "vib_k": 0.0, "drive": False, "jvel_noise": "train", "obs_delay_ms": 0.0}
 HANG_LIFT, LOWER_S = 0.08, 1.0
 ANKLE_IDX = [ALL_NAMES.index(n) for n in ("left_ankle_pitch_joint", "right_ankle_pitch_joint")]
 KNEE_IDX = [ALL_NAMES.index(n) for n in ("left_knee_joint", "right_knee_joint")]
@@ -146,12 +154,18 @@ class StressMujoco(MarlMujoco):
         model = mujoco.MjModel.from_xml_path(str(mjcf_path()))
         torso = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
         model.body_mass[torso] += f["torso_kg"]
-        super().__init__(actors, deploy, physics=physics, model=model)
+        super().__init__(actors, deploy, physics=physics, model=model,
+                         drive=drive_params(physics) if f.get("drive") else None, jvel_noise=f.get("jvel_noise", "train"))
         m = self.m
         self.f = f
         self.enc = np.zeros(len(ALL_NAMES))
         self.enc[:12] = rng.uniform(-f["enc"], f["enc"], 12)
-        self.delay = int(round(f["delay_ms"] / 1000 / m.opt.timestep))
+        delay_ms = f["delay_ms"] if f["delay_ms"] is not None else drive_params(physics)["delay_ms"]
+        self.delay = int(round(delay_ms / 1000 / m.opt.timestep))
+        # the joints' readings reach the policy this late (the robot reads /lowstate a sample behind and then runs the
+        # policy); None: the drive's fitted value; the motors' PD acts on the current reading regardless
+        obs_ms = f["obs_delay_ms"] if f["obs_delay_ms"] is not None else drive_params(physics).get("obs_delay_ms", 0.0)
+        self.obs_delay = int(round(obs_ms / 1000 / m.opt.timestep))
         if f["dq_lowpass_hz"] > 0.0:  # the robot's drivers' velocity low-pass, over the export's own
             self.set_dq_lowpass(dict(ROBOT_JOINT_VEL_LOWPASS, cutoff_hz=f["dq_lowpass_hz"]))
         self.res_freq = 20.0 + rng.uniform()
@@ -194,6 +208,7 @@ class StressMujoco(MarlMujoco):
 
     def reset(self, rng):
         self.targets = deque(maxlen=self.delay + 1)
+        self.obs_hist = deque(maxlen=self.obs_delay + 1)
         self.leg_rms = 0.0
         self.sub = 0
         super().reset(rng)
@@ -228,21 +243,32 @@ class StressMujoco(MarlMujoco):
         d.xfrc_applied[self.pelvis, 2] = self.rope_share * self.weight
 
     # the motor: what it measures (q + encoder offset) and how strong it is
-    def measured_q(self) -> np.ndarray:
-        return self.d.qpos[self.qadr] + self.enc
+    def motor_q(self) -> np.ndarray:
+        return self.reported_q() + self.enc
 
-    def pd_torque(self, target):
-        q, qd = self.measured_q(), self.d.qvel[self.vadr]
+    def _observed_now(self):
+        return self.motor_q(), MarlMujoco.measured_dq(self)
+
+    def measured_q(self) -> np.ndarray:
+        if self.obs_delay and self.obs_hist:
+            return self.obs_hist[0][0].copy()
+        return self.motor_q()
+
+    def measured_dq(self) -> np.ndarray:
+        if self.obs_delay and self.obs_hist:
+            return self.obs_hist[0][1].copy()
+        return MarlMujoco.measured_dq(self)
+
+    def pd_gains(self):
         k = self.f["strength"] * self.f["gain"]
-        return np.clip(k * self.kp * (target - q) - k * self.kd * qd, -self.f["strength"] * self.effort,
-                       self.f["strength"] * self.effort)
+        return k * self.kp, k * self.kd, self.f["strength"] * self.effort, self.enc
 
     def physics_step(self):
         m, d = self.m, self.d
         for _ in range(self.substeps):
             self.targets.append(self.applied.copy())
             target = self.targets[0]  # delay substeps old once the deque is full
-            d.ctrl[self.act_id] = self.pd_torque(target)
+            d.ctrl[self.act_id] = self.actuate(target)
             self.rope()
             mujoco.mj_step(m, d)
             held = self.held_z()
@@ -252,6 +278,8 @@ class StressMujoco(MarlMujoco):
                 d.qvel[0:6] = 0.0
             qd = d.qvel[self.vadr].copy()
             self._sample_dq()
+            if self.obs_delay:
+                self.obs_hist.append(self._observed_now())
             self.sub += 1
             # the legs' motion, rad/s rms over 0.1 s: what drives the structure-borne shake
             self.leg_rms += m.opt.timestep / 0.1 * (math.sqrt(np.mean(qd[:12] ** 2)) - self.leg_rms)

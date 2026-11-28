@@ -1,0 +1,24 @@
+{
+ "robocasa": {
+  "joints": [
+   ".*_hip_roll_joint"
+  ],
+  "J": 0.08,
+  "k": 2000.0,
+  "c": 10.0,
+  "delay_ms": 2.0,
+  "obs_delay_ms": 6.0,
+  "fit": "2026-11-27, ~/bags/coop150k_2026-11-24/analysis/drive20/fit_drive.py: FastEnv60k walking the 11-24 Nav2 schedule with a multisine on the hip-roll targets, against the robot's command->angle and target->reported-velocity curves (sport-mode and Coop bags), 16-24 Hz weighted x4; error 0.23 (rigid 15.9). At 20 Hz angle 0.101/-86 deg (robot 0.110/-94), velocity 9.1/-148 (robot 9.4/-154). Acceptance (accept.py, measured noise): hip-roll 15-25 Hz band FastEnv60k 24, Coop200k@120k 42, Coop150k 96 (robot 78-99), DrBags120k 226 mrad; rigid 12/7/15/9."
+ },
+ "isaac": {
+  "joints": [
+   ".*_hip_roll_joint"
+  ],
+  "J": 0.08,
+  "k": 2000.0,
+  "c": 16.0,
+  "delay_ms": 2.0,
+  "obs_delay_ms": 6.0,
+  "fit": "2026-11-27: refitted on the isaac plant (no joint damping) with the delays fixed: J 0.08, k 2000, c 10-16 equally good (error 0.29-0.30); c 16 for the acceptance test's FastEnv60k limit"
+ }
+}

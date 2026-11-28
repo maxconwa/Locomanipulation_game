@@ -38,6 +38,7 @@ import numpy as np
 import torch
 
 from . import common as C
+from .drive import SeriesDrive
 
 LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint", "left_knee_joint",
              "left_ankle_pitch_joint", "left_ankle_roll_joint", "right_hip_yaw_joint", "right_hip_pitch_joint",
@@ -196,6 +197,9 @@ class GyroLowpass:
 # (~12 ms late; the ankles and arms unfiltered): the training env's JOINT_VEL_LOWPASS_HZ / _JOINTS
 # (locomanip_marl_env_cfg.py), which an export records as joint_vel_lowpass. stress_mujoco's hw condition applies it.
 ROBOT_JOINT_VEL_LOWPASS = {"cutoff_hz": 21.0, "joints": [".*_hip_(yaw|pitch|roll)_joint", ".*_knee_joint", "torso_joint"]}
+# the robot's joint-velocity noise per rad/s of speed after that lag (2026-11-23/24 bags, analysis/dr_audit/velnoise.py,
+# ankle_noise.py; the arms not measured): MarlMujoco(jvel_noise="measured")
+MEASURED_JVEL_PER_SPEED = {r".*_(hip_.*|knee)_joint": 0.06, r".*_ankle_.*_joint": 0.3}
 
 
 class MarlMujoco:
@@ -209,12 +213,17 @@ class MarlMujoco:
     JVEL_PER_SPEED = np.array(JN.per_joint(ALL_NAMES, JN.JOINT_VEL_NOISE_PER_SPEED, JN.JOINT_VEL_NOISE_PER_SPEED_DEFAULT))
 
     def __init__(self, actors: dict, settings: dict, physics: str = "robocasa", assets: Path = C.DEFAULT_ASSETS,
-                 model: mujoco.MjModel | None = None, pinned: bool = False, arms_hold_zero: bool = False):
+                 model: mujoco.MjModel | None = None, pinned: bool = False, arms_hold_zero: bool = False,
+                 drive: dict | None = None, jvel_noise: str = "train"):
         # model: the CL_Assets MJCF compiled with changes that leave the robot's joints untouched; default as it is.
         # pinned: the pelvis held still where each reset leaves it, upright (LocoManip-ArmsOnly-v0's fix_root_link), by
         # a weld (with_pelvis_weld; a model passed in needs it, pinned_model).
         # actors without "legs": no legs policy, the legs held at their default pose; without "arms": the arms' residual
-        # 0, the IK alone; arms_hold_zero (evals: a legs eval with no arms policy): every arm joint's target 0 rad, no IK
+        # 0, the IK alone; arms_hold_zero (evals: a legs eval with no arms policy): every arm joint's target 0 rad, no IK.
+        # drive: the robot's series-elastic leg drives (drive.py; drive.load_params(physics)), None: rigid joints.
+        # jvel_noise: "train" the training's joint-velocity noise (joint_noise.py), "measured" the robot's own slopes
+        # (hips and knees 0.06, ankles 0.3 per rad/s after the velocity lag; analysis/dr_audit), which training doesn't
+        # use because they raised the policy's 20 Hz gain
         self.pinned, self._pin = pinned, None
         self.arms_hold_zero = arms_hold_zero
         if model is None:
@@ -296,6 +305,12 @@ class MarlMujoco:
             # and the grippers' weight: the MJCF gives them gravcomp 1, Isaac's USD 9 x 0.05 kg per gripper
             m.body_gravcomp[:] = 0.0
         self.physics = physics
+        self.drive = SeriesDrive(ALL_NAMES, drive) if drive else None
+        if self.drive is not None:
+            for i in self.drive.idx:  # the rotor's inertia is the drive's J now, not the link's armature
+                m.dof_armature[self.vadr[i]] = 0.01
+        self.jvel_per_speed = (np.array(JN.per_joint(ALL_NAMES, MEASURED_JVEL_PER_SPEED, JN.JOINT_VEL_NOISE_PER_SPEED_DEFAULT))
+                               if jvel_noise == "measured" else self.JVEL_PER_SPEED)
         body = lambda n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n)  # noqa: E731
         self.pelvis = body("pelvis")
         self.wrists = [body("left_wrist_yaw_link"), body("right_wrist_yaw_link")]
@@ -353,6 +368,8 @@ class MarlMujoco:
             m.eq_data[self._pin_eq, 3:6] = qrot(qconj(self._pin[3:7]), anchor - self._pin[0:3])
             m.eq_data[self._pin_eq, 6:10] = qconj(self._pin[3:7])
         mujoco.mj_forward(m, d)
+        if self.drive is not None:
+            self.drive.reset(d.qpos[self.qadr], d.qvel[self.vadr])
         self.applied = d.qpos[self.qadr].copy()
         self.residual = np.zeros(self.n_arm_actions)
         self.ik_q = d.qpos[self.qadr][self.arm_idx].copy()  # arm_ik.trajectory: the target's own last value
@@ -399,9 +416,23 @@ class MarlMujoco:
         grav = R.T @ np.array([0.0, 0.0, -1.0])
         return acc, gyro, grav
 
+    def reported_q(self) -> np.ndarray:
+        """The joint angles the encoders read: the links', the rotors' on the drive's joints."""
+        q = self.d.qpos[self.qadr].copy()
+        if self.drive is not None:
+            q[self.drive.idx] = self.drive.th
+        return q
+
+    def reported_qd(self) -> np.ndarray:
+        """The joint velocities before the drivers' low-pass: the links', the rotors' on the drive's joints."""
+        qd = self.d.qvel[self.vadr].copy()
+        if self.drive is not None:
+            qd[self.drive.idx] = self.drive.thd
+        return qd
+
     def measured_q(self) -> np.ndarray:
         """The joint angles the policy and the torque bound see (a subclass adds encoder offsets)."""
-        return self.d.qpos[self.qadr].copy()
+        return self.reported_q()
 
     def set_dq_lowpass(self, spec: dict | None):
         """Low-pass the reported velocity of spec["joints"] (name patterns) at spec["cutoff_hz"] (GyroLowpass, sampled
@@ -415,25 +446,43 @@ class MarlMujoco:
     def _sample_dq(self):
         """One physics substep's sample into the velocity low-pass."""
         if self.dq_lowpass is not None:
-            self._dq_filtered = self.dq_lowpass(self.d.qvel[self.vadr][self.dq_lowpass_idx], self.m.opt.timestep)
+            self._dq_filtered = self.dq_lowpass(self.reported_qd()[self.dq_lowpass_idx], self.m.opt.timestep)
 
     def measured_dq(self) -> np.ndarray:
         """The joint velocities the policy sees: the low-passed ones at the filter's output (a subclass adds
         LowState's lag)."""
-        qd = self.d.qvel[self.vadr].copy()
+        qd = self.reported_qd()
         if self.dq_lowpass is not None:
             if self._dq_filtered is None:
                 self._sample_dq()
             qd[self.dq_lowpass_idx] = self._dq_filtered
         return qd
 
+    def pd_gains(self):
+        """The motors' kp, kd, torque limit and encoder offset (a subclass scales them)."""
+        return self.kp, self.kd, self.effort, np.zeros(len(ALL_NAMES))
+
+    def motor_q(self) -> np.ndarray:
+        """The joint angles the motors' own PD acts on, now (a subclass adds encoder offsets)."""
+        return self.reported_q()
+
     def pd_torque(self, target):
-        q, qd = self.d.qpos[self.qadr], self.d.qvel[self.vadr]
-        return np.clip(self.kp * (target - q) - self.kd * qd, -self.effort, self.effort)
+        """The motors' PD torque on what their encoders read (the rotors on the drive's joints)."""
+        kp, kd, effort, _ = self.pd_gains()
+        return np.clip(kp * (target - self.motor_q()) - kd * self.reported_qd(), -effort, effort)
+
+    def actuate(self, target) -> np.ndarray:
+        """One physics step's joint torques: the PD's, the drive's springs on its joints (advancing its rotors)."""
+        tau = self.pd_torque(target)
+        if self.drive is not None:
+            kp, kd, effort, enc = self.pd_gains()
+            tau[self.drive.idx] = self.drive.step(target, self.d.qpos[self.qadr], self.d.qvel[self.vadr], kp, kd, effort,
+                                                  enc, self.m.opt.timestep)
+        return tau
 
     def _torque_bounds(self, idx):
         """The deploy's bound: the nominal gains on the measured state."""
-        q, qd = self.measured_q()[idx], self.d.qvel[self.vadr][idx]
+        q, qd = self.measured_q()[idx], self.reported_qd()[idx]
         h = 0.85 * self.effort[idx]
         return q + (self.kd[idx] * qd - h) / self.kp[idx], q + (self.kd[idx] * qd + h) / self.kp[idx]
 
@@ -599,7 +648,7 @@ class MarlMujoco:
 
     def physics_step(self):
         for _ in range(self.substeps):
-            self.d.ctrl[self.act_id] = self.pd_torque(self.applied)
+            self.d.ctrl[self.act_id] = self.actuate(self.applied)
             mujoco.mj_step(self.m, self.d)  # pinned: the weld holds the pelvis (setting its qpos back too twisted the torso)
             if self.gyro_lowpass is not None:
                 self._gyro = self.gyro_lowpass(self._raw_gyro(), self.m.opt.timestep)
@@ -632,7 +681,7 @@ class MarlMujoco:
     def noisy_dq(self, scale: float) -> np.ndarray:
         """The measured joint speeds with the encoders' noise (joint_noise.py) times scale."""
         dq = self.measured_dq()
-        std = JN.joint_vel_noise_std(dq, self.JVEL_FLOOR, self.JVEL_PER_SPEED) * scale
+        std = JN.joint_vel_noise_std(dq, self.JVEL_FLOOR, self.jvel_per_speed) * scale
         return dq + std * self.rng.standard_normal(np.shape(dq))
 
     def observations(self) -> dict[str, np.ndarray]:
