@@ -52,6 +52,14 @@ def main() -> int:
     wrist, states = [], []   # (sim t, the node's wrist errors), (sim t, its state on a change)
     d.node.create_subscription(Float32MultiArray, "/marl_deploy_node/wrist_error",
                                lambda m: wrist.append([d._sim()] + list(m.data)), 10)
+    # the legs policy's hip-roll targets as it publishes them (100 Hz; the robot's 20 Hz measure, ~/bags/coop150k_2026-11-24)
+    hip_roll = []   # (sim t, left, right) rad
+    try:
+        from unitree_hg.msg import LowCmd
+        d.node.create_subscription(LowCmd, "/safety/lowcmd_lower_in",
+                                   lambda m: hip_roll.append((d._sim(), m.motor_cmd[2].q, m.motor_cmd[8].q)), 100)
+    except ImportError:
+        pass
 
     def on_state(m):
         if not states or states[-1][1] != m.data:
@@ -116,7 +124,8 @@ def main() -> int:
     finally:
         n = max((len(w) for w in wrist), default=1)
         np.savez(os.path.join(a.out, "lmg_evals.npz"),
-                 wrist=np.array([w + [math.nan] * (n - len(w)) for w in wrist], float).reshape(-1, n))
+                 wrist=np.array([w + [math.nan] * (n - len(w)) for w in wrist], float).reshape(-1, n),
+                 hip_roll=np.array(hip_roll, float).reshape(-1, 3))
         try:
             d.finish()
         finally:

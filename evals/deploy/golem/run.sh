@@ -29,7 +29,8 @@ if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
     exit 2
 fi
 export OUT=$OUT_ARG
-SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_LIDAR=)
+# GOLEM_H12_DRIVE_MODEL=1 in the shell: the sim with the real robot's hip-roll drive (GOLEM golem_robocasa/h12_drive.py)
+SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_LIDAR= -e "GOLEM_H12_DRIVE_MODEL=${GOLEM_H12_DRIVE_MODEL:-}")
 source "$GOLEM/tests/sim/common.sh"
 sim_test_setup h12 sim lmg_evals lmg-evals program 196
 sim_test_log_load
