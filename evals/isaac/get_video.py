@@ -11,6 +11,9 @@ the feet HANG_LIFT off the ground, lowered onto its feet, the rope released; the
 goal every GOAL_EVERY_S (the arm command's frame markers: the goal, and the wrist's current frame). Arms alone:
 LocoManip-ArmsOnly-v0, the pelvis pinned, goals only. Both: LocoManip-Marl-Direct-v0 (evals/isaac/env.py checks the
 two runs fit). The env is the main run's (the legs' when given), its overrides replayed, nominal motors, mean actions.
+On the paper task (LocoManip-Marl-Paper-v0: hidden world-flagged goals) with legs and arms the program ends with a squat
+goal: standing still, a world-fixed goal at --squat_height (m above the ground, below the standing arms' reach, so the
+legs must lower the pelvis) held SQUAT_S; the screen says each goal's frame and when it needs the legs.
 
 Writes logs/evals/<run>/isaac/<legs|arms>/video_<N>[_with_<arms run>_<M>].mp4 and a _small.mp4 (960 px) if ffmpeg is
 there. Needs --enable_cameras (set here).
@@ -26,11 +29,15 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 from evals.common import conditions as C  # noqa: E402
 from evals.common import outputs, program, runs  # noqa: E402
 
+SQUAT_S = 8.0  # s: the closing squat goal (paper task)
+
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--legs")
 parser.add_argument("--arms", help="An arms checkpoint, or `same` (the legs checkpoint's own arms).")
 parser.add_argument("--every", type=int, default=2)
 parser.add_argument("--out")
+parser.add_argument("--squat_height", type=float, default=0.7,
+                    help="Paper task: the closing squat goal's height (m above the ground); 0 = no squat goal.")
 from isaaclab.app import AppLauncher  # noqa: E402
 
 AppLauncher.add_app_launcher_args(parser)
@@ -140,6 +147,12 @@ def main(env_cfg, agent_cfg: dict):
     segs = program.segments(LEGS, full)
     dt = base.step_dt
     goal_at = set(int(round(t / dt)) for t in program.goal_times(segs, LEGS)) if ARMS else set()
+    squat_at = None  # the paper task's closing squat goal (a world-fixed goal below standing reach)
+    if LEGS and ARMS and hasattr(arm, "world_flag") and args_cli.squat_height > 0:
+        start = program.duration(segs)
+        segs.append(program.Segment(f"squat goal: {args_cli.squat_height:.2f} m, standing still", "squat", start,
+                                    SQUAT_S))
+        squat_at = int(round(start / dt))
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     writer = imageio.get_writer(OUT, fps=round(1.0 / (dt * args_cli.every)), codec="libx264", quality=8,
                                 macro_block_size=1)
@@ -160,6 +173,15 @@ def main(env_cfg, agent_cfg: dict):
             vel.is_standing_env[:] = False
             if k in goal_at:
                 arm._resample(ids)
+                goal_n += 1
+            if k == squat_at:  # a flagged goal drawn still, its height range pinned at squat_height
+                c = arm.cfg
+                saved = (c.world_frame_prob, c.offtable_prob, c.curriculum_z_range, arm.level)
+                c.world_frame_prob, c.offtable_prob = 1.0, 0.0
+                c.curriculum_z_range = (args_cli.squat_height, args_cli.squat_height)
+                arm.level = c.curriculum_levels  # the full widening, whatever level the run reached
+                arm._resample(ids)
+                c.world_frame_prob, c.offtable_prob, c.curriculum_z_range, arm.level = saved
                 goal_n += 1
             outputs_ = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
             actions = {a: outputs_[-1][a].get("mean_actions", outputs_[0][a]) for a in base.possible_agents}
@@ -199,7 +221,9 @@ def main(env_cfg, agent_cfg: dict):
                                 "WORLD goal: riding the pelvis (walking)" if bool(arm.world_flag[0]) else
                                 "pelvis goal: rides the pelvis")
                     legs_help = "   NEEDS THE LEGS (out of standing reach)" if bool(arm.needs_legs[0]) else ""
-                    lines.append(frame_of + legs_help)
+                    z = arm.goal_w[0, :, 2] if bool(arm.world_fixed[0]) else None
+                    height = f"   goal height L {float(z[0]):.2f} m  R {float(z[1]):.2f} m" if z is not None else ""
+                    lines.append(frame_of + legs_help + height)
             legend = (["arrows: commanded and actual velocity (Isaac's command markers)"] if LEGS else []) + \
                      (["frames: the arm goal (large) and the wrist (its current pose)"] if ARMS else [])
             h = frame.shape[0]
