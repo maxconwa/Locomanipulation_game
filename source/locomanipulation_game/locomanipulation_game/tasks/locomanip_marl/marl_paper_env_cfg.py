@@ -6,8 +6,8 @@ On top of Marl-Direct (2026-11-29, user decisions):
   pelvis for the arm goals that need it. knee_standing (the knees near the default pose while standing) stays: with
   both off (Paperv1, 11-29) neither seed learned to step (cos 0.23-0.27 at 45k vs 0.82, a deep crouch), and the user
   put knee_standing back;
-- the legs' actor sees the arm goals: ee_targets (both wrists' pelvis-frame commands) and the arm_goal flag (0 while a
-  pre-pose gantry holds the robot), the critic the flag too;
+- the legs' actor sees the arm goals: ee_targets (both wrists' pelvis-frame commands; the wrists' rest pose while a
+  pre-pose gantry lowers the robot and between goals). No arm_goal flag for the legs or the critic (user, 11-29);
 - the arms' actor sees the torso IMU (gyro, gravity) as the legs do, so it can see the base move;
 - the arm goals (mdp.ArmTargetsCommand): half carry a hidden world flag (world_frame_prob; no observation, the critic's
   neither), world-fixed while the velocity command is still and riding on the pelvis while it walks; the first goal
@@ -32,11 +32,9 @@ class MarlPaperEnvCfg(MarlDirectEnvCfg):
         super().__post_init__()
         # -- the legs' reward: no pelvis-height band (knee_standing stays)
         self.rewards.legs.base_height = None
-        # -- the legs see the arm goals (set_legs_task and ArmsOnly dropped them)
+        # -- the legs see the arm goals (set_legs_task dropped them); no arm_goal flag: the goal is the rest pose then
         obs = self.observations
-        obs.legs.arm_goal = ObsTerm(func=mdp.arm_goal_active, params={"command_name": ARM_COMMAND})
         obs.legs.ee_targets = ObsTerm(func=mdp.arm_targets_in_root_xyzw, params={"command_name": ARM_COMMAND})
-        obs.critic.arm_goal = ObsTerm(func=mdp.arm_goal_active, params={"command_name": ARM_COMMAND})
         # -- the arms see the torso IMU, as the legs do (ARMS_DROPPED_OBS dropped it for the pinned pelvis)
         obs.arms.base_ang_vel = ObsTerm(func=mdp.lowstate_gyro)
         obs.arms.projected_gravity = ObsTerm(func=mdp.lowstate_projected_gravity)
