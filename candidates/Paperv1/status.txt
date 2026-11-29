@@ -1,0 +1,9 @@
+2026-11-29 00:03:28 Paperv1_s42: training
+2026-11-29 06:43:32 Paperv1_s42: train exit 0
+2026-11-29 07:27:13 2026-11-29_00-03-33_Paperv1_s42: sweep exit 0
+2026-11-29 07:32:30 2026-11-29_00-03-33_Paperv1_s42: legacy arms scorecard exit 0
+2026-11-29 07:32:35 2026-11-29_00-03-33_Paperv1_s42: legs plot exit 0
+2026-11-29 07:32:40 2026-11-29_00-03-33_Paperv1_s42: arms plot exit 0
+2026-11-29 07:38:34 2026-11-29_00-03-33_Paperv1_s42: video exit 0
+2026-11-29 07:38:34 Paperv1_s43: training
+2026-11-29 09:57:55 Paperv1_s43: stopped at ~46k (failed the 45k check: cos 0.27, lin_stage 2); recipe -> Paperv2 (knee_standing back, user)

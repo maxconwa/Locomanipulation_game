@@ -1,0 +1,1024 @@
+diff --git a/README.md b/README.md
+index 581cd4b..6e4ce5c 100644
+--- a/README.md
++++ b/README.md
+@@ -21,12 +21,14 @@ metrics pass. These are the defaults: `train.py` with no overrides trains the re
+   - `tasks/locomanip_marl/`: the tasks, on one env. `LocoManip-LegsOnly-v0` (the legs walk, no arm goals, the arms
+     held at rest; `legs_only_env_cfg.py`), `LocoManip-ArmsOnly-v0` (the pelvis pinned, every task an arm goal;
+     `arms_only_env_cfg.py`) and `LocoManip-Marl-Direct-v0` (both at once on a free pelvis, each agent on exactly its
+-    own task, neither's depending on the other's; `marl_direct_env_cfg.py`).
++    own task, neither's depending on the other's, plus a share lambda of the other's command-following reward drawn
++    per episode and observed, with a two-head critic per agent; `marl_direct_env_cfg.py`).
+     - `locomanip_marl_env_cfg.py`: everything configurable; `scene_cfg.py`: the scene.
+     - `locomanip_marl_env.py`: a DirectMARLEnv that runs Isaac Lab's managers and the warm start.
+     - `mdp/`: commands (velocity with the sport-mode metrics and its kernel curriculum; arm goals), rewards,
+       actions, observations, events, terminations.
+-    - `recurrent.py`: the LSTM actors and recurrent MAPPO; `golem_safety.py`: GOLEM's e-stops;
++    - `recurrent.py`: the LSTM actors and recurrent MAPPO (and the reward share's split critic, tested by
++      `evals/common/test_reward_share.py`); `golem_safety.py`: GOLEM's e-stops;
+       `run_files.py`: a run's saved state, task and overrides.
+ - `scripts/skrl/`: `train.py`, `play.py`, `export_marl.py`.
+ - `scripts/fit_sport_gait.py`: builds the sport-gait reference under `data/` from its source.
+diff --git a/evals/README.md b/evals/README.md
+index c218372..353fb91 100644
+--- a/evals/README.md
++++ b/evals/README.md
+@@ -45,6 +45,10 @@ scores it again.
+   walking), the arms scorecard scores the goals standing and while the legs walk. The env is the main policy's run;
+   the two runs must agree on the IMU model, rates, gait period and delay, and each agent on its observation terms,
+   or the eval stops and says what differs (`isaac/env.py`, `mujoco/policy.py`).
++- **The reward share** (LocoManip-Marl-Direct-v0): `--reward_share v` pins both lambdas at v (the arms eval then
++  runs the run's own legs on the free pelvis); it is stamped into the conditions and the file name (`_share<v>`).
++  `python -m evals.isaac.reward_share_sweep --checkpoint <ckpt>` scores both bodies at 0, 0.5 and 1 (the arms with
++  their IK-only reference at each). `common/test_reward_share.py` checks the learner's split-critic targets (CPU).
+ - **Conditions** are pinned in `common/conditions.py` (the legs: 84 envs, 6 segments each, seed 7, nominal motors,
+   mean actions) and stamped into every json; plots join only points taken under the same ones.
+ - **Isaac vs MuJoCo**: the same program and metrics; MuJoCo runs the export with the deploy's settings
+diff --git a/evals/isaac/arms/get_scorecard.py b/evals/isaac/arms/get_scorecard.py
+index 08d89f4..795d7cd 100644
+--- a/evals/isaac/arms/get_scorecard.py
++++ b/evals/isaac/arms/get_scorecard.py
+@@ -4,7 +4,8 @@ variance (evals/common/arms_scorecard.py), against the IK alone on the same goal
+     python -m evals.isaac.arms.get_scorecard --checkpoint <run>/checkpoints/agent_<N>.pt [--legs_checkpoint <ckpt>|same]
+     python -m evals.isaac.arms.get_scorecard --run <run> [--steps all|last|<N>,...]   (one process each; the run's IK-only
+                                                                                    reference first; cached skipped)
+-        [--num_envs 64] [--goals 8] [--offtable] [--stochastic] [--ik_only] [--steerability] [--force]
++        [--num_envs 64] [--goals 8] [--offtable] [--stochastic] [--ik_only] [--steerability] [--reward_share <v>]
++        [--force]
+ 
+ The run's own overrides are applied first (as the legs scorecard). The legs: without --legs_checkpoint the env is
+ LocoManip-ArmsOnly-v0, the pelvis pinned and the legs at their default pose. With one (`same`: this checkpoint's own
+@@ -17,7 +18,12 @@ the policy's residual is judged against, written as scorecard_ik_only and used a
+ other scorecards. --steerability: afterwards (about 1.5 h more), the steerability benchmark's quick suite on the dev split
+ (evals/isaac/arms/steerability, its own Isaac process), its summary appended.
+ 
+-Writes logs/evals/<run>/isaac/arms/scorecard_<N>[_offtable][_sampled][_with_<legs run>_<M>].{json,md}.
++--reward_share v (a LocoManip-Marl-Direct-v0 run): both reward-share lambdas pinned at v (commands.reward_share's
++ranges (v, v)), stamped into the conditions and the file name. The arms' policy then observes a lambda the ArmsOnly
++env doesn't have, so the env is LocoManip-Marl-Direct-v0 with the run's own legs (--legs_checkpoint same unless
++given), the IK-only reference too. evals/isaac/reward_share_sweep.py runs v = 0, 0.5, 1.
++
++Writes logs/evals/<run>/isaac/arms/scorecard_<N>[_offtable][_sampled][_with_<legs run>_<M>][_share<v>].{json,md}.
+ """
+ 
+ import argparse
+@@ -46,18 +52,29 @@ parser.add_argument("--ik_only", action="store_true", help="Zero arms actions: t
+ parser.add_argument("--steerability", action="store_true", help="Also run the steerability benchmark (quick, dev).")
+ parser.add_argument("--force", action="store_true")
+ parser.add_argument("--out", default=None)
++parser.add_argument("--reward_share", type=float, default=None,
++                    help="Pin both reward-share lambdas at this value (a run with commands.reward_share; implies"
++                         " --legs_checkpoint same unless given).")
++
++
++def legs_of(a) -> str | None:
++    """The legs checkpoint the eval runs: --legs_checkpoint, or the run's own (`same`) with --reward_share."""
++    return a.legs_checkpoint or ("same" if getattr(a, "reward_share", None) is not None else None)
+ 
+ 
+ def out_base(checkpoint: str, a) -> str:
+     run_dir = runs.run_dir_of(checkpoint)
+     suffix = "_offtable" if a.offtable else ""
++    share = f"_share{a.reward_share:g}" if getattr(a, "reward_share", None) is not None else ""
+     if a.ik_only:
+-        return str(outputs.base(runs.name(run_dir), "isaac", "arms", "scorecard" + suffix + "_ik_only", None))
++        return str(outputs.base(runs.name(run_dir), "isaac", "arms", "scorecard" + suffix + "_ik_only" + share, None))
+     suffix += "_sampled" if a.stochastic else ""
+-    if a.legs_checkpoint:
+-        other = run_dir if a.legs_checkpoint == "same" else runs.run_dir_of(a.legs_checkpoint)
+-        suffix += f"_with_{runs.short(other)}_{runs.step_of(checkpoint if a.legs_checkpoint == 'same' else a.legs_checkpoint)}"
+-    return str(outputs.base(runs.name(run_dir), "isaac", "arms", "scorecard", runs.step_of(checkpoint), suffix))
++    legs = legs_of(a)
++    if legs:
++        other = run_dir if legs == "same" else runs.run_dir_of(legs)
++        suffix += f"_with_{runs.short(other)}_{runs.step_of(checkpoint if legs == 'same' else legs)}"
++    return str(outputs.base(runs.name(run_dir), "isaac", "arms", "scorecard", runs.step_of(checkpoint),
++                            suffix + share))
+ 
+ 
+ if __name__ == "__main__" and "--run" in sys.argv:
+@@ -99,13 +116,14 @@ from evals.common import arms_scorecard as A  # noqa: E402
+ from evals.common import scorecard  # noqa: E402
+ from evals.isaac import env as E  # noqa: E402
+ 
++OUT = args_cli.out or out_base(os.path.abspath(args_cli.checkpoint), args_cli)
++args_cli.legs_checkpoint = legs_of(args_cli)
+ coupled = args_cli.legs_checkpoint is not None
+ legs_ckpt = None
+ if coupled:
+     legs_ckpt = os.path.abspath(args_cli.checkpoint if args_cli.legs_checkpoint == "same" else args_cli.legs_checkpoint)
+ checkpoint, run_dir, args_cli.task, replayed = replay_run(
+     args_cli.checkpoint, args_cli.task or (E.MARL_DIRECT if coupled else "LocoManip-ArmsOnly-v0"), hydra_args)
+-OUT = args_cli.out or out_base(checkpoint, args_cli)
+ 
+ 
+ def pick(outputs_, agent):
+@@ -160,6 +178,7 @@ def main(env_cfg, agent_cfg: dict):
+     env_cfg.sim.device = args_cli.device
+     env_cfg.seed = args_cli.seed
+     evaluation_cfgs(env_cfg, agent_cfg, checkpoint, run_dir)
++    E.pin_reward_share(env_cfg, args_cli.reward_share)
+     if coupled:
+         env_cfg.state_checkpoint_path = E.merged_state(
+             env_cfg.state_checkpoint_path, state_checkpoint_for(legs_ckpt), "legs", os.path.dirname(OUT))
+@@ -211,7 +230,8 @@ def main(env_cfg, agent_cfg: dict):
+         policy_std=log_std.exp().cpu().tolist(), reference=ref_base + ".json" if ref else None,
+         **C.stamp("isaac", "arms", num_envs=base.num_envs, goals=args_cli.goals, seed=args_cli.seed, motors="run",
+                   actions="zero" if args_cli.ik_only else "sampled" if args_cli.stochastic else "mean",
+-                  legs="policy" if coupled else "pinned", offtable=args_cli.offtable, extra_overrides=hydra_args))
++                  legs="policy" if coupled else "pinned", offtable=args_cli.offtable, extra_overrides=hydra_args,
++                  **E.reward_share_condition(args_cli.reward_share)))
+     env.close()
+     if args_cli.steerability and not args_cli.ik_only:
+         steer_out = OUT + "_steerability"
+diff --git a/evals/isaac/env.py b/evals/isaac/env.py
+index 6d24c60..f1c45e5 100644
+--- a/evals/isaac/env.py
++++ b/evals/isaac/env.py
+@@ -106,6 +106,25 @@ def load_agent(runner, checkpoint: str | Path, uid: str) -> None:
+                 module.eval()
+ 
+ 
++def pin_reward_share(env_cfg, value: float | None) -> None:
++    """Pin both reward-share lambdas (commands.reward_share, LocoManip-Marl-Direct-v0) at value; None: leave the
++    run's draws. Stops (SystemExit) when the env has no reward share."""
++    if value is None:
++        return
++    share = getattr(env_cfg.commands, "reward_share", None)
++    if share is None:
++        raise SystemExit("[evals] --reward_share: this env has no reward share (commands.reward_share); a run of"
++                         " LocoManip-Marl-Direct-v0 with the share has")
++    for agent in share.agents:
++        setattr(share, f"lambda_{agent}_range", (float(value), float(value)))
++    print(f"[INFO] reward share pinned: every agent's lambda {value:g}")
++
++
++def reward_share_condition(value: float | None) -> dict:
++    """The conditions entry for a pinned reward share: none when unpinned, so earlier conditions hashes still join."""
++    return {} if value is None else {"reward_share": float(value)}
++
++
+ def merged_state(main_state: str | None, other_state: str | None, other_agent: str, out_dir: str | Path) -> str | None:
+     """A curriculum state file: the main run's, with the other agent's entries from the other run's (so, e.g., an
+     arms policy runs with its goals on)."""
+diff --git a/evals/isaac/legs/get_scorecard.py b/evals/isaac/legs/get_scorecard.py
+index 22f89b0..fef87ee 100644
+--- a/evals/isaac/legs/get_scorecard.py
++++ b/evals/isaac/legs/get_scorecard.py
+@@ -4,7 +4,7 @@ metric code), the gait and the feet, posture and safety; with an arms policy, al
+     python -m evals.isaac.legs.get_scorecard --checkpoint <run>/checkpoints/agent_<N>.pt [--arms_checkpoint <ckpt>|same]
+     python -m evals.isaac.legs.get_scorecard --run <run name or dir> [--steps all|last|<N>,<N>]   (one process each,
+                                                                                             cached steps skipped)
+-        [--num_envs 84] [--seed 7] [--force] [--out <base>] [env.<field>=... overrides]
++        [--num_envs 84] [--seed 7] [--reward_share <v>] [--force] [--out <base>] [env.<field>=... overrides]
+ 
+ The run's own command-line overrides (<run>/params/hydra_overrides.txt) are applied first, so the env is the one it
+ trained in (those whose key the current cfg no longer has are dropped, and listed); overrides given here come after.
+@@ -18,7 +18,10 @@ Setup: no pushes, nominal starts (no pre-pose), terrain row 0, the run's domain
+ (conditions.NOMINAL_MOTORS; --run_motors keeps the run's), observation noise and action delay; mean actions
+ (--stochastic samples). The segment program and the scoring: evals/common/legs_scorecard.py.
+ 
+-Writes logs/evals/<run>/isaac/legs/scorecard_<N>[_sampled][_with_<arms run>_<M>].{json,md} (or --out <base>).
++--reward_share v (a LocoManip-Marl-Direct-v0 run): both reward-share lambdas pinned at v (commands.reward_share's
++ranges (v, v)); stamped into the conditions and the file name. evals/isaac/reward_share_sweep.py runs v = 0, 0.5, 1.
++
++Writes logs/evals/<run>/isaac/legs/scorecard_<N>[_sampled][_with_<arms run>_<M>][_share<v>].{json,md} (or --out).
+ """
+ 
+ import argparse
+@@ -42,21 +45,25 @@ parser.add_argument("--run_motors", action="store_true", help="Keep the run's mo
+ parser.add_argument("--stochastic", action="store_true", help="Sample the actions (default: the mean, as deployed).")
+ parser.add_argument("--force", action="store_true", help="Score again even if the json exists.")
+ parser.add_argument("--out", default=None, help="Output path without extension (default: logs/evals/...).")
++parser.add_argument("--reward_share", type=float, default=None,
++                    help="Pin both reward-share lambdas at this value (a run with commands.reward_share).")
+ 
+ 
+-def out_base(checkpoint: str, arms_checkpoint: str | None, stochastic: bool) -> str:
++def out_base(checkpoint: str, arms_checkpoint: str | None, stochastic: bool, reward_share: float | None = None) -> str:
+     run_dir = runs.run_dir_of(checkpoint)
+     suffix = "_sampled" if stochastic else ""
+     if arms_checkpoint:
+         other = run_dir if arms_checkpoint == "same" else runs.run_dir_of(arms_checkpoint)
+         suffix += f"_with_{runs.short(other)}_{runs.step_of(checkpoint if arms_checkpoint == 'same' else arms_checkpoint)}"
++    if reward_share is not None:
++        suffix += f"_share{reward_share:g}"
+     return str(outputs.base(runs.name(run_dir), "isaac", "legs", "scorecard", runs.step_of(checkpoint), suffix))
+ 
+ 
+ if __name__ == "__main__" and "--run" in sys.argv:
+     a, _ = parser.parse_known_args()
+     sys.exit(dispatch.run_steps("evals.isaac.legs.get_scorecard", a.run, a.steps,
+-                                lambda c: out_base(c, a.arms_checkpoint, a.stochastic), a.force,
++                                lambda c: out_base(c, a.arms_checkpoint, a.stochastic, a.reward_share), a.force,
+                                 dispatch.strip(sys.argv[1:], {"--run", "--steps"})))
+ 
+ from isaaclab.app import AppLauncher  # noqa: E402
+@@ -93,7 +100,7 @@ if coupled:
+ extra = ([] if args_cli.run_motors else list(C.NOMINAL_MOTORS)) + hydra_args
+ checkpoint, run_dir, args_cli.task, replayed = replay_run(
+     args_cli.checkpoint, args_cli.task or (E.MARL_DIRECT if coupled else None), extra)
+-OUT = args_cli.out or out_base(checkpoint, args_cli.arms_checkpoint, args_cli.stochastic)
++OUT = args_cli.out or out_base(checkpoint, args_cli.arms_checkpoint, args_cli.stochastic, args_cli.reward_share)
+ 
+ 
+ def pick(outputs_, agent: str) -> torch.Tensor:
+@@ -135,6 +142,7 @@ def main(env_cfg, agent_cfg: dict):
+     env_cfg.sim.device = args_cli.device
+     env_cfg.seed = args_cli.seed
+     evaluation_cfgs(env_cfg, agent_cfg, checkpoint, run_dir)
++    E.pin_reward_share(env_cfg, args_cli.reward_share)
+     if coupled:
+         env_cfg.state_checkpoint_path = E.merged_state(
+             env_cfg.state_checkpoint_path, state_checkpoint_for(arms_ckpt), "arms", os.path.dirname(OUT))
+@@ -227,7 +235,8 @@ def main(env_cfg, agent_cfg: dict):
+         **C.stamp("isaac", "legs", num_envs=N, segments_per_env=args_cli.segments_per_env, seed=args_cli.seed,
+                   wrist_goals=0, motors="run" if args_cli.run_motors else "nominal",
+                   actions="sampled" if args_cli.stochastic else "mean",
+-                  arms=("policy" if coupled else "zero"), extra_overrides=hydra_args))
++                  arms=("policy" if coupled else "zero"), extra_overrides=hydra_args,
++                  **E.reward_share_condition(args_cli.reward_share)))
+     rows = L.rows(res)
+     scorecard.write(OUT, res, rows, L.header(res), L.footer(res))
+     print(open(OUT + ".md").read())
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/agents/skrl_mappo_cfg.yaml b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/agents/skrl_mappo_cfg.yaml
+index a130ef8..c971c05 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/agents/skrl_mappo_cfg.yaml
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/agents/skrl_mappo_cfg.yaml
+@@ -6,7 +6,8 @@ seed: 42
+ 
+ # Instantiated per agent with that agent's spaces. The actors are an LSTM (as ALMI-Open's, rnn below) then a
+ # [256, 128, 64] MLP on the LSTM's output concatenated with the raw observations, the critics a [128, 64, 32] MLP;
+-# built by recurrent.MarlRunner.
++# built by recurrent.MarlRunner (with the reward share, LocoManip-Marl-Direct-v0, the critics have two outputs:
++# recurrent.MultiHeadValue on the value network's layers).
+ models:
+   separate: True
+   policy:
+@@ -46,6 +47,7 @@ log_std_bounds:
+   arms: [-3.0, 0.0]     # std 0.05 .. 1.0
+ # Critics trained on raw returns: skrl fits the value scaler to the critic's own predictions too, and it ran away
+ # (the arms' in runs A-B, the legs' in fresh runs to a mean of 1e5-1e14).
++# The reward share's two-head critics (LocoManip-Marl-Direct-v0) require it for both agents.
+ no_value_preprocessor: [arms, legs]
+ # scripts/skrl/train.py configure_caps20: per agent, a penalty weight x the mean squared change of the mean action when
+ # its observed hip-roll angle and velocity carry a 20 Hz motion (f ~ U(f_lo, f_hi), velocity amplitude amp rad/s,
+@@ -99,7 +101,9 @@ agent:
+   # Not the arms. The reason given for it is gone (bootstrapping time-outs through their value scaler fed back into
+   # it: the scaler is off now, no_value_preprocessor). With it off, skrl's GAE does not cut the trace at a time-out:
+   # the next episode's values leak into the last steps' advantages. Kept as the arms' runs were trained; untested the
+-  # other way.
++  # other way. With the reward share (LocoManip-Marl-Direct-v0, recurrent.RewardShareMAPPO) everything in agent i's
++  # targets follows agent i's flag: its own stream bootstrapped with its head 0, its tracking stream with its head 1,
++  # and its share of the other's tracking with the other's head 1 (at the ending episode's lambda).
+   time_limit_bootstrap:
+     legs: True
+     arms: False
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
+index c53b3e1..9d60f4d 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
+@@ -8,7 +8,9 @@ them onto the per-agent dicts:
+                   with cfg.encoder_offset_rad less each env's encoder offsets (joint_noise.py)
+     observations: agent -> its observation group; the env state is the `critic` group
+     rewards:      agent -> its own RewardManager, floored at 0, plus termination_penalty on terminating steps and
+-                  golem_estop_penalty on the step a GOLEM e-stop trip starts
++                  golem_estop_penalty on the step a GOLEM e-stop trip starts; with a reward_share command
++                  (LocoManip-Marl-Direct-v0) plus lambda_i x the other agent's command-following terms
++                  (cfg.reward_share_terms), and the per-agent streams in extras["reward_share"] for the learner
+     dones:        one TerminationManager, shared (one body, one episode)
+ 
+ Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, every task is navigation until
+@@ -75,6 +77,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
+             print(f"[INFO] Reward Manager ({agent}): ", manager)
+         self.curriculum_manager = CurriculumManager(self.cfg.curriculum, self)
+         print("[INFO] Curriculum Manager: ", self.curriculum_manager)
++        self._init_reward_share()
+         self._robot = self.scene["robot"]
+         # the joint velocities as /lowstate reports them: the drivers' low-pass on cfg.joint_vel_lowpass_joints, one
+         # sample per physics substep with the IMU's (mdp.joint_vel_rel_reported reads it; None: unfiltered)
+@@ -239,13 +242,32 @@ class LocoManipMarlEnv(DirectMARLEnv):
+             self._golem_tripped_by_prev[agent] = tripped.clone()
+             trip_cost[agent] = self.cfg.golem_estop_penalty * new.float()
+             self.golem_log[f"Safety/trip_starts_{agent}"] = new.float().mean()
+-        rewards = {}
++        own, track = {}, {}
+         for agent, manager in self.reward_managers.items():
+             reward = manager.compute(dt=self.step_dt)
+             if torch.isnan(reward).any():
+                 bad = torch.isnan(manager._step_reward).any(dim=0).nonzero(as_tuple=True)[0].tolist()
+                 raise RuntimeError(f"NaN in {agent} reward terms {[manager._term_names[i] for i in bad]}")
+-            rewards[agent] = torch.clamp(reward, min=0.0) + self.cfg.termination_penalty * terminated + trip_cost[agent]
++            own[agent] = torch.clamp(reward, min=0.0) + self.cfg.termination_penalty * terminated + trip_cost[agent]
++            if self.reward_share is not None:
++                # the agent's command-following terms as its manager added them this step: _step_reward holds
++                # value x weight, the manager's total value x weight x dt. Floored at 0: the arms' capped linear
++                # position term (weight -20) takes their sum below 0 with the wrists far off the goal, and the legs'
++                # reward is never negative before penalties
++                ids = self._share_terms[agent]
++                track[agent] = (manager._step_reward[:, ids].sum(dim=1) * self.step_dt).clamp(min=0.0)
++        if self.reward_share is None:
++            return own
++        # this episode's lambdas: read before the auto-reset, which draws the next episode's on a done step
++        lam = {agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
++        rewards = {}
++        for agent in self.cfg.possible_agents:
++            other = self._share_other[agent]
++            rewards[agent] = own[agent] + lam[agent] * track[other]
++            self._share_sums[f"tracking/{agent}"] += track[agent]
++            self._share_sums[f"{agent}/share_of_{other}_tracking"] += lam[agent] * track[other]
++        # for the learner (recurrent.RewardShareMAPPO): R_i = own_i + lambda_i track_j, per agent
++        self.extras.setdefault("reward_share", {}).update(own=own, track=track, **{"lambda": lam})
+         return rewards
+ 
+     def _get_observations(self) -> dict[str, torch.Tensor]:
+@@ -256,6 +278,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
+                 and getattr(self.cfg, "log_dir", None)):
+             self.save_state()
+         self.command_manager.compute(dt=self.step_dt)
++        if self.reward_share is not None:
++            # the lambdas of the state observed now (after a reset: the new episode's), for the learner's last values
++            self.extras.setdefault("reward_share", {})["lambda_next"] = {
++                agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
+         groups = list(self.cfg.possible_agents) + ["critic"]
+         self._obs_buf = {g: self.observation_manager.compute_group(g) for g in groups}
+         self.extras.setdefault("log", {}).update(self._warm_start_log)
+@@ -300,8 +326,15 @@ class LocoManipMarlEnv(DirectMARLEnv):
+         for agent, manager in self.reward_managers.items():
+             for key, value in manager.reset(env_ids).items():
+                 log[key.replace("Episode_Reward/", f"Episode_Reward/{agent}/", 1)] = value
++        if self.reward_share is not None:
++            for key, total in self._share_sums.items():
++                log[f"Episode_Reward/{key}"] = total[env_ids].mean() / self.max_episode_length_s
++                total[env_ids] = 0.0
+         log.update(self.curriculum_manager.reset(env_ids))
+         log.update(self.command_manager.reset(env_ids))
++        if self.reward_share is not None:  # the new episodes' draws
++            for agent in self.cfg.possible_agents:
++                log[f"RewardShare/lambda_{agent}"] = self.reward_share.lambda_of(agent)[env_ids].mean()
+         if self._prepose is not None:
+             log.update(self._hand_over(torch.as_tensor(env_ids, device=self.device)))
+         log.update(self.event_manager.reset(env_ids))
+@@ -312,6 +345,32 @@ class LocoManipMarlEnv(DirectMARLEnv):
+             for key, value in log.items()
+         }
+ 
++    def _init_reward_share(self):
++        """With a reward_share command (mdp.RewardShareCommand; LocoManip-Marl-Direct-v0), each agent's reward adds
++        its lambda times the other agent's command-following terms (cfg.reward_share_terms, in the other's own
++        reward manager): here, the terms' indices and the episode sums logged at resets."""
++        self.reward_share = (self.command_manager.get_term("reward_share")
++                             if "reward_share" in self.command_manager.active_terms else None)
++        if self.reward_share is None:
++            return
++        agents = list(self.cfg.possible_agents)
++        if len(agents) != 2:
++            raise ValueError(f"the reward share is between two agents, not {agents}")
++        self._share_other = {agents[0]: agents[1], agents[1]: agents[0]}
++        self._share_terms = {}
++        for agent in agents:
++            names = list(self.cfg.reward_share_terms[agent])
++            have = self.reward_managers[agent]._term_names
++            missing = [n for n in names if n not in have]
++            if missing:
++                raise ValueError(f"reward_share_terms[{agent!r}]: {missing} are not in its reward manager ({have})")
++            self._share_terms[agent] = torch.tensor([have.index(n) for n in names], device=self.device)
++        zeros = lambda: torch.zeros(self.num_envs, device=self.device)  # noqa: E731
++        self._share_sums = {f"tracking/{a}": zeros() for a in agents}
++        self._share_sums.update({f"{a}/share_of_{self._share_other[a]}_tracking": zeros() for a in agents})
++        print(f"[INFO] Reward share: {self.reward_share}; each agent gets lambda x the other's"
++              f" {dict(self.cfg.reward_share_terms)}")
++
+     def _hand_over(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
+         """At the pre-pose resets (mdp.prepose_reset), what lmg_deploy's reset hands the policies besides what every
+         reset already does: a zero velocity command (and low-pass) until its next resample, and the targets before
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/marl_direct_env_cfg.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/marl_direct_env_cfg.py
+index 3a34f2e..81e222b 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/marl_direct_env_cfg.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/marl_direct_env_cfg.py
+@@ -9,11 +9,17 @@ The two agents coexist. Each has exactly the MDP of its own task, and nothing in
+   here and a goal rides on it (as every arm goal does, mdp.ArmTargetsCommand): the pose drawn is the pelvis-frame
+   command for the whole goal, as on ArmsOnly's pinned pelvis, whatever the legs do.
+ 
+-On top of its own task's reward each agent gets a share of the other's task reward (lambda_legs, lambda_arms): the
+-legs lambda_legs times the arms' wrist tracking terms (ARM_TRACKING_TERMS, as the arms weigh them, the goal bonus
+-included), the arms lambda_arms times the legs' velocity tracking terms (LEG_TRACKING_TERMS). They are logged as
+-Episode_Reward/legs/arms_<term> and Episode_Reward/arms/legs_<term>. At 0 and 0 the two rewards are exactly LegsOnly's
+-and ArmsOnly's.
++On top of its own task's reward each agent gets a share of the other's command-following reward, with a weight drawn
++per env at every episode reset (mdp.RewardShareCommand, commands.reward_share; uniform [0, 1] each, a range (v, v)
++pins it): the legs lambda_legs times the arms' wrist tracking terms (ARM_TRACKING_TERMS, as the arms weigh them, the
++goal bonus included), the arms lambda_arms times the legs' velocity tracking terms (LEG_TRACKING_TERMS). Each agent's
++reward is R_i = O_i + lambda_i T_j (LocoManipMarlEnv._get_rewards): O_i its own task's reward as in its own task
++(floored at 0, plus the fall and trip costs), T_j the other's tracking terms as the other's reward manager computed
++them this step, floored at 0. Each actor observes its own lambda, both critics both; each critic has a second head
++for its agent's T_i, and agent i's advantage uses V_O_i + lambda_i V_T_j, the other agent's second head
++(recurrent.RewardShareMAPPO). Logged as Episode_Reward/legs/share_of_arms_tracking,
++Episode_Reward/arms/share_of_legs_tracking, Episode_Reward/tracking/{legs,arms} and RewardShare/lambda_*. At 0 and 0
++the two rewards are exactly LegsOnly's and ArmsOnly's.
+ 
+ What the two share besides is the robot: the physics and a fall (it ends the episode and costs both
+ termination_penalty). A GOLEM e-stop trip costs only the agent whose joint tripped. Each actor's joint observation is
+@@ -22,19 +28,52 @@ all 27 joints, and the critics' state is the whole robot's, as in both tasks.
+ The class extends ArmsOnlyEnvCfg for its arms' settings, frees the pelvis and gives the legs LegsOnly's task back.
+ """
+ 
++from isaaclab.managers import ObservationTermCfg as ObsTerm
+ from isaaclab.utils import configclass
+ 
+ from locomanipulation_game.assets.h1_2 import LEGS_ACTION_SCALE
+ 
++from . import mdp
+ from .arms_only_env_cfg import ArmsOnlyArmsRewardsCfg, ArmsOnlyEnvCfg
+ from .legs_only_env_cfg import LegsOnlyLegsRewardsCfg, set_legs_task
+-from .locomanip_marl_env_cfg import MarlEventCfg, MarlRewardsCfg
++from .locomanip_marl_env_cfg import MarlCommandsCfg, MarlEventCfg, MarlObservationsCfg, MarlRewardsCfg
+ 
+ 
+-# each agent's task terms, which the other shares in (lambda_legs, lambda_arms)
++# each agent's command-following terms (its own reward manager's), which the other gets its lambda of
+ ARM_TRACKING_TERMS = [f"{side}_ee_{kind}" for side in ("left", "right") for kind in (
+     "pos", "pos_k20", "pos_k5", "pos_k2", "quat_k200", "quat_k50", "pos_linear")] + ["goal_reached"]
+ LEG_TRACKING_TERMS = ["track_lin_vel_xy", "track_ang_vel_z"]
++REWARD_SHARE = "reward_share"
++
++
++def _lambdas(agents: list[str]) -> ObsTerm:
++    return ObsTerm(func=mdp.reward_share_lambdas, params={"command_name": REWARD_SHARE, "agents": agents})
++
++
++@configclass
++class MarlDirectCommandsCfg(MarlCommandsCfg):
++    reward_share = mdp.RewardShareCommandCfg()
++
++
++@configclass
++class MarlDirectObservationsCfg(MarlObservationsCfg):
++    """Each actor sees its own lambda, the critics' state both."""
++
++    @configclass
++    class LegsCfg(MarlObservationsCfg.LegsCfg):
++        reward_share = _lambdas(["legs"])
++
++    @configclass
++    class ArmsCfg(MarlObservationsCfg.ArmsCfg):
++        reward_share = _lambdas(["arms"])
++
++    @configclass
++    class CriticCfg(MarlObservationsCfg.CriticCfg):
++        reward_share = _lambdas(["legs", "arms"])
++
++    legs: LegsCfg = LegsCfg()
++    arms: ArmsCfg = ArmsCfg()
++    critic: CriticCfg = CriticCfg()
+ 
+ 
+ @configclass
+@@ -47,21 +86,12 @@ class MarlDirectRewardsCfg(MarlRewardsCfg):
+ class MarlDirectEnvCfg(ArmsOnlyEnvCfg):
+     rewards: MarlDirectRewardsCfg = MarlDirectRewardsCfg()
+ 
+-    lambda_legs: float = 0.5
+-    """lambda_L: the legs' reward includes this share of the arms' wrist tracking terms (ARM_TRACKING_TERMS)."""
+-    lambda_arms: float = 0.5
+-    """lambda_U: the arms' reward includes this share of the legs' velocity tracking terms (LEG_TRACKING_TERMS)."""
+-
+-    def sync_derived(self):
+-        super().sync_derived()
+-        # after the arms' own weights are set (the goal bonus)
+-        rewards = self.rewards
+-        for name in ARM_TRACKING_TERMS:
+-            term = getattr(rewards.arms, name)
+-            setattr(rewards.legs, f"arms_{name}", term.replace(weight=self.lambda_legs * term.weight))
+-        for name in LEG_TRACKING_TERMS:
+-            term = getattr(rewards.legs, name)
+-            setattr(rewards.arms, f"legs_{name}", term.replace(weight=self.lambda_arms * term.weight))
++    commands: MarlDirectCommandsCfg = MarlDirectCommandsCfg()
++    observations: MarlDirectObservationsCfg = MarlDirectObservationsCfg()
++
++    reward_share_terms: dict[str, list[str]] = {"legs": LEG_TRACKING_TERMS, "arms": ARM_TRACKING_TERMS}
++    """Per agent, its command-following terms in its own reward manager: their sum (T_i, floored at 0) is what the
++    other agent gets its share lambda of (the env reads it when commands.reward_share is there)."""
+ 
+     def __post_init__(self):
+         super().__post_init__()
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py
+index f60eb42..60fd509 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py
+@@ -46,6 +46,8 @@ __all__ = [
+     "ArmTargetsCommandCfg",
+     "ModalVelocityCommand",
+     "ModalVelocityCommandCfg",
++    "RewardShareCommand",
++    "RewardShareCommandCfg",
+ ]
+ 
+ 
+@@ -1055,3 +1057,83 @@ class ArmTargetsCommandCfg(CommandTermCfg):
+     goal_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_goal_pose", 0.1)
+     believed_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_believed_pose", 0.06)
+     current_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_body_pose", 0.1)
++
++
++class RewardShareCommand(CommandTerm):
++    """Per env and agent, the share lambda of the other agent's command-following reward that the agent's reward
++    includes (LocoManip-Marl-Direct-v0, marl_direct_env_cfg.py): drawn uniform from the agent's range at each episode
++    reset and held for the episode. command is (num_envs, len(cfg.agents)), in cfg.agents order.
++
++    The draws use the term's own generator (seeded from cfg.seed and the env's seed), and nothing else here draws
++    random numbers: the env's other random draws are the same with the term as without it (a run pinned at 0 is step
++    for step the env without a share)."""
++
++    cfg: RewardShareCommandCfg
++
++    def __init__(self, cfg: RewardShareCommandCfg, env: ManagerBasedEnv):
++        super().__init__(cfg, env)
++        self._ranges = []
++        for agent in cfg.agents:
++            low, high = (float(v) for v in getattr(cfg, f"lambda_{agent}_range"))
++            if not 0.0 <= low <= high:
++                # a negative share could take the legs' reward below 0 (it is never negative before penalties)
++                raise ValueError(f"lambda_{agent}_range ({low}, {high}): need 0 <= low <= high")
++            self._ranges.append((low, high))
++        self._low = torch.tensor([r[0] for r in self._ranges], device=self.device)
++        self._span = torch.tensor([r[1] - r[0] for r in self._ranges], device=self.device)
++        self.lambdas = self._low.repeat(self.num_envs, 1)
++        seed = int(cfg.seed) + int(getattr(env.cfg, "seed", None) or 0)
++        self._generator = torch.Generator(device=self.device)
++        self._generator.manual_seed(seed)
++        self.time_left[:] = float("inf")
++
++    def __str__(self) -> str:
++        ranges = ", ".join(f"{a} {r}" for a, r in zip(self.cfg.agents, self._ranges))
++        return f"RewardShareCommand: lambda per episode, uniform: {ranges}"
++
++    @property
++    def command(self) -> torch.Tensor:
++        return self.lambdas
++
++    def lambda_of(self, agent: str) -> torch.Tensor:
++        """(num_envs,): the agent's lambda."""
++        return self.lambdas[:, self.cfg.agents.index(agent)]
++
++    def compute(self, dt: float):
++        """Nothing between resets: the draws are per episode."""
++
++    def _resample(self, env_ids: Sequence[int]):
++        # CommandTerm._resample would also draw a resampling time (from the env's generator): only the lambdas here
++        if env_ids is None or isinstance(env_ids, slice):
++            env_ids = torch.arange(self.num_envs, device=self.device)[env_ids or slice(None)]
++        if len(env_ids) == 0:
++            return
++        ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
++        u = torch.rand(len(ids), len(self.cfg.agents), device=self.device, generator=self._generator)
++        self.lambdas[ids] = self._low + u * self._span
++        self.command_counter[ids] += 1
++
++    def _resample_command(self, env_ids: Sequence[int]):
++        self._resample(env_ids)
++
++    def _update_command(self):
++        pass
++
++    def _update_metrics(self):
++        pass
++
++
++@configclass
++class RewardShareCommandCfg(CommandTermCfg):
++    """RewardShareCommand. A range (v, v) pins the agent's lambda at v."""
++
++    class_type: type = RewardShareCommand
++    resampling_time_range: tuple[float, float] = (1.0e9, 1.0e9)
++    """Unused: the lambdas are drawn at episode resets only."""
++    agents: list[str] = ["legs", "arms"]
++    lambda_legs_range: tuple[float, float] = (0.0, 1.0)
++    """The legs' share of the arms' command-following reward."""
++    lambda_arms_range: tuple[float, float] = (0.0, 1.0)
++    """The arms' share of the legs' command-following reward."""
++    seed: int = 0
++    """Added to the env's seed for the term's own generator."""
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/observations.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/observations.py
+index 569071a..75d5845 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/observations.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/observations.py
+@@ -44,6 +44,12 @@ def arm_goal_active(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+     return term.arm_mode.float().unsqueeze(1)
+ 
+ 
++def reward_share_lambdas(env: ManagerBasedRLEnv, command_name: str, agents: list[str]) -> torch.Tensor:
++    """The reward-share lambdas of these agents (mdp.RewardShareCommand), in this order. Shape (num_envs, len(agents))."""
++    term = env.command_manager.get_term(command_name)
++    return torch.stack([term.lambda_of(agent) for agent in agents], dim=1)
++
++
+ def pelvis_height_above_ground(env: ManagerBasedRLEnv) -> torch.Tensor:
+     """Pelvis height over the ground under it (m, terrain.py). Shape (num_envs, 1). Privileged."""
+     return (env.scene["robot"].data.root_pos_w[:, 2] - ground_height(env)).unsqueeze(1)
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/recurrent.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/recurrent.py
+index ab07232..2cb787e 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/recurrent.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/recurrent.py
+@@ -5,6 +5,12 @@ skrl 2.1 has a recurrent PPO (PPO_RNN) but no recurrent MAPPO, and its yaml mode
+ LSTMGaussianPolicy is the actor; RecurrentMAPPO is MAPPO with PPO_RNN's handling of the actors' LSTM state (kept per
+ env, zeroed at episode ends, stored with each step, and trained on each env's whole rollout as one sequence from its
+ stored first state); MarlRunner is skrl's Runner building both when the yaml's models.policy has an `rnn` entry.
++
++The reward share (LocoManip-Marl-Direct-v0, an env with a reward_share command): RewardShareMAPPO with two-head
++critics (MultiHeadValue). Agent i's reward is R_i = O_i + lambda_i T_j (the env's extras["reward_share"]: its own
++stream O_i, its command-following stream T_i, the episode's lambda_i); head 0 of its critic predicts the return of
++O_i, head 1 that of T_i, and its advantage is the GAE of R_i on V_O_i + lambda_i V_T_j, the other agent's head 1
++(reward_share_streams, reward_share_targets).
+ """
+ 
+ from __future__ import annotations
+@@ -16,14 +22,15 @@ import torch
+ import torch.nn as nn
+ import torch.nn.functional as F
+ from skrl import config
+-from skrl.models.torch import GaussianMixin, Model
++from skrl.models.torch import DeterministicMixin, GaussianMixin, Model
+ from skrl.multi_agents.torch import MultiAgent
+ from skrl.multi_agents.torch.mappo import MAPPO
+ from skrl.multi_agents.torch.mappo.mappo import compute_gae
+ from skrl.resources.schedulers.torch import KLAdaptiveLR
+ from skrl.utils.runner.torch import Runner
+ 
+-__all__ = ["LSTMGaussianPolicy", "MarlRunner", "RecurrentMAPPO"]
++__all__ = ["LSTMGaussianPolicy", "MarlRunner", "MultiHeadValue", "RecurrentMAPPO", "RewardShareMAPPO",
++           "reward_share_streams", "reward_share_targets"]
+ 
+ _ACTIVATIONS = {"elu": nn.ELU, "relu": nn.ReLU, "tanh": nn.Tanh}
+ 
+@@ -96,6 +103,82 @@ class LSTMGaussianPolicy(GaussianMixin, Model):
+         return self.net(features), {"log_std": self.log_std_parameter, "rnn": [h, c]}
+ 
+ 
++class MultiHeadValue(DeterministicMixin, Model):
++    """An MLP critic on the env state with num_outputs values (the reward share's: 0 the agent's own return, 1 its
++    command-following return), as skrl's generated DeterministicModel on STATES otherwise."""
++
++    def __init__(self, *, observation_space, state_space, action_space, device, layers: list[int] = (),
++                 activation: str = "elu", num_outputs: int = 2):
++        Model.__init__(self, observation_space=observation_space, state_space=state_space,
++                       action_space=action_space, device=device)
++        DeterministicMixin.__init__(self, clip_actions=False)
++        mlp, width = [], self.num_states
++        for size in layers:
++            mlp += [nn.Linear(width, size), _ACTIVATIONS[activation]()]
++            width = size
++        self.net = nn.Sequential(*mlp, nn.Linear(width, num_outputs))
++        self.to(self.device)
++
++    def compute(self, inputs, role=""):
++        return self.net(inputs["states"]), {}
++
++
++def reward_share_streams(*, own: dict, track: dict, share: dict, next_values: dict | None, truncated: torch.Tensor,
++                         bootstrap: dict, gamma: dict, other: dict) -> dict:
++    """One step's reward-share streams as RecurrentMAPPO stores them, per agent i (all (num_envs, 1); next_values
++    (num_envs, 2), both heads of each agent's critic on the next state):
++
++        own   = O_i + b_i gamma V_O_i(next) truncated                    head 0's reward
++        track = T_i + b_i gamma V_T_i(next) truncated                    head 1's reward
++        cross = lambda_i (T_j + b_i gamma V_T_j(next) truncated)         the share of the other's tracking
++
++    b_i is agent i's time_limit_bootstrap: everything in agent i's targets is bootstrapped at a time-out under its own
++    flag, each stream with the head that predicts it (the cross term with the other agent's head 1), and the lambda
++    of the ending episode. next_values may be None when no agent bootstraps a truncated env this step."""
++    out = {}
++    for uid in own:
++        j = other[uid]
++        boot = None
++        if bootstrap[uid] and next_values is not None and truncated.any():
++            boot = gamma[uid] * truncated.to(own[uid].dtype)
++        if boot is None:
++            out[uid] = {"own": own[uid], "track": track[uid], "cross": share[uid] * track[j]}
++        else:
++            out[uid] = {"own": own[uid] + boot * next_values[uid][:, :1],
++                        "track": track[uid] + boot * next_values[uid][:, 1:2],
++                        "cross": share[uid] * (track[j] + boot * next_values[j][:, 1:2])}
++    return out
++
++
++def reward_share_targets(*, own: dict, track: dict, cross: dict, share: dict, values: dict, last_values: dict,
++                         last_share: dict, terminated: torch.Tensor, truncated: torch.Tensor, bootstrap: dict,
++                         gamma: dict, gae_lambda: dict, other: dict) -> dict:
++    """Per agent i, (returns (T, N, 2), advantages (T, N, 1)) from a rollout's stored streams (reward_share_streams;
++    (T, N, 1) each), lambdas share[i] (T, N, 1), both heads' values (T, N, 2), the heads' values of the state after
++    the rollout (N, 2) and that state's lambdas last_share (N, 1):
++
++        returns[..., 0]  GAE return of own_i   with V_O_i            (head 0's target)
++        returns[..., 1]  GAE return of track_i with V_T_i            (head 1's target)
++        advantages       GAE of own_i + cross_i with V_O_i + lambda_i V_T_j, normalized once (skrl's compute_gae)
++
++    The combined value of a state uses that state's lambda: step t's own, and the post-reset one after the rollout's
++    last step. All GAEs of agent i cut the trace at time-outs under b_i (compute_gae's time_limit_bootstrap). Call it
++    for every agent before any update changes a critic."""
++    out = {}
++    for uid in own:
++        j = other[uid]
++        kw = dict(terminated=terminated, truncated=truncated, discount_factor=gamma[uid],
++                  lambda_coefficient=gae_lambda[uid], time_limit_bootstrap=bootstrap[uid])
++        v, lv = values[uid], last_values[uid]
++        ret_own, _ = compute_gae(rewards=own[uid], values=v[..., :1], last_values=lv[:, :1], **kw)
++        ret_track, _ = compute_gae(rewards=track[uid], values=v[..., 1:2], last_values=lv[:, 1:2], **kw)
++        _, advantages = compute_gae(
++            rewards=own[uid] + cross[uid], values=v[..., :1] + share[uid] * values[j][..., 1:2],
++            last_values=lv[:, :1] + last_share[uid] * last_values[j][:, 1:2], **kw)
++        out[uid] = (torch.cat([ret_own, ret_track], dim=-1), advantages)
++    return out
++
++
+ def caps20_delta(n_seq: int, length: int, dim: int, cfg: dict, device) -> torch.Tensor:
+     """A consistent 20 Hz motion of the hip rolls as the actor would observe it, one per sequence (n_seq * length,
+     dim), env-major: per sequence a frequency f ~ U(f_lo, f_hi) and per joint a phase; the joint's true velocity
+@@ -144,6 +227,40 @@ class RecurrentMAPPO(MAPPO):
+             if self._rnn_names[uid] and self.memories and self._sequence_length[uid] != self.memories[uid].memory_size:
+                 raise ValueError(f"{uid}: sequence_length {self._sequence_length[uid]} must be the rollout length "
+                                  f"{self.memories[uid].memory_size} (each env's rollout is one sequence)")
++        if self.reward_share:
++            self._init_reward_share()
++
++    reward_share = False
++    """RewardShareMAPPO: two-head critics and the reward share's targets (the module doc)."""
++
++    def _init_reward_share(self):
++        agents = list(self.possible_agents)
++        if len(agents) != 2:
++            raise ValueError(f"the reward share is between two agents, not {agents}")
++        self._share_other = {agents[0]: agents[1], agents[1]: agents[0]}
++        gammas = {float(self.cfg.discount_factor[uid]) for uid in agents}
++        if len(gammas) != 1:
++            # V_O_i + lambda_i V_T_j is one value only when both heads discount alike
++            raise ValueError(f"the reward share needs one discount factor for both agents, not {gammas}")
++        if not all(self._rnn_names[uid] for uid in agents):
++            raise NotImplementedError("the reward share is implemented for the recurrent actors only")
++        self._share_next = None  # the lambdas of the state after the last recorded step
++        self._share_targets = {}
++        if self.memories:
++            for uid in agents:
++                for name, size in (("values_heads", 2), ("returns_heads", 2), ("share_own", 1), ("share_track", 1),
++                                   ("share_cross", 1), ("share_lambda", 1)):
++                    self.memories[uid].create_tensor(name=name, size=size, dtype=torch.float32)
++            self._share_tensor_names = ["observations", "states", "actions", "log_prob", "values_heads",
++                                        "returns_heads", "advantages"]
++
++    def _share_bootstrap(self) -> dict:
++        return {uid: bool(self.cfg.time_limit_bootstrap[uid]) for uid in self.possible_agents}
++
++    def _check_share_value_preprocessor(self, uid: str):
++        if self._value_preprocessor[uid] != self._empty_preprocessor:  # (bound methods: equal, not identical)
++            raise ValueError(f"{uid}: the reward share's two-head critics learn raw returns; list the agent in the"
++                             f" agent yaml's no_value_preprocessor")
+ 
+     def load(self, path: str) -> None:
+         """skrl's load, except that an agent whose saved critic read another env state size (a checkpoint from before
+@@ -188,7 +305,11 @@ class RecurrentMAPPO(MAPPO):
+                 log_prob[uid] = outputs[uid]["log_prob"]
+                 if self.training:
+                     values, _ = self.values[uid].act(inputs, role="value")
+-                    current_values[uid] = self._value_preprocessor[uid](values, inverse=True)
++                    if self.reward_share:  # both heads, raw
++                        self._check_share_value_preprocessor(uid)
++                        current_values[uid] = values
++                    else:
++                        current_values[uid] = self._value_preprocessor[uid](values, inverse=True)
+             if self._rnn_names[uid]:
+                 self._rnn_next[uid] = outputs[uid]["rnn"]
+                 if not self.training:
+@@ -208,6 +329,10 @@ class RecurrentMAPPO(MAPPO):
+             return
+         self._current_next_observations = next_observations
+         self._current_next_states = next_states
++        if self.reward_share:
++            self._record_reward_share(observations, states, actions, next_observations, next_states, terminated,
++                                      truncated, infos, timestep, timesteps)
++            return
+         for uid in self.possible_agents:
+             if self.cfg.rewards_shaper is not None:
+                 rewards[uid] = self.cfg.rewards_shaper(rewards[uid], timestep, timesteps)
+@@ -233,43 +358,118 @@ class RecurrentMAPPO(MAPPO):
+                     for s in self._rnn_states[uid]:
+                         s[:, ids] = 0.0
+ 
++    def _record_reward_share(self, observations, states, actions, next_observations, next_states, terminated,
++                             truncated, infos, timestep, timesteps) -> None:
++        """record_transition with the reward share: per agent the env's streams (extras["reward_share"]), each
++        bootstrapped at a time-out under the agent's own time_limit_bootstrap (reward_share_streams), both heads'
++        values, and the lambda; R_i (own + cross) as the rewards."""
++        info = (infos or {}).get("reward_share")
++        if not info or "own" not in info:
++            raise RuntimeError("the reward share needs the env's per-agent streams (extras['reward_share'])")
++        agents = self.possible_agents
++        column = lambda d: {uid: d[uid].reshape(-1, 1).float() for uid in agents}  # noqa: E731
++        own, track, share = column(info["own"]), column(info["track"]), column(info["lambda"])
++        self._share_next = {uid: v.clone() for uid, v in column(info["lambda_next"]).items()}
++        if self.cfg.rewards_shaper is not None:  # (a scale: the same for both streams)
++            own = {uid: self.cfg.rewards_shaper(v, timestep, timesteps) for uid, v in own.items()}
++            track = {uid: self.cfg.rewards_shaper(v, timestep, timesteps) for uid, v in track.items()}
++        bootstrap = self._share_bootstrap()
++        truncated_any = truncated[agents[0]]
++        next_values = None
++        if any(bootstrap.values()) and truncated_any.any():
++            with torch.no_grad():
++                next_values = {uid: self.values[uid].act({
++                    "observations": self._observation_preprocessor[uid](next_observations[uid]),
++                    "states": self._state_preprocessor[uid](next_states[uid])}, role="value")[0] for uid in agents}
++        streams = reward_share_streams(
++            own=own, track=track, share=share, next_values=next_values, truncated=truncated_any, bootstrap=bootstrap,
++            gamma={uid: self.cfg.discount_factor[uid] for uid in agents}, other=self._share_other)
++        for uid in agents:
++            j = self._share_other[uid]
++            values = self._current_values[uid]
++            rnn = {name: s.transpose(0, 1) for name, s in zip(self._rnn_names[uid], self._rnn_states[uid])}
++            self.memories[uid].add_samples(
++                observations=observations[uid], states=states[uid], actions=actions[uid],
++                rewards=streams[uid]["own"] + streams[uid]["cross"], terminated=terminated[uid],
++                truncated=truncated[uid], log_prob=self._current_log_prob[uid],
++                values=values[:, :1] + share[uid] * self._current_values[j][:, 1:2], values_heads=values,
++                share_own=streams[uid]["own"], share_track=streams[uid]["track"], share_cross=streams[uid]["cross"],
++                share_lambda=share[uid], **rnn,
++            )
++            self._rnn_states[uid] = self._rnn_next[uid]
++            ids = (terminated[uid] | truncated[uid]).view(-1).nonzero(as_tuple=False)[:, 0]
++            if ids.numel():
++                for s in self._rnn_states[uid]:
++                    s[:, ids] = 0.0
++
++    def _compute_reward_share_targets(self) -> dict:
++        """Every agent's head targets and advantage (reward_share_targets), before any agent's update changes a
++        critic: agent i's advantage reads the other agent's head 1."""
++        agents = self.possible_agents
++        last_values = {}
++        with torch.no_grad(), torch.autocast(device_type=self._device_type, enabled=self.cfg.mixed_precision):
++            for uid in agents:
++                value = self.values[uid]
++                inputs = {"observations": self._observation_preprocessor[uid](self._current_next_observations[uid]),
++                          "states": self._state_preprocessor[uid](self._current_next_states[uid])}
++                value.enable_training_mode(False)
++                last_values[uid] = value.act(inputs, role="value")[0]
++                value.enable_training_mode(True)
++        get = lambda name: {uid: self.memories[uid].get_tensor_by_name(name) for uid in agents}  # noqa: E731
++        first = self.memories[agents[0]]
++        return reward_share_targets(
++            own=get("share_own"), track=get("share_track"), cross=get("share_cross"), share=get("share_lambda"),
++            values=get("values_heads"), last_values=last_values, last_share=self._share_next,
++            terminated=first.get_tensor_by_name("terminated"), truncated=first.get_tensor_by_name("truncated"),
++            bootstrap=self._share_bootstrap(), gamma={uid: self.cfg.discount_factor[uid] for uid in agents},
++            gae_lambda={uid: self.cfg.gae_lambda[uid] for uid in agents}, other=self._share_other)
++
+     def update(self, *, timestep: int, timesteps: int, uid: str) -> None:
+         if not self._rnn_names[uid]:
+             return super().update(timestep=timestep, timesteps=timesteps, uid=uid)
+         policy, value, memory = self.policies[uid], self.values[uid], self.memories[uid]
+ 
+-        with torch.no_grad(), torch.autocast(device_type=self._device_type, enabled=self.cfg.mixed_precision):
+-            inputs = {
+-                "observations": self._observation_preprocessor[uid](self._current_next_observations[uid]),
+-                "states": self._state_preprocessor[uid](self._current_next_states[uid]),
+-            }
+-            value.enable_training_mode(False)
+-            last_values, _ = value.act(inputs, role="value")
+-            value.enable_training_mode(True)
+-            last_values = self._value_preprocessor[uid](last_values, inverse=True)
+-
+-        values = memory.get_tensor_by_name("values")
+-        returns, advantages = compute_gae(
+-            rewards=memory.get_tensor_by_name("rewards"),
+-            terminated=memory.get_tensor_by_name("terminated"),
+-            truncated=memory.get_tensor_by_name("truncated"),
+-            values=values,
+-            last_values=last_values,
+-            discount_factor=self.cfg.discount_factor[uid],
+-            lambda_coefficient=self.cfg.gae_lambda[uid],
+-            time_limit_bootstrap=self.cfg.time_limit_bootstrap[uid],
+-        )
+-        memory.set_tensor_by_name("values", self._value_preprocessor[uid](values, train=True))
+-        memory.set_tensor_by_name("returns", self._value_preprocessor[uid](returns, train=True))
+-        memory.set_tensor_by_name("advantages", advantages)
++        if self.reward_share:
++            if uid == self.possible_agents[0]:  # all agents' targets, before the first update
++                self._share_targets = self._compute_reward_share_targets()
++            returns, advantages = self._share_targets.pop(uid)
++            memory.set_tensor_by_name("returns_heads", returns)
++            memory.set_tensor_by_name("advantages", advantages)
++            names = self._share_tensor_names + ["terminated", "truncated"]
++        else:
++            with torch.no_grad(), torch.autocast(device_type=self._device_type, enabled=self.cfg.mixed_precision):
++                inputs = {
++                    "observations": self._observation_preprocessor[uid](self._current_next_observations[uid]),
++                    "states": self._state_preprocessor[uid](self._current_next_states[uid]),
++                }
++                value.enable_training_mode(False)
++                last_values, _ = value.act(inputs, role="value")
++                value.enable_training_mode(True)
++                last_values = self._value_preprocessor[uid](last_values, inverse=True)
++
++            values = memory.get_tensor_by_name("values")
++            returns, advantages = compute_gae(
++                rewards=memory.get_tensor_by_name("rewards"),
++                terminated=memory.get_tensor_by_name("terminated"),
++                truncated=memory.get_tensor_by_name("truncated"),
++                values=values,
++                last_values=last_values,
++                discount_factor=self.cfg.discount_factor[uid],
++                lambda_coefficient=self.cfg.gae_lambda[uid],
++                time_limit_bootstrap=self.cfg.time_limit_bootstrap[uid],
++            )
++            memory.set_tensor_by_name("values", self._value_preprocessor[uid](values, train=True))
++            memory.set_tensor_by_name("returns", self._value_preprocessor[uid](returns, train=True))
++            memory.set_tensor_by_name("advantages", advantages)
++            names = self._tensors_names + ["terminated", "truncated"]
+ 
+         # whole sequences: each mini-batch is a set of envs, each with its rollout in order
+-        names = self._tensors_names + ["terminated", "truncated"]
+         mini_batches, length = self.cfg.mini_batches[uid], self._sequence_length[uid]
+         batches = memory.sample_all(names=names, mini_batches=mini_batches, sequence_length=length)
+         rnn_batches = memory.sample_all(names=self._rnn_names[uid], mini_batches=mini_batches, sequence_length=length)
+ 
+         cumulative_policy_loss = cumulative_entropy_loss = cumulative_value_loss = cumulative_caps_term = 0
++        cumulative_head_losses = torch.zeros(2, device=self.device)
+         caps_steps, caps_scale = 0, 0.0
+         for epoch in range(self.cfg.learning_epochs[uid]):
+             kl_divergences = []
+@@ -327,7 +527,13 @@ class RecurrentMAPPO(MAPPO):
+                         predicted_values = sampled_values + torch.clip(
+                             predicted_values - sampled_values, min=-self.cfg.value_clip[uid], max=self.cfg.value_clip[uid]
+                         )
+-                    value_loss = self.cfg.value_loss_scale[uid] * F.mse_loss(sampled_returns, predicted_values)
++                    if self.reward_share:
++                        # both heads (each clipped above), their MSEs summed
++                        head_losses = (sampled_returns - predicted_values).square().mean(dim=0)
++                        value_loss = self.cfg.value_loss_scale[uid] * head_losses.sum()
++                        cumulative_head_losses += head_losses.detach()
++                    else:
++                        value_loss = self.cfg.value_loss_scale[uid] * F.mse_loss(sampled_returns, predicted_values)
+ 
+                 self.optimizers[uid].zero_grad()
+                 self.scaler.scale(policy_loss + entropy_loss + value_loss + caps_loss).backward()
+@@ -359,6 +565,10 @@ class RecurrentMAPPO(MAPPO):
+         steps = self.cfg.learning_epochs[uid] * self.cfg.mini_batches[uid]
+         self.track_data(f"Loss / Policy loss ({uid})", cumulative_policy_loss / steps)
+         self.track_data(f"Loss / Value loss ({uid})", cumulative_value_loss / steps)
++        if self.reward_share:
++            head = (cumulative_head_losses / steps).tolist()
++            self.track_data(f"Loss / Value loss own head ({uid})", head[0])
++            self.track_data(f"Loss / Value loss tracking head ({uid})", head[1])
+         if self.cfg.entropy_loss_scale[uid]:
+             self.track_data(f"Loss / Entropy loss ({uid})", cumulative_entropy_loss / steps)
+         if (getattr(self, "caps20", None) or {}).get(uid):
+@@ -370,9 +580,18 @@ class RecurrentMAPPO(MAPPO):
+             self.track_data(f"Learning / Learning rate ({uid})", self.schedulers[uid].get_last_lr()[0])
+ 
+ 
++class RewardShareMAPPO(RecurrentMAPPO):
++    """RecurrentMAPPO with the reward share (the module doc; MarlRunner picks it for an env with a reward_share
++    command)."""
++
++    reward_share = True
++
++
+ class MarlRunner(Runner):
+     """skrl's Runner; with models.policy.rnn ({hidden_size, num_layers, skip_observations}) in the cfg, the policies are
+-    LSTMGaussianPolicy (the MLP after the LSTM from models.policy.network[0]) and the agent RecurrentMAPPO.
++    LSTMGaussianPolicy (the MLP after the LSTM from models.policy.network[0]) and the agent RecurrentMAPPO. For an env
++    with a reward share (env.unwrapped.reward_share, LocoManip-Marl-Direct-v0) the agent is RewardShareMAPPO and the
++    critics MultiHeadValue with two outputs (models.value.network[0]'s layers).
+ 
+     log_std_bounds: per agent, its log std's (low, high): the cfg's log_std_bounds, then the env cfg's
+     policy_log_std_bounds over them (agents in neither: models.policy's). The models clamp their log std in the
+@@ -389,13 +608,24 @@ class MarlRunner(Runner):
+         self.log_std_bounds = bounds
+         policy["min_log_std"] = min(low for low, _ in bounds.values())
+         policy["max_log_std"] = max(high for _, high in bounds.values())
++        self._reward_share = getattr(env.unwrapped, "reward_share", None) is not None
++        if self._reward_share and not self._rnn_cfg:
++            raise NotImplementedError("the reward share is implemented for the recurrent actors only")
+         super().__init__(env, cfg, **kwargs)
+ 
+     def _generate_models(self, env, cfg: dict):
+         if not self._rnn_cfg:
+             return super()._generate_models(env, cfg)
+         policy_cfg = cfg["models"].pop("policy")
+-        models = super()._generate_models(env, cfg)  # the critics
++        value_cfg = cfg["models"].pop("value") if self._reward_share else None
++        models = super()._generate_models(env, cfg)  # the critics (none here with the reward share)
++        if value_cfg is not None:
++            for uid in env.possible_agents:
++                models[uid]["value"] = MultiHeadValue(
++                    observation_space=env.observation_spaces[uid], state_space=env.state_spaces[uid],
++                    action_space=env.action_spaces[uid], device=env.device,
++                    layers=value_cfg["network"][0]["layers"], activation=value_cfg["network"][0]["activations"],
++                    num_outputs=2)
+         network = policy_cfg["network"][0]
+         for uid in env.possible_agents:
+             models[uid]["policy"] = LSTMGaussianPolicy(
+@@ -414,5 +644,5 @@ class MarlRunner(Runner):
+ 
+     def _component(self, name: str):
+         if self._rnn_cfg and name.lower() == "mappo":
+-            return RecurrentMAPPO
++            return RewardShareMAPPO if self._reward_share else RecurrentMAPPO
+         return super()._component(name)

@@ -1,0 +1,2 @@
+2026-11-29 09:59:33 Paperv2_s42: training
+2026-11-29 12:10:34 Paperv2_s42: stopped at ~40k (cos 0.23, lin_stage 2, feet_swing 0.12: same as Paperv1); user removed the arm_goal flag -> Paperv3
