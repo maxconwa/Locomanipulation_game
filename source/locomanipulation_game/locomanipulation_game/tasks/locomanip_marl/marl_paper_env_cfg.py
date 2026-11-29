@@ -46,3 +46,16 @@ class MarlPaperEnvCfg(MarlDirectEnvCfg):
         arm.wait_for_release = True
         arm.curriculum = True
         self.sync_derived()
+
+
+@configclass
+class MarlPaperHeightEnvCfg(MarlPaperEnvCfg):
+    """Ablation (2026-11-29, Paperv1_s42 never learned to step): the paper's recipe with the legs' stance-height terms
+    (base_height, knee_standing) back as Marl-Direct has them. LocoManip-Marl-PaperHeight-v0."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        ref = MarlDirectEnvCfg()
+        self.rewards.legs.base_height = ref.rewards.legs.base_height
+        self.rewards.legs.knee_standing = ref.rewards.legs.knee_standing
+        self.sync_derived()
