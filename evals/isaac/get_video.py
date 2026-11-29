@@ -182,6 +182,9 @@ def main(env_cfg, agent_cfg: dict):
                 arm.level = c.curriculum_levels  # the full widening, whatever level the run reached
                 arm._resample(ids)
                 c.world_frame_prob, c.offtable_prob, c.curriculum_z_range, arm.level = saved
+                # the draw is relative to the pelvis as it is (a crouched robot's goal lands lower): put the wrists'
+                # mean at squat_height above the ground (the command re-expresses and re-solves it every step)
+                arm.goal_w[0, :, 2] += args_cli.squat_height - arm.goal_w[0, :, 2].mean()
                 goal_n += 1
             outputs_ = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
             actions = {a: outputs_[-1][a].get("mean_actions", outputs_[0][a]) for a in base.possible_agents}
