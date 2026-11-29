@@ -126,7 +126,7 @@ legs_ckpt = None
 if coupled:
     legs_ckpt = os.path.abspath(args_cli.checkpoint if args_cli.legs_checkpoint == "same" else args_cli.legs_checkpoint)
 checkpoint, run_dir, args_cli.task, replayed = replay_run(
-    args_cli.checkpoint, args_cli.task or (E.MARL_DIRECT if coupled else "LocoManip-ArmsOnly-v0"), hydra_args)
+    args_cli.checkpoint, args_cli.task or (E.coupled_task(args_cli.checkpoint) if coupled else "LocoManip-ArmsOnly-v0"), hydra_args)
 
 
 def pick(outputs_, agent):

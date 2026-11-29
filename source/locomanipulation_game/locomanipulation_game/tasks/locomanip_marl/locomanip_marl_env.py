@@ -285,6 +285,9 @@ class LocoManipMarlEnv(DirectMARLEnv):
         groups = list(self.cfg.possible_agents) + ["critic"]
         self._obs_buf = {g: self.observation_manager.compute_group(g) for g in groups}
         self.extras.setdefault("log", {}).update(self._warm_start_log)
+        if self._arm_command._cur_log:  # the goal curriculum's last judgement
+            self.extras["log"].update({k: torch.tensor(v, device=self.device)
+                                       for k, v in self._arm_command._cur_log.items()})
         self.extras["log"].update(self.golem_log)
         return {agent: self._obs_buf[agent] for agent in self.cfg.possible_agents}
 
@@ -509,6 +512,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
             "base_velocity": self.command_manager.get_term("base_velocity").state_dict(),
             "arm_goals_enabled": self._arm_command.goals_enabled,
             "action_accel_started": self._accel_started_at is not None,
+            "arm_targets": self._arm_command.state_dict(),
         }
         directory = os.path.join(self.cfg.log_dir, "curriculum")
         os.makedirs(directory, exist_ok=True)
@@ -520,6 +524,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         hold the arm command's kernel stage ("arm_targets"), now unused: ignored."""
         self.command_manager.get_term("base_velocity").load_state_dict(state["base_velocity"])
         self._arm_command.goals_enabled |= state["arm_goals_enabled"]
+        self._arm_command.load_state_dict(state.get("arm_targets") or {})  # the goal curriculum's level (2026-11-29 on)
         if state.get("action_accel_started"):  # a resumed run restarts its step count: the full weight at once
             self._accel_started_at = -max(self.cfg.action_accel_ramp_steps, 0)
         print(

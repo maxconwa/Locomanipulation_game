@@ -99,7 +99,7 @@ if coupled:
     arms_ckpt = os.path.abspath(args_cli.checkpoint if args_cli.arms_checkpoint == "same" else args_cli.arms_checkpoint)
 extra = ([] if args_cli.run_motors else list(C.NOMINAL_MOTORS)) + hydra_args
 checkpoint, run_dir, args_cli.task, replayed = replay_run(
-    args_cli.checkpoint, args_cli.task or (E.MARL_DIRECT if coupled else None), extra)
+    args_cli.checkpoint, args_cli.task or (E.coupled_task(args_cli.checkpoint) if coupled else None), extra)
 OUT = args_cli.out or out_base(checkpoint, args_cli.arms_checkpoint, args_cli.stochastic, args_cli.reward_share)
 
 

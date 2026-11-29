@@ -377,9 +377,19 @@ class IKPostureArmAction(IKResidualArmAction):
         self._frozen |= self._settled_steps >= self._settle_steps
 
     def _arrived(self) -> torch.Tensor:
-        """(N,): the trajectory's target has stopped at the posture (within arrived_tol rad and arrived_vel rad/s)."""
-        return (((self._ik_q - self._posture).abs().amax(dim=1) < self.cfg.arrived_tol)
-                & (self._traj_v.abs().amax(dim=1) < self.cfg.arrived_vel))
+        """(N,): the trajectory's target has stopped at the posture (within arrived_tol rad and arrived_vel rad/s). A
+        world-fixed goal's posture is re-solved every step and never stops exactly: there, the target within
+        world_arrived_tol rad of the posture whose solution reaches the goal (the arm command's seed_error under
+        world_reach_tol), so the integral runs on a still robot's world goal and never winds up on one out of reach."""
+        cfg = self.cfg
+        lag = (self._ik_q - self._posture).abs().amax(dim=1)
+        stopped = (lag < cfg.arrived_tol) & (self._traj_v.abs().amax(dim=1) < cfg.arrived_vel)
+        term = self._env.command_manager.get_term(cfg.command_name)
+        fixed = getattr(term, "world_fixed", None)
+        if fixed is None or not bool(fixed.any()):
+            return stopped
+        tracking = (lag < cfg.world_arrived_tol) & (term.seed_error < cfg.world_reach_tol)
+        return torch.where(fixed, tracking, stopped)
 
     def _update_integral(self, command, jacobians, to_root, root_pos, root_quat):
         """Leak the pose-error integral, add integral_gain x each arm's weighted DLS step on its measured wrist's error
@@ -452,9 +462,14 @@ class IKPostureArmActionCfg(IKResidualArmActionCfg):
     arrived_tol: float = 1.0e-4
     """rad: the trajectory's target within this of the posture (and slower than arrived_vel) counts as stopped there,
     which starts the pose-error integral and allows the residual's latch. A posture that moves every step (the arm
-    command's world_frame, the pelvis moving) never stops exactly: loosen both to keep the integral running."""
+    command's world-fixed goals) never stops exactly: _arrived gates those on world_arrived_tol instead."""
     arrived_vel: float = 1.0e-3
     """rad/s: the trajectory's speed below which it counts as stopped (arrived_tol)."""
+    world_arrived_tol: float = 0.01
+    """rad: a world-fixed goal (the arm command's world flag, still) counts as arrived with the target this close to
+    its moving posture (_arrived)."""
+    world_reach_tol: float = 0.01
+    """m: ... and the posture's solution within this of the goal (out of reach: no integral, no latch)."""
     freeze_residual_on_goal: bool = False
     """Latch the residual on the goal (class doc). ArmsOnlyV6_s42's policy (11-11, 1 Hz residual)
     kept the settled wrist swaying 2.8-3.9 mm RMS 4-8 s into a goal, its residual moving 0-10 Hz with the command and

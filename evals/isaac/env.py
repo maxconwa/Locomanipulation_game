@@ -17,6 +17,14 @@ from pathlib import Path
 import torch
 
 MARL_DIRECT = "LocoManip-Marl-Direct-v0"
+
+
+def coupled_task(checkpoint: str) -> str:
+    """The two-agent task to rebuild a checkpoint's run in: the one it trained on when that is a Marl task (e.g.
+    LocoManip-Marl-Paper-v0), else LocoManip-Marl-Direct-v0 (an ArmsOnly or LegsOnly run coupled with another)."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(checkpoint))), "params", "task.txt")
+    recorded = open(path).read().strip() if os.path.isfile(path) else ""
+    return recorded if recorded.startswith("LocoManip-Marl-") else MARL_DIRECT
 # the curriculum entries (locomanip_marl_env.save_state) that belong to each agent's command
 AGENT_STATE_KEYS = {"legs": ("base_velocity.lin_kernel_stage", "base_velocity.ang_kernel_stage"),
                     "arms": ("arm_goals_enabled",)}
