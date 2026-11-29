@@ -2,9 +2,10 @@
 goals and helping reach them: LocoManip-Marl-Paper-v0.
 
 On top of Marl-Direct (2026-11-29, user decisions):
-- no explicit stance-height terms in the legs' reward: base_height (the pelvis-height band) and knee_standing (the
-  knees near the default pose while standing) are off. Without them earlier legs-only runs crouched (AlwaysStepBand_s42:
-  pelvis 0.77 m by 200k); here the arm goals that need the legs are the point;
+- no pelvis-height term in the legs' reward: base_height (the pelvis-height band) is off, so the legs may lower the
+  pelvis for the arm goals that need it. knee_standing (the knees near the default pose while standing) stays: with
+  both off (Paperv1, 11-29) neither seed learned to step (cos 0.23-0.27 at 45k vs 0.82, a deep crouch), and the user
+  put knee_standing back;
 - the legs' actor sees the arm goals: ee_targets (both wrists' pelvis-frame commands) and the arm_goal flag (0 while a
   pre-pose gantry holds the robot), the critic the flag too;
 - the arms' actor sees the torso IMU (gyro, gravity) as the legs do, so it can see the base move;
@@ -29,9 +30,8 @@ PAPER_WORLD_FRAME_PROB = 0.5
 class MarlPaperEnvCfg(MarlDirectEnvCfg):
     def __post_init__(self):
         super().__post_init__()
-        # -- the legs' reward: no stance-height terms
+        # -- the legs' reward: no pelvis-height band (knee_standing stays)
         self.rewards.legs.base_height = None
-        self.rewards.legs.knee_standing = None
         # -- the legs see the arm goals (set_legs_task and ArmsOnly dropped them)
         obs = self.observations
         obs.legs.arm_goal = ObsTerm(func=mdp.arm_goal_active, params={"command_name": ARM_COMMAND})
@@ -50,12 +50,11 @@ class MarlPaperEnvCfg(MarlDirectEnvCfg):
 
 @configclass
 class MarlPaperHeightEnvCfg(MarlPaperEnvCfg):
-    """Ablation (2026-11-29, Paperv1_s42 never learned to step): the paper's recipe with the legs' stance-height terms
-    (base_height, knee_standing) back as Marl-Direct has them. LocoManip-Marl-PaperHeight-v0."""
+    """Ablation (2026-11-29, Paperv1_s42 never learned to step): the paper's recipe with the pelvis-height band
+    (base_height) back too, as Marl-Direct has it. LocoManip-Marl-PaperHeight-v0."""
 
     def __post_init__(self):
         super().__post_init__()
         ref = MarlDirectEnvCfg()
         self.rewards.legs.base_height = ref.rewards.legs.base_height
-        self.rewards.legs.knee_standing = ref.rewards.legs.knee_standing
         self.sync_derived()
