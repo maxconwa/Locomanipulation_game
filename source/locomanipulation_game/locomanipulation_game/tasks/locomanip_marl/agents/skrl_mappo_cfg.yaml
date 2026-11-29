@@ -6,7 +6,8 @@ seed: 42
 
 # Instantiated per agent with that agent's spaces. The actors are an LSTM (as ALMI-Open's, rnn below) then a
 # [256, 128, 64] MLP on the LSTM's output concatenated with the raw observations, the critics a [128, 64, 32] MLP;
-# built by recurrent.MarlRunner.
+# built by recurrent.MarlRunner (with the reward share, LocoManip-Marl-Direct-v0, the critics have two outputs:
+# recurrent.MultiHeadValue on the value network's layers).
 models:
   separate: True
   policy:
@@ -46,6 +47,7 @@ log_std_bounds:
   arms: [-3.0, 0.0]     # std 0.05 .. 1.0
 # Critics trained on raw returns: skrl fits the value scaler to the critic's own predictions too, and it ran away
 # (the arms' in runs A-B, the legs' in fresh runs to a mean of 1e5-1e14).
+# The reward share's two-head critics (LocoManip-Marl-Direct-v0) require it for both agents.
 no_value_preprocessor: [arms, legs]
 # scripts/skrl/train.py configure_caps20: per agent, a penalty weight x the mean squared change of the mean action when
 # its observed hip-roll angle and velocity carry a 20 Hz motion (f ~ U(f_lo, f_hi), velocity amplitude amp rad/s,
@@ -99,7 +101,9 @@ agent:
   # Not the arms. The reason given for it is gone (bootstrapping time-outs through their value scaler fed back into
   # it: the scaler is off now, no_value_preprocessor). With it off, skrl's GAE does not cut the trace at a time-out:
   # the next episode's values leak into the last steps' advantages. Kept as the arms' runs were trained; untested the
-  # other way.
+  # other way. With the reward share (LocoManip-Marl-Direct-v0, recurrent.RewardShareMAPPO) everything in agent i's
+  # targets follows agent i's flag: its own stream bootstrapped with its head 0, its tracking stream with its head 1,
+  # and its share of the other's tracking with the other's head 1 (at the ending episode's lambda).
   time_limit_bootstrap:
     legs: True
     arms: False

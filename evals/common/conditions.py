@@ -50,3 +50,22 @@ def stamp(backend: str, body: str, **conditions) -> dict:
     """{"conditions", "conditions_hash", "code_commit"} for a result dict."""
     c = dict(backend=backend, body=body, **conditions)
     return {"conditions": c, "conditions_hash": conditions_hash(c), "code_commit": commit()}
+
+
+def reward_share(text: str) -> dict:
+    """--reward_share: `v` (both agents' lambda at v) or `L/A` (lambda_legs L, lambda_arms A), each in [0, 1]."""
+    parts = [float(x) for x in str(text).split("/")]
+    if len(parts) == 1:
+        parts *= 2
+    if len(parts) != 2 or not all(0.0 <= v <= 1.0 for v in parts):
+        raise ValueError(f"--reward_share {text!r}: `v` or `legs/arms`, each in [0, 1]")
+    return {"legs": parts[0], "arms": parts[1]}
+
+
+def reward_share_suffix(share: dict | None) -> str:
+    """The file-name suffix of a pinned reward share: _share<v> when both are equal, else _share<L>-<A> (legs-arms)."""
+    if share is None:
+        return ""
+    if share["legs"] == share["arms"]:
+        return f"_share{share['legs']:g}"
+    return f"_share{share['legs']:g}-{share['arms']:g}"

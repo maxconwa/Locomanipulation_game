@@ -106,6 +106,31 @@ def load_agent(runner, checkpoint: str | Path, uid: str) -> None:
                 module.eval()
 
 
+def pin_reward_share(env_cfg, value: dict | None) -> None:
+    """Pin the reward-share lambdas (commands.reward_share, LocoManip-Marl-Direct-v0) at value ({agent: lambda},
+    evals.common.conditions.reward_share); None: leave the run's draws. Stops (SystemExit) when the env has no
+    reward share."""
+    if value is None:
+        return
+    share = getattr(env_cfg.commands, "reward_share", None)
+    if share is None:
+        raise SystemExit("[evals] --reward_share: this env has no reward share (commands.reward_share); a run of"
+                         " LocoManip-Marl-Direct-v0 with the share has")
+    for agent in share.agents:
+        setattr(share, f"lambda_{agent}_range", (float(value[agent]), float(value[agent])))
+    print("[INFO] reward share pinned: " + ", ".join(f"lambda_{a} {value[a]:g}" for a in share.agents))
+
+
+def reward_share_condition(value: dict | None) -> dict:
+    """The conditions entry for a pinned reward share: none when unpinned, so earlier conditions hashes still join;
+    one number when both lambdas are equal (as before), else {agent: lambda}."""
+    if value is None:
+        return {}
+    if value["legs"] == value["arms"]:
+        return {"reward_share": float(value["legs"])}
+    return {"reward_share": {k: float(v) for k, v in value.items()}}
+
+
 def merged_state(main_state: str | None, other_state: str | None, other_agent: str, out_dir: str | Path) -> str | None:
     """A curriculum state file: the main run's, with the other agent's entries from the other run's (so, e.g., an
     arms policy runs with its goals on)."""

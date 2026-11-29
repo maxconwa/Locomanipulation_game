@@ -44,6 +44,12 @@ def arm_goal_active(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
     return term.arm_mode.float().unsqueeze(1)
 
 
+def reward_share_lambdas(env: ManagerBasedRLEnv, command_name: str, agents: list[str]) -> torch.Tensor:
+    """The reward-share lambdas of these agents (mdp.RewardShareCommand), in this order. Shape (num_envs, len(agents))."""
+    term = env.command_manager.get_term(command_name)
+    return torch.stack([term.lambda_of(agent) for agent in agents], dim=1)
+
+
 def pelvis_height_above_ground(env: ManagerBasedRLEnv) -> torch.Tensor:
     """Pelvis height over the ground under it (m, terrain.py). Shape (num_envs, 1). Privileged."""
     return (env.scene["robot"].data.root_pos_w[:, 2] - ground_height(env)).unsqueeze(1)

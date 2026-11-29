@@ -45,6 +45,10 @@ scores it again.
   walking), the arms scorecard scores the goals standing and while the legs walk. The env is the main policy's run;
   the two runs must agree on the IMU model, rates, gait period and delay, and each agent on its observation terms,
   or the eval stops and says what differs (`isaac/env.py`, `mujoco/policy.py`).
+- **The reward share** (LocoManip-Marl-Direct-v0): `--reward_share v` pins both lambdas at v (the arms eval then
+  runs the run's own legs on the free pelvis); it is stamped into the conditions and the file name (`_share<v>`).
+  `python -m evals.isaac.reward_share_sweep --checkpoint <ckpt>` scores both bodies at 0, 0.5 and 1 (the arms with
+  their IK-only reference at each). `common/test_reward_share.py` checks the learner's split-critic targets (CPU).
 - **Conditions** are pinned in `common/conditions.py` (the legs: 84 envs, 6 segments each, seed 7, nominal motors,
   mean actions) and stamped into every json; plots join only points taken under the same ones.
 - **Isaac vs MuJoCo**: the same program and metrics; MuJoCo runs the export with the deploy's settings

@@ -46,6 +46,8 @@ __all__ = [
     "ArmTargetsCommandCfg",
     "ModalVelocityCommand",
     "ModalVelocityCommandCfg",
+    "RewardShareCommand",
+    "RewardShareCommandCfg",
 ]
 
 
@@ -1055,3 +1057,83 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     goal_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_goal_pose", 0.1)
     believed_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_believed_pose", 0.06)
     current_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_body_pose", 0.1)
+
+
+class RewardShareCommand(CommandTerm):
+    """Per env and agent, the share lambda of the other agent's command-following reward that the agent's reward
+    includes (LocoManip-Marl-Direct-v0, marl_direct_env_cfg.py): drawn uniform from the agent's range at each episode
+    reset and held for the episode. command is (num_envs, len(cfg.agents)), in cfg.agents order.
+
+    The draws use the term's own generator (seeded from cfg.seed and the env's seed), and nothing else here draws
+    random numbers: the env's other random draws are the same with the term as without it (a run pinned at 0 is step
+    for step the env without a share)."""
+
+    cfg: RewardShareCommandCfg
+
+    def __init__(self, cfg: RewardShareCommandCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        self._ranges = []
+        for agent in cfg.agents:
+            low, high = (float(v) for v in getattr(cfg, f"lambda_{agent}_range"))
+            if not 0.0 <= low <= high:
+                # a negative share could take the legs' reward below 0 (it is never negative before penalties)
+                raise ValueError(f"lambda_{agent}_range ({low}, {high}): need 0 <= low <= high")
+            self._ranges.append((low, high))
+        self._low = torch.tensor([r[0] for r in self._ranges], device=self.device)
+        self._span = torch.tensor([r[1] - r[0] for r in self._ranges], device=self.device)
+        self.lambdas = self._low.repeat(self.num_envs, 1)
+        seed = int(cfg.seed) + int(getattr(env.cfg, "seed", None) or 0)
+        self._generator = torch.Generator(device=self.device)
+        self._generator.manual_seed(seed)
+        self.time_left[:] = float("inf")
+
+    def __str__(self) -> str:
+        ranges = ", ".join(f"{a} {r}" for a, r in zip(self.cfg.agents, self._ranges))
+        return f"RewardShareCommand: lambda per episode, uniform: {ranges}"
+
+    @property
+    def command(self) -> torch.Tensor:
+        return self.lambdas
+
+    def lambda_of(self, agent: str) -> torch.Tensor:
+        """(num_envs,): the agent's lambda."""
+        return self.lambdas[:, self.cfg.agents.index(agent)]
+
+    def compute(self, dt: float):
+        """Nothing between resets: the draws are per episode."""
+
+    def _resample(self, env_ids: Sequence[int]):
+        # CommandTerm._resample would also draw a resampling time (from the env's generator): only the lambdas here
+        if env_ids is None or isinstance(env_ids, slice):
+            env_ids = torch.arange(self.num_envs, device=self.device)[env_ids or slice(None)]
+        if len(env_ids) == 0:
+            return
+        ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
+        u = torch.rand(len(ids), len(self.cfg.agents), device=self.device, generator=self._generator)
+        self.lambdas[ids] = self._low + u * self._span
+        self.command_counter[ids] += 1
+
+    def _resample_command(self, env_ids: Sequence[int]):
+        self._resample(env_ids)
+
+    def _update_command(self):
+        pass
+
+    def _update_metrics(self):
+        pass
+
+
+@configclass
+class RewardShareCommandCfg(CommandTermCfg):
+    """RewardShareCommand. A range (v, v) pins the agent's lambda at v."""
+
+    class_type: type = RewardShareCommand
+    resampling_time_range: tuple[float, float] = (1.0e9, 1.0e9)
+    """Unused: the lambdas are drawn at episode resets only."""
+    agents: list[str] = ["legs", "arms"]
+    lambda_legs_range: tuple[float, float] = (0.0, 1.0)
+    """The legs' share of the arms' command-following reward."""
+    lambda_arms_range: tuple[float, float] = (0.0, 1.0)
+    """The arms' share of the legs' command-following reward."""
+    seed: int = 0
+    """Added to the env's seed for the term's own generator."""

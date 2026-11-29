@@ -4,7 +4,7 @@ metric code), the gait and the feet, posture and safety; with an arms policy, al
     python -m evals.isaac.legs.get_scorecard --checkpoint <run>/checkpoints/agent_<N>.pt [--arms_checkpoint <ckpt>|same]
     python -m evals.isaac.legs.get_scorecard --run <run name or dir> [--steps all|last|<N>,<N>]   (one process each,
                                                                                             cached steps skipped)
-        [--num_envs 84] [--seed 7] [--force] [--out <base>] [env.<field>=... overrides]
+        [--num_envs 84] [--seed 7] [--reward_share <v>|<legs>/<arms>] [--force] [--out <base>] [env.<field>=... overrides]
 
 The run's own command-line overrides (<run>/params/hydra_overrides.txt) are applied first, so the env is the one it
 trained in (those whose key the current cfg no longer has are dropped, and listed); overrides given here come after.
@@ -18,7 +18,11 @@ Setup: no pushes, nominal starts (no pre-pose), terrain row 0, the run's domain 
 (conditions.NOMINAL_MOTORS; --run_motors keeps the run's), observation noise and action delay; mean actions
 (--stochastic samples). The segment program and the scoring: evals/common/legs_scorecard.py.
 
-Writes logs/evals/<run>/isaac/legs/scorecard_<N>[_sampled][_with_<arms run>_<M>].{json,md} (or --out <base>).
+--reward_share v (a LocoManip-Marl-Direct-v0 run): both reward-share lambdas pinned at v (commands.reward_share's
+ranges (v, v)), or L/A: lambda_legs L, lambda_arms A (file suffix _share<L>-<A>); stamped into the conditions and
+the file name. evals/isaac/reward_share_sweep.py runs v = 0, 0.5, 1.
+
+Writes logs/evals/<run>/isaac/legs/scorecard_<N>[_sampled][_with_<arms run>_<M>][_share<v>].{json,md} (or --out).
 """
 
 import argparse
@@ -42,21 +46,24 @@ parser.add_argument("--run_motors", action="store_true", help="Keep the run's mo
 parser.add_argument("--stochastic", action="store_true", help="Sample the actions (default: the mean, as deployed).")
 parser.add_argument("--force", action="store_true", help="Score again even if the json exists.")
 parser.add_argument("--out", default=None, help="Output path without extension (default: logs/evals/...).")
+parser.add_argument("--reward_share", type=C.reward_share, default=None,
+                    help="Pin the reward-share lambdas: `v` (both) or `legs/arms` (a run with commands.reward_share).")
 
 
-def out_base(checkpoint: str, arms_checkpoint: str | None, stochastic: bool) -> str:
+def out_base(checkpoint: str, arms_checkpoint: str | None, stochastic: bool, reward_share: dict | None = None) -> str:
     run_dir = runs.run_dir_of(checkpoint)
     suffix = "_sampled" if stochastic else ""
     if arms_checkpoint:
         other = run_dir if arms_checkpoint == "same" else runs.run_dir_of(arms_checkpoint)
         suffix += f"_with_{runs.short(other)}_{runs.step_of(checkpoint if arms_checkpoint == 'same' else arms_checkpoint)}"
+    suffix += C.reward_share_suffix(reward_share)
     return str(outputs.base(runs.name(run_dir), "isaac", "legs", "scorecard", runs.step_of(checkpoint), suffix))
 
 
 if __name__ == "__main__" and "--run" in sys.argv:
     a, _ = parser.parse_known_args()
     sys.exit(dispatch.run_steps("evals.isaac.legs.get_scorecard", a.run, a.steps,
-                                lambda c: out_base(c, a.arms_checkpoint, a.stochastic), a.force,
+                                lambda c: out_base(c, a.arms_checkpoint, a.stochastic, a.reward_share), a.force,
                                 dispatch.strip(sys.argv[1:], {"--run", "--steps"})))
 
 from isaaclab.app import AppLauncher  # noqa: E402
@@ -93,7 +100,7 @@ if coupled:
 extra = ([] if args_cli.run_motors else list(C.NOMINAL_MOTORS)) + hydra_args
 checkpoint, run_dir, args_cli.task, replayed = replay_run(
     args_cli.checkpoint, args_cli.task or (E.MARL_DIRECT if coupled else None), extra)
-OUT = args_cli.out or out_base(checkpoint, args_cli.arms_checkpoint, args_cli.stochastic)
+OUT = args_cli.out or out_base(checkpoint, args_cli.arms_checkpoint, args_cli.stochastic, args_cli.reward_share)
 
 
 def pick(outputs_, agent: str) -> torch.Tensor:
@@ -135,6 +142,7 @@ def main(env_cfg, agent_cfg: dict):
     env_cfg.sim.device = args_cli.device
     env_cfg.seed = args_cli.seed
     evaluation_cfgs(env_cfg, agent_cfg, checkpoint, run_dir)
+    E.pin_reward_share(env_cfg, args_cli.reward_share)
     if coupled:
         env_cfg.state_checkpoint_path = E.merged_state(
             env_cfg.state_checkpoint_path, state_checkpoint_for(arms_ckpt), "arms", os.path.dirname(OUT))
@@ -227,7 +235,8 @@ def main(env_cfg, agent_cfg: dict):
         **C.stamp("isaac", "legs", num_envs=N, segments_per_env=args_cli.segments_per_env, seed=args_cli.seed,
                   wrist_goals=0, motors="run" if args_cli.run_motors else "nominal",
                   actions="sampled" if args_cli.stochastic else "mean",
-                  arms=("policy" if coupled else "zero"), extra_overrides=hydra_args))
+                  arms=("policy" if coupled else "zero"), extra_overrides=hydra_args,
+                  **E.reward_share_condition(args_cli.reward_share)))
     rows = L.rows(res)
     scorecard.write(OUT, res, rows, L.header(res), L.footer(res))
     print(open(OUT + ".md").read())

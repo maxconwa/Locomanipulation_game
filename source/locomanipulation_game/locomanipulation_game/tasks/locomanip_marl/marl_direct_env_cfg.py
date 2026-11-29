@@ -9,11 +9,17 @@ The two agents coexist. Each has exactly the MDP of its own task, and nothing in
   here and a goal rides on it (as every arm goal does, mdp.ArmTargetsCommand): the pose drawn is the pelvis-frame
   command for the whole goal, as on ArmsOnly's pinned pelvis, whatever the legs do.
 
-On top of its own task's reward each agent gets a share of the other's task reward (lambda_legs, lambda_arms): the
-legs lambda_legs times the arms' wrist tracking terms (ARM_TRACKING_TERMS, as the arms weigh them, the goal bonus
-included), the arms lambda_arms times the legs' velocity tracking terms (LEG_TRACKING_TERMS). They are logged as
-Episode_Reward/legs/arms_<term> and Episode_Reward/arms/legs_<term>. At 0 and 0 the two rewards are exactly LegsOnly's
-and ArmsOnly's.
+On top of its own task's reward each agent gets a share of the other's command-following reward, with a weight drawn
+per env at every episode reset (mdp.RewardShareCommand, commands.reward_share; uniform [0, 1] each, a range (v, v)
+pins it): the legs lambda_legs times the arms' wrist tracking terms (ARM_TRACKING_TERMS, as the arms weigh them, the
+goal bonus included), the arms lambda_arms times the legs' velocity tracking terms (LEG_TRACKING_TERMS). Each agent's
+reward is R_i = O_i + lambda_i T_j (LocoManipMarlEnv._get_rewards): O_i its own task's reward as in its own task
+(floored at 0, plus the fall and trip costs), T_j the other's tracking terms as the other's reward manager computed
+them this step, floored at 0. Each actor observes its own lambda, both critics both; each critic has a second head
+for its agent's T_i, and agent i's advantage uses V_O_i + lambda_i V_T_j, the other agent's second head
+(recurrent.RewardShareMAPPO). Logged as Episode_Reward/legs/share_of_arms_tracking,
+Episode_Reward/arms/share_of_legs_tracking, Episode_Reward/tracking/{legs,arms} and RewardShare/lambda_*. At 0 and 0
+the two rewards are exactly LegsOnly's and ArmsOnly's.
 
 What the two share besides is the robot: the physics and a fall (it ends the episode and costs both
 termination_penalty). A GOLEM e-stop trip costs only the agent whose joint tripped. Each actor's joint observation is
@@ -22,19 +28,52 @@ all 27 joints, and the critics' state is the whole robot's, as in both tasks.
 The class extends ArmsOnlyEnvCfg for its arms' settings, frees the pelvis and gives the legs LegsOnly's task back.
 """
 
+from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.utils import configclass
 
 from locomanipulation_game.assets.h1_2 import LEGS_ACTION_SCALE
 
+from . import mdp
 from .arms_only_env_cfg import ArmsOnlyArmsRewardsCfg, ArmsOnlyEnvCfg
 from .legs_only_env_cfg import LegsOnlyLegsRewardsCfg, set_legs_task
-from .locomanip_marl_env_cfg import MarlEventCfg, MarlRewardsCfg
+from .locomanip_marl_env_cfg import MarlCommandsCfg, MarlEventCfg, MarlObservationsCfg, MarlRewardsCfg
 
 
-# each agent's task terms, which the other shares in (lambda_legs, lambda_arms)
+# each agent's command-following terms (its own reward manager's), which the other gets its lambda of
 ARM_TRACKING_TERMS = [f"{side}_ee_{kind}" for side in ("left", "right") for kind in (
     "pos", "pos_k20", "pos_k5", "pos_k2", "quat_k200", "quat_k50", "pos_linear")] + ["goal_reached"]
 LEG_TRACKING_TERMS = ["track_lin_vel_xy", "track_ang_vel_z"]
+REWARD_SHARE = "reward_share"
+
+
+def _lambdas(agents: list[str]) -> ObsTerm:
+    return ObsTerm(func=mdp.reward_share_lambdas, params={"command_name": REWARD_SHARE, "agents": agents})
+
+
+@configclass
+class MarlDirectCommandsCfg(MarlCommandsCfg):
+    reward_share = mdp.RewardShareCommandCfg()
+
+
+@configclass
+class MarlDirectObservationsCfg(MarlObservationsCfg):
+    """Each actor sees its own lambda, the critics' state both."""
+
+    @configclass
+    class LegsCfg(MarlObservationsCfg.LegsCfg):
+        reward_share = _lambdas(["legs"])
+
+    @configclass
+    class ArmsCfg(MarlObservationsCfg.ArmsCfg):
+        reward_share = _lambdas(["arms"])
+
+    @configclass
+    class CriticCfg(MarlObservationsCfg.CriticCfg):
+        reward_share = _lambdas(["legs", "arms"])
+
+    legs: LegsCfg = LegsCfg()
+    arms: ArmsCfg = ArmsCfg()
+    critic: CriticCfg = CriticCfg()
 
 
 @configclass
@@ -47,21 +86,12 @@ class MarlDirectRewardsCfg(MarlRewardsCfg):
 class MarlDirectEnvCfg(ArmsOnlyEnvCfg):
     rewards: MarlDirectRewardsCfg = MarlDirectRewardsCfg()
 
-    lambda_legs: float = 0.5
-    """lambda_L: the legs' reward includes this share of the arms' wrist tracking terms (ARM_TRACKING_TERMS)."""
-    lambda_arms: float = 0.5
-    """lambda_U: the arms' reward includes this share of the legs' velocity tracking terms (LEG_TRACKING_TERMS)."""
+    commands: MarlDirectCommandsCfg = MarlDirectCommandsCfg()
+    observations: MarlDirectObservationsCfg = MarlDirectObservationsCfg()
 
-    def sync_derived(self):
-        super().sync_derived()
-        # after the arms' own weights are set (the goal bonus)
-        rewards = self.rewards
-        for name in ARM_TRACKING_TERMS:
-            term = getattr(rewards.arms, name)
-            setattr(rewards.legs, f"arms_{name}", term.replace(weight=self.lambda_legs * term.weight))
-        for name in LEG_TRACKING_TERMS:
-            term = getattr(rewards.legs, name)
-            setattr(rewards.arms, f"legs_{name}", term.replace(weight=self.lambda_arms * term.weight))
+    reward_share_terms: dict[str, list[str]] = {"legs": LEG_TRACKING_TERMS, "arms": ARM_TRACKING_TERMS}
+    """Per agent, its command-following terms in its own reward manager: their sum (T_i, floored at 0) is what the
+    other agent gets its share lambda of (the env reads it when commands.reward_share is there)."""
 
     def __post_init__(self):
         super().__post_init__()

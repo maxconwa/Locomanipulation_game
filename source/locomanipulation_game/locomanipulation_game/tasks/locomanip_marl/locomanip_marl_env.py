@@ -8,7 +8,9 @@ them onto the per-agent dicts:
                   with cfg.encoder_offset_rad less each env's encoder offsets (joint_noise.py)
     observations: agent -> its observation group; the env state is the `critic` group
     rewards:      agent -> its own RewardManager, floored at 0, plus termination_penalty on terminating steps and
-                  golem_estop_penalty on the step a GOLEM e-stop trip starts
+                  golem_estop_penalty on the step a GOLEM e-stop trip starts; with a reward_share command
+                  (LocoManip-Marl-Direct-v0) plus lambda_i x the other agent's command-following terms
+                  (cfg.reward_share_terms), and the per-agent streams in extras["reward_share"] for the learner
     dones:        one TerminationManager, shared (one body, one episode)
 
 Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, every task is navigation until
@@ -75,6 +77,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
             print(f"[INFO] Reward Manager ({agent}): ", manager)
         self.curriculum_manager = CurriculumManager(self.cfg.curriculum, self)
         print("[INFO] Curriculum Manager: ", self.curriculum_manager)
+        self._init_reward_share()
         self._robot = self.scene["robot"]
         # the joint velocities as /lowstate reports them: the drivers' low-pass on cfg.joint_vel_lowpass_joints, one
         # sample per physics substep with the IMU's (mdp.joint_vel_rel_reported reads it; None: unfiltered)
@@ -239,13 +242,32 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self._golem_tripped_by_prev[agent] = tripped.clone()
             trip_cost[agent] = self.cfg.golem_estop_penalty * new.float()
             self.golem_log[f"Safety/trip_starts_{agent}"] = new.float().mean()
-        rewards = {}
+        own, track = {}, {}
         for agent, manager in self.reward_managers.items():
             reward = manager.compute(dt=self.step_dt)
             if torch.isnan(reward).any():
                 bad = torch.isnan(manager._step_reward).any(dim=0).nonzero(as_tuple=True)[0].tolist()
                 raise RuntimeError(f"NaN in {agent} reward terms {[manager._term_names[i] for i in bad]}")
-            rewards[agent] = torch.clamp(reward, min=0.0) + self.cfg.termination_penalty * terminated + trip_cost[agent]
+            own[agent] = torch.clamp(reward, min=0.0) + self.cfg.termination_penalty * terminated + trip_cost[agent]
+            if self.reward_share is not None:
+                # the agent's command-following terms as its manager added them this step: _step_reward holds
+                # value x weight, the manager's total value x weight x dt. Floored at 0: the arms' capped linear
+                # position term (weight -20) takes their sum below 0 with the wrists far off the goal, and the legs'
+                # reward is never negative before penalties
+                ids = self._share_terms[agent]
+                track[agent] = (manager._step_reward[:, ids].sum(dim=1) * self.step_dt).clamp(min=0.0)
+        if self.reward_share is None:
+            return own
+        # this episode's lambdas: read before the auto-reset, which draws the next episode's on a done step
+        lam = {agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
+        rewards = {}
+        for agent in self.cfg.possible_agents:
+            other = self._share_other[agent]
+            rewards[agent] = own[agent] + lam[agent] * track[other]
+            self._share_sums[f"tracking/{agent}"] += track[agent]
+            self._share_sums[f"{agent}/share_of_{other}_tracking"] += lam[agent] * track[other]
+        # for the learner (recurrent.RewardShareMAPPO): R_i = own_i + lambda_i track_j, per agent
+        self.extras.setdefault("reward_share", {}).update(own=own, track=track, **{"lambda": lam})
         return rewards
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
@@ -256,6 +278,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
                 and getattr(self.cfg, "log_dir", None)):
             self.save_state()
         self.command_manager.compute(dt=self.step_dt)
+        if self.reward_share is not None:
+            # the lambdas of the state observed now (after a reset: the new episode's), for the learner's last values
+            self.extras.setdefault("reward_share", {})["lambda_next"] = {
+                agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
         groups = list(self.cfg.possible_agents) + ["critic"]
         self._obs_buf = {g: self.observation_manager.compute_group(g) for g in groups}
         self.extras.setdefault("log", {}).update(self._warm_start_log)
@@ -300,8 +326,15 @@ class LocoManipMarlEnv(DirectMARLEnv):
         for agent, manager in self.reward_managers.items():
             for key, value in manager.reset(env_ids).items():
                 log[key.replace("Episode_Reward/", f"Episode_Reward/{agent}/", 1)] = value
+        if self.reward_share is not None:
+            for key, total in self._share_sums.items():
+                log[f"Episode_Reward/{key}"] = total[env_ids].mean() / self.max_episode_length_s
+                total[env_ids] = 0.0
         log.update(self.curriculum_manager.reset(env_ids))
         log.update(self.command_manager.reset(env_ids))
+        if self.reward_share is not None:  # the new episodes' draws
+            for agent in self.cfg.possible_agents:
+                log[f"RewardShare/lambda_{agent}"] = self.reward_share.lambda_of(agent)[env_ids].mean()
         if self._prepose is not None:
             log.update(self._hand_over(torch.as_tensor(env_ids, device=self.device)))
         log.update(self.event_manager.reset(env_ids))
@@ -311,6 +344,32 @@ class LocoManipMarlEnv(DirectMARLEnv):
             key: value if isinstance(value, torch.Tensor) else torch.tensor(float(value), device=self.device)
             for key, value in log.items()
         }
+
+    def _init_reward_share(self):
+        """With a reward_share command (mdp.RewardShareCommand; LocoManip-Marl-Direct-v0), each agent's reward adds
+        its lambda times the other agent's command-following terms (cfg.reward_share_terms, in the other's own
+        reward manager): here, the terms' indices and the episode sums logged at resets."""
+        self.reward_share = (self.command_manager.get_term("reward_share")
+                             if "reward_share" in self.command_manager.active_terms else None)
+        if self.reward_share is None:
+            return
+        agents = list(self.cfg.possible_agents)
+        if len(agents) != 2:
+            raise ValueError(f"the reward share is between two agents, not {agents}")
+        self._share_other = {agents[0]: agents[1], agents[1]: agents[0]}
+        self._share_terms = {}
+        for agent in agents:
+            names = list(self.cfg.reward_share_terms[agent])
+            have = self.reward_managers[agent]._term_names
+            missing = [n for n in names if n not in have]
+            if missing:
+                raise ValueError(f"reward_share_terms[{agent!r}]: {missing} are not in its reward manager ({have})")
+            self._share_terms[agent] = torch.tensor([have.index(n) for n in names], device=self.device)
+        zeros = lambda: torch.zeros(self.num_envs, device=self.device)  # noqa: E731
+        self._share_sums = {f"tracking/{a}": zeros() for a in agents}
+        self._share_sums.update({f"{a}/share_of_{self._share_other[a]}_tracking": zeros() for a in agents})
+        print(f"[INFO] Reward share: {self.reward_share}; each agent gets lambda x the other's"
+              f" {dict(self.cfg.reward_share_terms)}")
 
     def _hand_over(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
         """At the pre-pose resets (mdp.prepose_reset), what lmg_deploy's reset hands the policies besides what every

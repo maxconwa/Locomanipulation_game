@@ -4,7 +4,8 @@ variance (evals/common/arms_scorecard.py), against the IK alone on the same goal
     python -m evals.isaac.arms.get_scorecard --checkpoint <run>/checkpoints/agent_<N>.pt [--legs_checkpoint <ckpt>|same]
     python -m evals.isaac.arms.get_scorecard --run <run> [--steps all|last|<N>,...]   (one process each; the run's IK-only
                                                                                    reference first; cached skipped)
-        [--num_envs 64] [--goals 8] [--offtable] [--stochastic] [--ik_only] [--steerability] [--force]
+        [--num_envs 64] [--goals 8] [--offtable] [--stochastic] [--ik_only] [--steerability] [--reward_share <v>|<legs>/<arms>]
+        [--force]
 
 The run's own overrides are applied first (as the legs scorecard). The legs: without --legs_checkpoint the env is
 LocoManip-ArmsOnly-v0, the pelvis pinned and the legs at their default pose. With one (`same`: this checkpoint's own
@@ -17,7 +18,13 @@ the policy's residual is judged against, written as scorecard_ik_only and used a
 other scorecards. --steerability: afterwards (about 1.5 h more), the steerability benchmark's quick suite on the dev split
 (evals/isaac/arms/steerability, its own Isaac process), its summary appended.
 
-Writes logs/evals/<run>/isaac/arms/scorecard_<N>[_offtable][_sampled][_with_<legs run>_<M>].{json,md}.
+--reward_share v (a LocoManip-Marl-Direct-v0 run): both reward-share lambdas pinned at v (commands.reward_share's
+ranges (v, v)), or L/A: lambda_legs L, lambda_arms A (suffix _share<L>-<A>); stamped into the conditions and the file
+name. The arms' policy then observes a lambda the ArmsOnly
+env doesn't have, so the env is LocoManip-Marl-Direct-v0 with the run's own legs (--legs_checkpoint same unless
+given), the IK-only reference too. evals/isaac/reward_share_sweep.py runs v = 0, 0.5, 1.
+
+Writes logs/evals/<run>/isaac/arms/scorecard_<N>[_offtable][_sampled][_with_<legs run>_<M>][_share<v>|_share<L>-<A>].{json,md}.
 """
 
 import argparse
@@ -46,18 +53,29 @@ parser.add_argument("--ik_only", action="store_true", help="Zero arms actions: t
 parser.add_argument("--steerability", action="store_true", help="Also run the steerability benchmark (quick, dev).")
 parser.add_argument("--force", action="store_true")
 parser.add_argument("--out", default=None)
+parser.add_argument("--reward_share", type=C.reward_share, default=None,
+                    help="Pin the reward-share lambdas: `v` (both) or `legs/arms` (a run with commands.reward_share; implies"
+                         " --legs_checkpoint same unless given).")
+
+
+def legs_of(a) -> str | None:
+    """The legs checkpoint the eval runs: --legs_checkpoint, or the run's own (`same`) with --reward_share."""
+    return a.legs_checkpoint or ("same" if getattr(a, "reward_share", None) is not None else None)
 
 
 def out_base(checkpoint: str, a) -> str:
     run_dir = runs.run_dir_of(checkpoint)
     suffix = "_offtable" if a.offtable else ""
+    share = C.reward_share_suffix(getattr(a, "reward_share", None))
     if a.ik_only:
-        return str(outputs.base(runs.name(run_dir), "isaac", "arms", "scorecard" + suffix + "_ik_only", None))
+        return str(outputs.base(runs.name(run_dir), "isaac", "arms", "scorecard" + suffix + "_ik_only" + share, None))
     suffix += "_sampled" if a.stochastic else ""
-    if a.legs_checkpoint:
-        other = run_dir if a.legs_checkpoint == "same" else runs.run_dir_of(a.legs_checkpoint)
-        suffix += f"_with_{runs.short(other)}_{runs.step_of(checkpoint if a.legs_checkpoint == 'same' else a.legs_checkpoint)}"
-    return str(outputs.base(runs.name(run_dir), "isaac", "arms", "scorecard", runs.step_of(checkpoint), suffix))
+    legs = legs_of(a)
+    if legs:
+        other = run_dir if legs == "same" else runs.run_dir_of(legs)
+        suffix += f"_with_{runs.short(other)}_{runs.step_of(checkpoint if legs == 'same' else legs)}"
+    return str(outputs.base(runs.name(run_dir), "isaac", "arms", "scorecard", runs.step_of(checkpoint),
+                            suffix + share))
 
 
 if __name__ == "__main__" and "--run" in sys.argv:
@@ -99,13 +117,14 @@ from evals.common import arms_scorecard as A  # noqa: E402
 from evals.common import scorecard  # noqa: E402
 from evals.isaac import env as E  # noqa: E402
 
+OUT = args_cli.out or out_base(os.path.abspath(args_cli.checkpoint), args_cli)
+args_cli.legs_checkpoint = legs_of(args_cli)
 coupled = args_cli.legs_checkpoint is not None
 legs_ckpt = None
 if coupled:
     legs_ckpt = os.path.abspath(args_cli.checkpoint if args_cli.legs_checkpoint == "same" else args_cli.legs_checkpoint)
 checkpoint, run_dir, args_cli.task, replayed = replay_run(
     args_cli.checkpoint, args_cli.task or (E.MARL_DIRECT if coupled else "LocoManip-ArmsOnly-v0"), hydra_args)
-OUT = args_cli.out or out_base(checkpoint, args_cli)
 
 
 def pick(outputs_, agent):
@@ -160,6 +179,7 @@ def main(env_cfg, agent_cfg: dict):
     env_cfg.sim.device = args_cli.device
     env_cfg.seed = args_cli.seed
     evaluation_cfgs(env_cfg, agent_cfg, checkpoint, run_dir)
+    E.pin_reward_share(env_cfg, args_cli.reward_share)
     if coupled:
         env_cfg.state_checkpoint_path = E.merged_state(
             env_cfg.state_checkpoint_path, state_checkpoint_for(legs_ckpt), "legs", os.path.dirname(OUT))
@@ -211,7 +231,8 @@ def main(env_cfg, agent_cfg: dict):
         policy_std=log_std.exp().cpu().tolist(), reference=ref_base + ".json" if ref else None,
         **C.stamp("isaac", "arms", num_envs=base.num_envs, goals=args_cli.goals, seed=args_cli.seed, motors="run",
                   actions="zero" if args_cli.ik_only else "sampled" if args_cli.stochastic else "mean",
-                  legs="policy" if coupled else "pinned", offtable=args_cli.offtable, extra_overrides=hydra_args))
+                  legs="policy" if coupled else "pinned", offtable=args_cli.offtable, extra_overrides=hydra_args,
+                  **E.reward_share_condition(args_cli.reward_share)))
     env.close()
     if args_cli.steerability and not args_cli.ik_only:
         steer_out = OUT + "_steerability"

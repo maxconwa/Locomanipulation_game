@@ -21,12 +21,14 @@ metrics pass. These are the defaults: `train.py` with no overrides trains the re
   - `tasks/locomanip_marl/`: the tasks, on one env. `LocoManip-LegsOnly-v0` (the legs walk, no arm goals, the arms
     held at rest; `legs_only_env_cfg.py`), `LocoManip-ArmsOnly-v0` (the pelvis pinned, every task an arm goal;
     `arms_only_env_cfg.py`) and `LocoManip-Marl-Direct-v0` (both at once on a free pelvis, each agent on exactly its
-    own task, neither's depending on the other's; `marl_direct_env_cfg.py`).
+    own task, neither's depending on the other's, plus a share lambda of the other's command-following reward drawn
+    per episode and observed, with a two-head critic per agent; `marl_direct_env_cfg.py`).
     - `locomanip_marl_env_cfg.py`: everything configurable; `scene_cfg.py`: the scene.
     - `locomanip_marl_env.py`: a DirectMARLEnv that runs Isaac Lab's managers and the warm start.
     - `mdp/`: commands (velocity with the sport-mode metrics and its kernel curriculum; arm goals), rewards,
       actions, observations, events, terminations.
-    - `recurrent.py`: the LSTM actors and recurrent MAPPO; `golem_safety.py`: GOLEM's e-stops;
+    - `recurrent.py`: the LSTM actors and recurrent MAPPO (and the reward share's split critic, tested by
+      `evals/common/test_reward_share.py`); `golem_safety.py`: GOLEM's e-stops;
       `run_files.py`: a run's saved state, task and overrides.
 - `scripts/skrl/`: `train.py`, `play.py`, `export_marl.py`.
 - `scripts/fit_sport_gait.py`: builds the sport-gait reference under `data/` from its source.
