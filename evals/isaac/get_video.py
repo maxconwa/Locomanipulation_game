@@ -194,6 +194,12 @@ def main(env_cfg, agent_cfg: dict):
                 lines.append(f"arm goal {goal_n}: wrist error L {1000 * float(pe[0, 0]):5.1f} mm"
                              f" {np.degrees(float(re_[0, 0])):4.1f} deg,  R {1000 * float(pe[0, 1]):5.1f} mm"
                              f" {np.degrees(float(re_[0, 1])):4.1f} deg")
+                if hasattr(arm, "world_flag"):  # the paper task's hidden world flag (mdp.ArmTargetsCommand)
+                    frame_of = ("WORLD goal: fixed in the world (standing still)" if bool(arm.world_fixed[0]) else
+                                "WORLD goal: riding the pelvis (walking)" if bool(arm.world_flag[0]) else
+                                "pelvis goal: rides the pelvis")
+                    legs_help = "   NEEDS THE LEGS (out of standing reach)" if bool(arm.needs_legs[0]) else ""
+                    lines.append(frame_of + legs_help)
             legend = (["arrows: commanded and actual velocity (Isaac's command markers)"] if LEGS else []) + \
                      (["frames: the arm goal (large) and the wrist (its current pose)"] if ARMS else [])
             h = frame.shape[0]
