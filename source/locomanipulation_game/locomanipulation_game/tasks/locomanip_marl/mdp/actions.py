@@ -377,8 +377,9 @@ class IKPostureArmAction(IKResidualArmAction):
         self._frozen |= self._settled_steps >= self._settle_steps
 
     def _arrived(self) -> torch.Tensor:
-        """(N,): the trajectory's target has stopped at the posture."""
-        return ((self._ik_q - self._posture).abs().amax(dim=1) < 1e-4) & (self._traj_v.abs().amax(dim=1) < 1e-3)
+        """(N,): the trajectory's target has stopped at the posture (within arrived_tol rad and arrived_vel rad/s)."""
+        return (((self._ik_q - self._posture).abs().amax(dim=1) < self.cfg.arrived_tol)
+                & (self._traj_v.abs().amax(dim=1) < self.cfg.arrived_vel))
 
     def _update_integral(self, command, jacobians, to_root, root_pos, root_quat):
         """Leak the pose-error integral, add integral_gain x each arm's weighted DLS step on its measured wrist's error
@@ -448,6 +449,12 @@ class IKPostureArmActionCfg(IKResidualArmActionCfg):
     (2 rad/s), 1%; synchronized at 2 rad/s, 0-1%, and the links' overlap 24% -> 17% of goals."""
     trajectory_max_acc: float = MISSING
     """rad/s^2 of the fastest-changing joint. At 10: no e-stops, overlap 16% of goals."""
+    arrived_tol: float = 1.0e-4
+    """rad: the trajectory's target within this of the posture (and slower than arrived_vel) counts as stopped there,
+    which starts the pose-error integral and allows the residual's latch. A posture that moves every step (the arm
+    command's world_frame, the pelvis moving) never stops exactly: loosen both to keep the integral running."""
+    arrived_vel: float = 1.0e-3
+    """rad/s: the trajectory's speed below which it counts as stopped (arrived_tol)."""
     freeze_residual_on_goal: bool = False
     """Latch the residual on the goal (class doc). ArmsOnlyV6_s42's policy (11-11, 1 Hz residual)
     kept the settled wrist swaying 2.8-3.9 mm RMS 4-8 s into a goal, its residual moving 0-10 Hz with the command and

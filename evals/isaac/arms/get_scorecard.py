@@ -4,8 +4,8 @@ variance (evals/common/arms_scorecard.py), against the IK alone on the same goal
     python -m evals.isaac.arms.get_scorecard --checkpoint <run>/checkpoints/agent_<N>.pt [--legs_checkpoint <ckpt>|same]
     python -m evals.isaac.arms.get_scorecard --run <run> [--steps all|last|<N>,...]   (one process each; the run's IK-only
                                                                                    reference first; cached skipped)
-        [--num_envs 64] [--goals 8] [--offtable] [--stochastic] [--ik_only] [--steerability] [--reward_share <v>|<legs>/<arms>]
-        [--force]
+        [--num_envs 64] [--goals 8] [--offtable] [--stochastic] [--ik_only] [--walk_scale 0.6] [--steerability]
+        [--reward_share <v>|<legs>/<arms>] [--force]
 
 The run's own overrides are applied first (as the legs scorecard). The legs: without --legs_checkpoint the env is
 LocoManip-ArmsOnly-v0, the pelvis pinned and the legs at their default pose. With one (`same`: this checkpoint's own
@@ -51,6 +51,8 @@ parser.add_argument("--offtable", action="store_true", help="Every goal off the 
 parser.add_argument("--stochastic", action="store_true")
 parser.add_argument("--ik_only", action="store_true", help="Zero arms actions: the IK alone (the reference).")
 parser.add_argument("--steerability", action="store_true", help="Also run the steerability benchmark (quick, dev).")
+parser.add_argument("--walk_scale", type=float, default=0.6,
+                    help="The walking phase's velocity command: this share of the run's ranges, drawn per goal.")
 parser.add_argument("--force", action="store_true")
 parser.add_argument("--out", default=None)
 parser.add_argument("--reward_share", type=C.reward_share, default=None,
@@ -216,7 +218,7 @@ def main(env_cfg, agent_cfg: dict):
             rng = np.random.default_rng(args_cli.seed)
             walk = np.stack([rng.uniform(*r.lin_vel_x, (base.num_envs, args_cli.goals)),
                              rng.uniform(*r.lin_vel_y, (base.num_envs, args_cli.goals)),
-                             rng.uniform(*r.ang_vel_z, (base.num_envs, args_cli.goals))], -1) * 0.6
+                             rng.uniform(*r.ang_vel_z, (base.num_envs, args_cli.goals))], -1) * args_cli.walk_scale
             res["walk"], obs = run_goals(base, runner, arm, robot, arm_joints, obs, walk)
     log_std = runner.agent.policies["arms"].log_std_parameter.detach()
     ref_base = out_base(checkpoint, argparse.Namespace(**{**vars(args_cli), "ik_only": True}))
@@ -231,8 +233,8 @@ def main(env_cfg, agent_cfg: dict):
         policy_std=log_std.exp().cpu().tolist(), reference=ref_base + ".json" if ref else None,
         **C.stamp("isaac", "arms", num_envs=base.num_envs, goals=args_cli.goals, seed=args_cli.seed, motors="run",
                   actions="zero" if args_cli.ik_only else "sampled" if args_cli.stochastic else "mean",
-                  legs="policy" if coupled else "pinned", offtable=args_cli.offtable, extra_overrides=hydra_args,
-                  **E.reward_share_condition(args_cli.reward_share)))
+                  legs="policy" if coupled else "pinned", walk_scale=args_cli.walk_scale if coupled else None,
+                  offtable=args_cli.offtable, extra_overrides=hydra_args, **E.reward_share_condition(args_cli.reward_share)))
     env.close()
     if args_cli.steerability and not args_cli.ik_only:
         steer_out = OUT + "_steerability"

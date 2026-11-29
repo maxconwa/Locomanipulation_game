@@ -467,6 +467,12 @@ class ArmTargetsCommand(CommandTerm):
     **Reach.** A goal lasts its timer. It is reached once, when both wrists are first held inside the tolerances
     for reach_hold_s (the bonus is paid then); the tracking terms keep paying for staying on target.
 
+    **World-frame goals.** With world_frame, an arm goal is drawn on the pelvis as above but then held fixed in the
+    world (goal_w): each step believed_b is the world pose re-expressed in the pelvis frame where the pelvis is now,
+    and the rewards and errors score the world pose. With seed_solve, seed_q is re-solved every step for it,
+    world_solve_iters damped-least-squares iterations from the last step's solution (the IK tracks the goal as the
+    pelvis moves, never from the measured angles). Rest goals and navigation's rest pose stay on the pelvis.
+
     **What the policies see.** believed_b, the targets in the pelvis frame, the same the rewards score (targets_w).
     """
 
@@ -488,6 +494,8 @@ class ArmTargetsCommand(CommandTerm):
         self.arm_mode = flags()
         self.believed_b = torch.zeros(shape, device=self.device)  # the command, pelvis frame
         self.believed_b[..., 3] = 1.0
+        self.goal_w = self.believed_b.clone()  # world_frame: the goal in world
+        self.world_fixed = flags()  # world_frame: this env's command is goal_w (an arm goal, not the rest pose)
         self.target_drop = zeros()  # how far both poses were lowered below the standing table (m)
         self.needs_crouch = flags()  # a target below anything the table reaches standing
         self.hold_time = zeros()
@@ -541,6 +549,8 @@ class ArmTargetsCommand(CommandTerm):
         self.seed_q = self._default_arm_q.unsqueeze(0).repeat(self.num_envs, 1, 1)
         # the seeds' solve and the goals' collision check: the URDF's arms from the pelvis, the torso at its default
         self._kin = None
+        if cfg.world_frame and cfg.table_joints and not cfg.seed_solve:
+            raise ValueError("world_frame with table_joints needs seed_solve: the seed is re-solved as the pelvis moves")
         if (cfg.seed_solve or cfg.collision_check) and not cfg.table_joints:
             raise ValueError("seed_solve and collision_check work on the seeds: they need table_joints")
         if cfg.seed_solve or cfg.collision_check:
@@ -579,8 +589,12 @@ class ArmTargetsCommand(CommandTerm):
         return torch.zeros_like(self.arm_mode) if self.cfg.independent_of_legs else self.arm_mode
 
     def targets_w(self) -> torch.Tensor:
-        """The targets in world, (num_envs, num_arms, 7): the command (the rest pose while navigating) on the pelvis."""
-        return _apply(self.robot.data.root_pos_w, self.robot.data.root_quat_w, self.believed_b)
+        """The targets in world, (num_envs, num_arms, 7): the command (the rest pose while navigating) on the pelvis;
+        with world_frame, an arm goal's world pose."""
+        on_pelvis = _apply(self.robot.data.root_pos_w, self.robot.data.root_quat_w, self.believed_b)
+        if not self.cfg.world_frame:
+            return on_pelvis
+        return torch.where(self.world_fixed.view(-1, 1, 1), self.goal_w, on_pelvis)
 
     def true_targets_in_root(self) -> torch.Tensor:
         """True targets in the pelvis frame, (num_envs, num_arms, 7), qw >= 0. Privileged: the critic's."""
@@ -796,6 +810,7 @@ class ArmTargetsCommand(CommandTerm):
         self.hold_time[env_ids] = 0.0
         self.target_drop[env_ids] = 0.0
         self.needs_crouch[env_ids] = False
+        self.world_fixed[env_ids] = False
 
         # -- navigation: the rest pose in the pelvis frame, a fresh velocity command
         nav_ids = env_ids[~arm_goal]
@@ -860,6 +875,8 @@ class ArmTargetsCommand(CommandTerm):
             drop = torch.where(rest, 0.0, drop)
             needs_crouch = needs_crouch & ~rest
         goal = {"target_drop": drop, "needs_crouch": needs_crouch, "believed_b": _relative(root_pos, root_quat, anchor)}
+        if cfg.world_frame:
+            goal["goal_w"], goal["world_fixed"] = anchor, ~rest
         if self._table_joints is not None:
             seed = self.nearest_joints(goal["believed_b"])
             if cfg.seed_solve:
@@ -931,7 +948,19 @@ class ArmTargetsCommand(CommandTerm):
         return min(1.0, (self._env.common_step_counter - self.goals_enabled_at) / self.cfg.arm_goal_ramp_steps)
 
     def _update_command(self):
-        pass
+        """world_frame: the world-fixed goals re-expressed on the pelvis where it is now, and their seeds re-solved."""
+        if not self.cfg.world_frame:
+            return
+        ids = self.world_fixed.nonzero(as_tuple=True)[0]
+        if len(ids) == 0:
+            return
+        self.believed_b[ids] = _relative(self.robot.data.root_pos_w[ids], self.robot.data.root_quat_w[ids],
+                                         self.goal_w[ids])
+        if self.cfg.seed_solve:
+            cfg = self.cfg
+            self.seed_q[ids] = self._kin.solve(self.believed_b[ids], self.seed_q[ids], self._solve_low, self._solve_high,
+                                               iters=cfg.world_solve_iters, damping=cfg.seed_solve_damping,
+                                               rot_weight=cfg.seed_solve_rot_weight)
 
     def _set_debug_vis_impl(self, debug_vis: bool):
         # one marker set per arm and kind: with both arms' poses in one point instancer, Isaac rendered the second
@@ -1045,6 +1074,10 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """Draws after the first; a goal still colliding after them is kept."""
     rest_goal_prob: float = 0.0
     """Share of arm goals that are each wrist's rest pose (the default joint angles)."""
+    world_frame: bool = False
+    """Hold each arm goal fixed in the world once drawn, not on the pelvis (the class doc's world-frame goals)."""
+    world_solve_iters: int = 3
+    """world_frame with seed_solve: damped-least-squares iterations per step re-solving seed_q, from the last step's."""
     kinematics_urdf: str = ""
     """The robot's URDF, for seed_solve and collision_check."""
     kinematics_spheres: str = ""
