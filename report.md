@@ -1,0 +1,93 @@
+# Why the paper recipe learns to step later than RewardShare200k
+
+Analysis only, from the TensorBoard events and resolved configs on this branch and from `git diff 52e9ae0 6d6b932 -- source/` on `paper-recipe`. Nothing was trained. Steps are env steps per env (45k = 45 000).
+
+## Short answer
+
+**Most likely cause: the goal curriculum (change 6), acting on the legs through the reward share.** Confidence: **moderate**. Three things support it:
+
+1. **The split starts at 9–12k, not 25–30k, and it coincides with the curriculum's climb in all four paper runs.** The baseline's episode length takes off between 9k and 12k (385 → 1099 steps). Every paper run stalls in that window (12k: v1 726, v1s43 486, v2 856, v3 596), exactly while its level goes from about 3 to 9. Everything downstream comes later: the legs' policy std starts falling about 3–5k after the baseline's, and cos and foot swing visibly split at 25–30k.
+2. **The curriculum directly drives the legs' largest positive reward term.** In Marl-Direct the legs get λ_legs × the arms' tracking reward (`share_of_arms_tracking`), the biggest positive term in their episode reward at every step checked. At level 1 the goals sit near the rest pose, so the arms track them easily and the legs collect about 1.75× the baseline's share per step (0.91 vs 0.52 ×1e-4). As the level climbs from about 9k to 14k, that per-step share falls about 35% (to 0.6), in all four runs, while the baseline's rises (to 0.70–0.74). The level is hidden from both critics, so the legs' value targets drift right when they should be learning to survive. After level 10, out-of-reach goals keep the share below the baseline's (30k: 0.63–0.71 vs 0.76; 45k: 0.61–0.69 vs 0.90).
+3. **v3 is the only run whose curriculum slowed down, and it is the only one that partly recovered.** v1, v1s43 and v2 went from level 9 to 10 in about 0.5k steps (12.1k, 14.0k, 11.6k). v3 sat at level 9 from 12.9k to 20.7k. Dropping the `arm_goal` flag (v2 → v3) is therefore confounded with a gentler curriculum during the critical window, and there is only one v3 seed.
+
+**What the existing runs cannot separate:** every paper run has the curriculum, the legs' `ee_targets` input, the hidden world flag, `wait_for_release`, the arms' IMU and no `base_height`. The only things varied so far are `knee_standing` and the `arm_goal` flag, so experiments are needed (below). The cheapest decisive one is **curriculum off on v3** (E1).
+
+## Each change against the evidence
+
+| Change (verified in the code) | Evidence for | Evidence against | Confidence it causes the slow stepping |
+|---|---|---|---|
+| **6. Goal curriculum** (`curriculum=True`, levels 1–10, up at ≥ 0.8 reach) | The stall begins at 9–12k in 4/4 runs, during the level climb (table A). The legs' per-step reward share falls about 35% over 9–14k in 4/4 runs while the baseline's rises (table B). It climbs 9 levels in about 5k steps (0.5–0.9k per level) because IK reaches near goals regardless of the legs. v3, the best paper run, is the one whose climb stalled at level 9 for 8k steps. | Not ablated yet. The mechanism (non-stationary shared reward vs. out-of-reach heights vs. input-normalizer shift) is inferred. | **High–moderate**: the top candidate |
+| **2. Legs see `ee_targets`** | Present in all four failing runs. Plausible amplifier: the legs' `RunningStandardScaler` (clip ±5) first sees `ee_targets` near-constant (level 1: 10% from rest) and then widening, so the standardized input drifts while the level climbs (inference). | No run without it. v3 keeps it and does best. | **Moderate–low**, untested (E3) |
+| **2b. `arm_goal` flag** (v1, v2; removed in v3) | v3 (no flag) got to cos 0.48 and foot swing 0.57 at 45k, vs ≤ 0.28 and ≤ 0.19 for v1/v2. | With `independent_of_legs=True`, arm_mode is True whenever the gantry is off, so the flag was only a "gantry released" bit (inferred from the code). v3's gain coincides with its stalled curriculum (8k steps at level 9). Single seed. | **Low–moderate**; needs v3 s43 (E4) |
+| **1a. `base_height` off** (all paper runs) | Removed in all four. | At 12k it was 0.017 of the baseline's 0.26 positive legs reward (about 6%), so it was not acting as a survival bonus. The crouch it was blamed for is mostly fixed by `knee_standing`: stand_knee is 0.76 for v2 (at 40k) and 0.79 for v3 (at 45k) vs 0.81 for the baseline and 1.09 for v1. | **Low** (E5) |
+| **1b. `knee_standing`** off in v1, back in v2/v3 | v1's stance drifts into a crouch (stand_knee 0.82 → 1.09 and walk_knee 0.71 → 0.54 between 25k and 45k). | v2 (knee back) failed just like v1 (cos 0.22, foot swing 0.14 at 40k). The crouch comes after the stepping split, not before. | **Low** for stepping; it does fix the crouch |
+| **4. Hidden world flag** (world-fixed while still) | It makes the legs' share depend on something no critic sees. | The README hypothesis that it "makes the arms swing more" is contradicted: arm speed, action rate, effort and acceleration are all at or below the baseline's at every step (table C). It is only active while still, and its out-of-reach heights come in through the curriculum. | **Low** on its own; part of the curriculum's effect |
+| **3. Arms get the IMU** | None found. | Arm std, action rate and speed are no larger than the baseline's. | **Low** |
+| **5. `wait_for_release`** | None found. | `Prepose/supported_share` is about 0.20 in every run. | **Low** |
+| **7. Other diffs** (`_arrived` world tolerance, curriculum logging, `state_dict`) | None. | λ_legs and λ_arms are unchanged (mean about 0.50, U[0, 1] in every run). Learning rate, entropy and the PPO config are identical (`agent.yaml` differs only in run name and `timesteps`). | **None** |
+
+## Ranked experiments
+
+All run on `paper-recipe` at v3 (6d6b932 or later), seed 42, 45k (`--max_iterations 938`, about 2–2.5 h alone on the GPU). **The early read comes at about 15k (about 45 min).** The baseline's episode length is 1099 at 12k and 2031 at 15k; every paper run is ≤ 856 and ≤ 1693. A run that already tracks the baseline at 12–15k (`Episode / Total timesteps (mean)`, `Policy / Standard deviation (legs)` falling by about 13k) can be left to 45k for the pass mark. A run that doesn't can be stopped early.
+
+| # | Run | Exact change | Confirms / rejects |
+|---|---|---|---|
+| **E1** | `PaperNoCurr_s42` | `--task LocoManip-Marl-Paper-v0 env.commands.arm_targets.curriculum=false`. With `curriculum=False` and `curriculum_fixed_level=0`, the level is 10 but neither the rest scaling nor the height widening runs (both are gated on `curriculum or curriculum_fixed_level`, commands.py `_draw_arm_goals`). So: full draws from the start, no out-of-reach heights, everything else v3. | **Pass (cos > 0.6, lin_stage ≥ 3)** → the curriculum is the cause. Run E2 to split the mechanism, and the recipe can ship without it or with a slower one. **Fail, with the 12k stall still there** → reject the curriculum and move to E3. |
+| **E2** | `PaperRest1_s42` (only if E1 passes) | `env.commands.arm_targets.curriculum_rest_scale=1.0`: the curriculum still widens the flagged-still heights to 0.6–1.8 m, but goal size is full from the start. | **Pass** → the out-of-reach heights are harmless and the damage came from the size ramp (the non-stationary shared reward). Fix: a slower ramp or rest scale 1. **Fail** → the out-of-reach heights hurt. Fix: introduce them later, with a reach-rate gate that needs the legs (`arm_reach_share_needs_legs`, about 0.5 at level 10, never ≥ 0.8). |
+| **E3** | `PaperNoEE_s42` | `env.observations.legs.ee_targets=null` (check that the run's `params/env.yaml` shows `ee_targets: null` under the legs group; the hydra null override is untested here). | **Pass** → the legs' goal input is the problem (normalizer drift or noise). Fix: a curriculum-independent scale for `ee_targets`, or feed only the height. **Fail** → reject the `ee_targets` hypothesis. |
+| **E4** | `Paperv3_s43` | `SEEDS=43 bash candidates/Paperv3/run.sh` (stop it at 45k). | Settles whether v3's improvement over v1/v2 is real. If s43 sits at level 10 by about 14k and fails like v1/v2, the improvement was the slow curriculum, not the flag. |
+| **E5** | `PaperHeight_s42` | `--task LocoManip-Marl-PaperHeight-v0` (on v3 that is v3 + `base_height` back, weight 0.5, band 0.94–1.00 m). | Lowest prior (6% of positive reward). Pass → `base_height` matters after all; fail → as expected. |
+
+Suggested order with the Dec 4 deadline: E1 and E3 first (about 5 h back to back; side by side on one GPU each runs at about half speed, per the notes), then E2 or E4 depending on E1.
+
+**`candidates/PaperAbl/run.sh` before it runs on v3:**
+- `cd /home/max/Locomanipulation_game_paper`: that worktree must be checked out at 6d6b932 or later. The launcher was written at d2c3f43, where `LocoManip-Marl-Paper-v0` was the **v1** recipe (no `knee_standing`, with the `arm_goal` flag). Check `git -C ~/Locomanipulation_game_paper rev-parse HEAD` first; the script records it to `code_commit.txt`.
+- Its comments are out of date. On v3, `PaperHeight` adds only `base_height` (`knee_standing` is already on), and `PaperNoCurr` keeps the v3 obs.
+- E2 and E3 aren't in the launcher. Add them to `TASK`/`EXTRA`: `[PaperRest1_s42]=LocoManip-Marl-Paper-v0` with `env.commands.arm_targets.curriculum_rest_scale=1.0`, and `[PaperNoEE_s42]=LocoManip-Marl-Paper-v0` with `env.observations.legs.ee_targets=null`.
+- It runs no evals. Read the pass mark from TensorBoard (`Metrics/sport/cos`, `Curriculum/velocity_kernels/lin_stage` at 45k), e.g. by copying the run into `runs/` here and running `tools/cmp.py`.
+- `CL_ASSETS_DIR` points to `/home/max/Locomanipulation_game/third_party/CL_Assets`, which is tracked on `main`. It exists only while that checkout is on a branch that has it.
+
+## Verified vs inferred
+
+**Verified (code):**
+- `paper-recipe:…/marl_direct_env_cfg.py` sets `arm.independent_of_legs = True`. The legs' velocity command runs on its own timer, and arm goals run from the first step.
+- `commands.py` `_resample`: with `wait_for_release`, `arm_mode` is False only while the gantry holds the robot. So the v1/v2 `arm_goal` obs (`observations.py:arm_goal_active` = `arm_mode`) was a "released" bit.
+- `marl_direct_env_cfg.py` docstring: R_legs = O_legs + λ_legs · T_arms, where T_arms is the arms' wrist-tracking terms plus `goal_reached`.
+- `commands.py` `_draw_arm_goals`: the rest scaling and height widening are gated on `cfg.curriculum or cfg.curriculum_fixed_level`. `_step_curriculum`: up at share ≥ 0.8 per 2000 finished goals.
+- Resolved configs (`runs/*/params/env.yaml`): v3 differs from the baseline only by legs `ee_targets`, arms `base_ang_vel` and `projected_gravity`, `base_height: null`, and the arm command's `world_frame_prob` / `wait_for_release` / `curriculum*` / `*arrived*` keys. v1 also has `knee_standing: null` and `arm_goal` for the legs and critic. v2 has `arm_goal` for the legs and critic. `agent.yaml` is identical apart from name and `timesteps`. Each actor's obs go through skrl `RunningStandardScaler`.
+
+**Verified (TensorBoard; 1k-step bins; `tools/diverge.py`):**
+
+A. `Episode / Total timesteps (mean)` and `Curriculum/arm_goal_level`
+
+| step | RS | v1 | v1s43 | v2 | v3 | level reached (v1 / v1s43 / v2 / v3) |
+|---|---|---|---|---|---|---|
+| 8k | 297 | 463 | 314 | 570 | 313 | 2 @ 7.2k / 8.2k / 6.9k / 8.1k |
+| 10k | 580 | 588 | 484 | 721 | 403 | 6 @ 9.7k / 11.3k / 9.3k / 11.2k |
+| 12k | 1099 | 726 | 486 | 856 | 596 | 9 @ 11.6k / 13.4k / 11.0k / 12.9k |
+| 15k | 2031 | 1320 | 830 | 1693 | 1229 | 10 @ 12.1k / 14.0k / 11.6k / **20.7k** |
+
+B. The legs' per-step `share_of_arms_tracking` (×1e-4; the episode sum ÷ episode length). The legs' own tracking per step (`track_lin` + `track_ang`) stays at 0.85–1.0 in every run, so it doesn't explain the gap.
+
+| step | 4k | 8k | 10k | 12k | 14k | 30k | 45k |
+|---|---|---|---|---|---|---|---|
+| RS | 0.52 | 0.60 | 0.60 | 0.70 | 0.74 | 0.76 | 0.90 |
+| v1 | 0.91 | 0.89 | 0.77 | 0.68 | 0.62 | 0.65 | 0.68 |
+| v1s43 | 0.92 | 0.96 | 0.86 | 0.74 | 0.70 | 0.71 | 0.61 |
+| v2 | 0.91 | 0.86 | 0.75 | 0.69 | 0.62 | 0.71 | – |
+| v3 | 0.91 | 0.95 | 0.86 | 0.76 | 0.63 | 0.63 | 0.69 |
+
+C. Arm activity, 45k (40k for v2): `Episode_Reward/arms/speed`: RS −0.017; paper −0.009 to −0.012. `action_rate`: RS −0.019; paper −0.009 to −0.011. `Policy / Standard deviation (arms)`: RS 0.199; paper 0.164–0.179. `Metrics/arm_targets/goal_position_error`: paper 0.034–0.04 m up to 9k, peaking at 0.15–0.18 m at 14–16k, vs RS 0.075–0.08 m.
+
+D. Other: the legs' `Policy / Standard deviation` starts falling at about 12–13k for RS and 15–18k for the paper runs. `Loss / Value loss own head (legs)` at 12k: RS 0.58, paper 1.01–1.23. At 45k: paper 0.41–0.49 vs RS 0.24. At 45k: `stand_knee` RS 0.81, v1 1.09, v1s43 0.98, v3 0.79; `pelvis_drop` RS 2.1 cm, paper 3.2 (v2 at 40k) to 5.3 cm. λ means 0.48–0.53 throughout every run.
+
+**Inferred (not verified):**
+- That the falling shared reward *causes* the 9–12k stall, rather than both coming from something else the curriculum changes (bigger arm motions for the legs to balance, or the `ee_targets` normalizer drifting).
+- That v3's slow 9→10 step is what helped it. Its `arm_reach_share` dipped to about 0.68 at 13k, which held the level. Why it dipped there is not known.
+- That the hydra `ee_targets=null` override works.
+- There is one baseline seed. The 4/4 agreement on timing guards against seed noise, but no between-seed spread for the baseline is available.
+
+## Tools
+
+- `tools/diverge.py`: the earliest persistent divergence of every scalar from the baseline (z > 4 against the baseline's bin-to-bin noise for 3 consecutive 1k bins), plus value tables (`--table 10000,20000,…`). Many arm and loss tags "diverge" at 0k simply because the arm task differs. The legs tags are the informative ones.
+- `tools/diverge_out.csv`: its output over all tags.
