@@ -2,6 +2,18 @@
 
 Analysis only, from the TensorBoard events and resolved configs on this branch and from `git diff 52e9ae0 6d6b932 -- source/` on `paper-recipe`. Nothing was trained. Steps are env steps per env (45k = 45 000).
 
+## Update 2026-11-30 00:35: E4 reproduces v3, so v3's gain over v1/v2 is real but still fails
+
+E4 (`Paperv3_s43`) was the v3 recipe at 94279a5, seed 43, run to 45k.
+
+**At 45k it had cos 0.427, lin_stage 2, foot swing 0.48 and falls 75%.** v3 s42 had cos 0.47, swing 0.61 and falls 68%. v1/v2 had cos ≤ 0.28 and swing ≤ 0.19.
+
+- **Dropping the `arm_goal` flag (v2 → v3) helps on both seeds.** It still doesn't reach the pass mark: lin_stage stayed at 2 and `lin_window_share` was 0.41 at 45k, against RS's 0.63.
+- **Like v3 s42, E4 sat at curriculum level 9 at 12–15k and reached 10 by 20k.** v1/v2 went from 9 to 10 in about 0.5k steps. The slower climb also holds on this seed, so v3's gain still can't be split between the flag and the slower climb. Since E1 (no curriculum at all) failed, the flag is the more likely reason.
+- The `lin_stage` gate stays the common failure across six paper runs.
+
+E5 (`PaperHeight_s42`) is running, ETA about 02:50. A 150k run of the best paper variant follows automatically. "Best" is the highest cos at 45k (`candidates/PaperAbl5070/pick_best.py` in the ablation worktree), and is currently v3.
+
 ## Update 2026-11-29 22:30: E3 fixes the early stall but still fails the pass mark
 
 E3 (`PaperNoEE_s42`) was v3 at 94279a5 with `env.observations.legs.ee_targets=null`, seed 42, run to 45k.
