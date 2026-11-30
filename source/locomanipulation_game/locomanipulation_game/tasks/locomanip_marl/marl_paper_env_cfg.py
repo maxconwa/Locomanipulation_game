@@ -17,9 +17,14 @@ On top of Marl-Direct (2026-11-29, user decisions):
 """
 
 from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
+from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
+
+from locomanipulation_game.assets.h1_2 import LOWER_JOINT_NAMES, TORSO_JOINT_NAME
 
 from . import mdp
+from .joint_noise import JOINT_POS_NOISE, joint_vel_noise
 from .locomanip_marl_env_cfg import ARM_COMMAND
 from .marl_direct_env_cfg import MarlDirectEnvCfg
 
@@ -80,4 +85,27 @@ class MarlPaperLegsOnlyEnvCfg(MarlPaperEnvCfg):
         share = self.commands.reward_share
         share.lambda_legs_range = (0.0, 0.0)
         share.lambda_arms_range = (0.0, 0.0)
+        self.sync_derived()
+
+
+@configclass
+class MarlPaperBlindLegsEnvCfg(MarlPaperEnvCfg):
+    """Ablation (user, 2026-11-30: "Do the paper run without showing the legs the arms inputs"): the paper's recipe with
+    the legs' actor seeing nothing of the arms: LocoManip-Marl-PaperBlindLegs-v0.
+
+    The legs' actor drops ee_targets and reads its joint angles and speeds on the legs and the torso only (13 joints, not
+    the arms' 14 too): 94 -> 52 inputs. Everything else is LocoManip-Marl-Paper-v0's: the critic (still the whole
+    state, the arm goals included), the rewards, the arm agent, the arm goals and the reward share.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        legs = self.observations.legs
+        legs.ee_targets = None
+        names = LOWER_JOINT_NAMES + [TORSO_JOINT_NAME]
+        joints = SceneEntityCfg("robot", joint_names=names, preserve_order=True)
+        legs.joint_pos = ObsTerm(func=mdp.joint_pos_rel_measured, params={"asset_cfg": joints},
+                                 noise=Unoise(n_min=-JOINT_POS_NOISE, n_max=JOINT_POS_NOISE))
+        legs.joint_vel = ObsTerm(func=mdp.joint_vel_rel_reported, params={"asset_cfg": joints},
+                                 noise=joint_vel_noise(names))
         self.sync_derived()
