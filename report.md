@@ -2,6 +2,19 @@
 
 Analysis only, from the TensorBoard events and resolved configs on this branch and from `git diff 52e9ae0 6d6b932 -- source/` on `paper-recipe`. Nothing was trained. Steps are env steps per env (45k = 45 000).
 
+## Update 2026-11-30 12:50: combined ablation, seed 42 fails; seed 43 stopped at 6.5k at the user's request
+
+`PaperCombo_s42` was v3 + `base_height` (`LocoManip-Marl-PaperHeight-v0`) + `env.observations.legs.ee_targets=null` + `env.commands.arm_targets.world_frame_prob=0.0`, at 94279a5, seed 42, run to 45k. Its resolved config was checked: `world_frame_prob: 0.0`, `ee_targets: null` under legs, and the `base_height` reward is present.
+
+**At 45k it had cos 0.27, lin_stage 2, `lin_window_share` 0.39, foot swing 0.48 and falls 71%.** That is a fail, within the 0.17–0.47 spread of the three plain v3 runs.
+
+- Episode length matched RS early (12k: 1104 vs 1128; 20k: 4250 vs 3841), as in E3.
+- After 30k it stalled at the same `lin_stage` 2 gate as every other paper run.
+
+`PaperCombo_s43` was stopped at 6.5k at the user's request. So this is one seed only, and it can't reject the combination on its own given the run-to-run spread. But it shows no sign of the effect needed (cos > 0.6, lin_stage ≥ 3).
+
+**Untested:** `wait_for_release` and the arms' IMU.
+
 ## Update 2026-11-30 10:05: the 150k v3 rerun never learns to step, so v3's earlier 0.43–0.47 was not reliable
 
 `Paper150k_v3_s42` used the v3 recipe at 94279a5 with seed 42, the same as the original v3 run. It ran to 150k on the 5070 Ti and finished cleanly. Checkpoints are every 10k in `logs/skrl/locomanip_marl/2026-11-30_02-50-18_Paper150k_v3_s42` in the ablation worktree.
