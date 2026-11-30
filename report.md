@@ -2,6 +2,35 @@
 
 Analysis only, from the TensorBoard events and resolved configs on this branch and from `git diff 52e9ae0 6d6b932 -- source/` on `paper-recipe`. Nothing was trained. Steps are env steps per env (45k = 45 000).
 
+## Update 2026-11-30 02:50: E5 (`base_height` back) fails too; the 150k v3 run has started
+
+E5 (`PaperHeight_s42`) was v3 plus `base_height` (`LocoManip-Marl-PaperHeight-v0`), seed 42, run to 45k.
+
+**At 45k it had cos 0.34, lin_stage 2, foot swing 0.41 and falls 69%.** That is a fail, and no better than v3.
+
+- Episode length was close to RS's at 20–30k (3837 / 8607 vs 3841 / 8677).
+- The legs' per-episode speed tracking was the best of the paper runs at 0.51, against RS's 0.71.
+- `lin_window_share` still fell to 0.46 after 30k, and lin_stage never left 2.
+- `base_height` paid 0.17 per episode, against RS's 0.24.
+
+So `base_height` slightly helps survival and tracking but doesn't explain the stepping gap.
+
+**Rejected so far, each one ablated alone on v3:**
+- the curriculum (E1);
+- the legs' `ee_targets` (E3, which only fixes the 9–12k survival stall);
+- `base_height` (E5).
+
+Seed noise is also rejected (E4): v3 reproduces at about cos 0.45, still fails, and beats v1/v2.
+
+**Not yet tested:**
+- the hidden world flag (`world_frame_prob=0.5`; RS has no world-fixed goals);
+- `wait_for_release`;
+- the arms' IMU.
+
+The single-factor ablations each recover only part of the gap. The likely next test combines what helped: E3 + E5 + `world_frame_prob=0`. A pass there would narrow the fix to those three; a fail would leave `wait_for_release` and the arms' IMU.
+
+**150k run:** `pick_best.py` ranked v3 s42 first (cos 0.470, then v3 s43 0.428, NoEE 0.394, Height 0.341, NoCurr 0.212). `Paper150k_v3_s42` (v3, seed 42, 3125 iterations) started at 02:50, ETA about 10:40.
+
 ## Update 2026-11-30 00:35: E4 reproduces v3, so v3's gain over v1/v2 is real but still fails
 
 E4 (`Paperv3_s43`) was the v3 recipe at 94279a5, seed 43, run to 45k.
