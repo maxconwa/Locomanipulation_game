@@ -2,6 +2,51 @@
 
 Analysis only, from the TensorBoard events and resolved configs on this branch and from `git diff 52e9ae0 6d6b932 -- source/` on `paper-recipe`. Nothing was trained. Steps are env steps per env (45k = 45 000).
 
+## Update 2026-11-29 22:30: E3 fixes the early stall but still fails the pass mark
+
+E3 (`PaperNoEE_s42`) was v3 at 94279a5 with `env.observations.legs.ee_targets=null`, seed 42, run to 45k.
+
+**At 45k it had cos 0.394, lin_stage 2, foot swing 0.545 and falls 72%.** That is a fail, about the same as v3 (cos 0.47, swing 0.61, falls 68%). The baseline had cos 0.82, lin_stage 4, swing 1.00 and falls 50%.
+
+Episode length (mean steps):
+
+| Step | RS | v3 | E1 (no curriculum) | **E3 (no ee_targets)** |
+|---|---|---|---|---|
+| 12k | 1128 | 631 | 380 | **1052** |
+| 15k | 2114 | 1220 | 935 | **2629** |
+| 20k | 3841 | 2891 | 2778 | **5805** |
+| 30k | 8677 | 5851 | 9672 | 7967 |
+| 45k | 13628 | 9021 | 9321 | 8342 |
+
+- **The legs' `ee_targets` input causes the 9–12k survival stall.** Without it, E3 tracks the baseline at 12k and runs ahead of it at 15–20k. This is the stall the original ranking blamed on the curriculum.
+- **The survival stall is not why the robot steps slowly.** E3 got past it and still finished at lin_stage 2 with cos 0.39.
+
+**What actually fails in every paper run is the linear-velocity curriculum gate.**
+
+| `lin_window_share` | 30k | 36k | 42k | 45k |
+|---|---|---|---|---|
+| RS | 0.63 | 0.54 | 0.59 | 0.63 |
+| v2 | 0.66 | 0.41 | 0.41 | 0.41 |
+| v3 | 0.59 | 0.35 | 0.44 | 0.44 |
+| E1 | 0.68 | 0.49 | 0.43 | 0.42 |
+| E3 | 0.46 | 0.48 | 0.48 | 0.50 |
+
+- The baseline goes from lin_stage 2 to 3 at about 36k and reaches 4 at 45k (lin_std 0.30 → 0.20). No paper run ever leaves stage 2.
+- At 30–45k the legs' per-episode `track_lin_vel_xy` is 0.65–0.73 for RS and 0.36–0.52 for every paper run.
+- Their `share_of_arms_tracking` is about half the baseline's (0.52–0.73 vs 1.06–1.21).
+- The legs are not keeping to the commanded velocity well enough to pass the gate. Neither the curriculum nor `ee_targets` explains that.
+
+**Still in every failing run:** the hidden world flag (world-fixed goals while still), `wait_for_release`, the arms' IMU, and no `base_height`.
+
+- With curriculum on, about 16% of goals need the legs, and their reach share is about 0.5.
+- In E1 (curriculum off) only about 8% need the legs, at 0.89 reach, and E1 still failed.
+- So unreachable goals are not the main driver either.
+
+**Next:**
+- E4 (`Paperv3_s43`) is running now, ETA about 00:35.
+- E5 (`PaperHeight_s42`, v3 + `base_height`) follows, ETA about 02:50.
+- If E5 also fails, the remaining candidates are the hidden world flag and `wait_for_release`. The next cheap test is to switch off the world flag on the E3 config (`world_frame_prob=0`). Keep `ee_targets` off, because that clearly helps survival.
+
 ## Update 2026-11-29 20:05: E1 failed, so the curriculum is rejected as the main cause
 
 E1 (`PaperNoCurr_s42`) was v3 at 94279a5 with `env.commands.arm_targets.curriculum=false`, seed 42, run to 45k on the 5070 Ti. **At 45k it had cos 0.216, lin_stage 2, foot swing 0.125 and falls 68%**, the same as v1/v2 and worse than v3 (cos 0.46, foot swing 0.57), which kept the curriculum. Its episode length didn't take off at 9–12k either (351 at 12k vs RS 1099). Its arm goal error was 0.11–0.16 m from the start (full draws plus world-fixed goals), against RS's 0.075 m.
