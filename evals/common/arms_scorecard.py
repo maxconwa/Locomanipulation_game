@@ -94,6 +94,8 @@ def compute(err: np.ndarray, rot_t: np.ndarray, pos: np.ndarray, qd: np.ndarray,
             "per_arm": {k: [float(v[..., 0].mean()), float(v[..., 1].mean())] for k, v in per.items()},
             "end_error_std": float(per["end_error"].std()), "end_error_p90": float(np.percentile(per["end_error"], 90)),
             "reach_share": float(np.isfinite(reach_t).mean()),
+            # every goal's flag at each tolerance (env-major, resets included): the callers' per-goal records
+            "per_goal_reached": {name: v.ravel().tolist() for name, v in reached_at.items()},
             "time_to_reach_median": float(np.nanmedian(reach_t)) if np.isfinite(reach_t).any() else float("nan")}
 
 

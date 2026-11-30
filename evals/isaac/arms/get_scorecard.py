@@ -24,6 +24,10 @@ name. The arms' policy then observes a lambda the ArmsOnly
 env doesn't have, so the env is LocoManip-Marl-Direct-v0 with the run's own legs (--legs_checkpoint same unless
 given), the IK-only reference too. evals/isaac/reward_share_sweep.py runs v = 0, 0.5, 1.
 
+Each scorecard's json also keeps every goal's height (m above the ground), its reached flags (the headline's: both
+wrists within 5 cm / 20 deg for 1 s; 1 mm / 5 deg; the env's own), whether its env reset during it and its world flag ("per_goal"; "walk"'s too), for
+evals/isaac/arms/get_height_plot.py.
+
 Writes logs/evals/<run>/isaac/arms/scorecard_<N>[_offtable][_sampled][_with_<legs run>_<M>][_share<v>|_share<L>-<A>].{json,md}.
 """
 
@@ -114,6 +118,7 @@ import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.assets.h1_2 import ARM_JOINT_NAMES  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
     evaluation_cfgs, replay_run, state_checkpoint_for)
+from locomanipulation_game.tasks.locomanip_marl.terrain import ground_height  # noqa: E402
 
 from evals.common import arms_scorecard as A  # noqa: E402
 from evals.common import scorecard  # noqa: E402
@@ -143,10 +148,14 @@ def run_goals(base, runner, arm, robot, arm_joints, obs, walk_cmds=None):
     pos = np.zeros((N, G, steps, 2, 3), np.float32)
     qd = np.zeros((N, G, steps, len(arm_joints)), np.float32)
     reached, fell = np.zeros((N, G), bool), np.zeros((N, G), bool)
+    height, fixed = np.zeros((N, G), np.float32), np.zeros((N, G), bool)
     vel = base.command_manager.get_term("base_velocity")
     states = base.state()
     for g in range(G):
         arm._resample(ids)
+        # the goal's height: both wrists' goal heights above the ground under the pelvis, averaged, as drawn
+        height[:, g] = (arm.targets_w()[..., 2].mean(dim=1) - ground_height(base)).cpu().numpy()
+        fixed[:, g] = arm.world_fixed.cpu().numpy()
         for k in range(steps):
             if walk_cmds is not None:
                 vel.vel_command_b[:] = torch.tensor(walk_cmds[:, g], dtype=torch.float, device=base.device)
@@ -168,7 +177,15 @@ def run_goals(base, runner, arm, robot, arm_joints, obs, walk_cmds=None):
         print(f"[INFO] goal {g + 1}/{G}{' (walking)' if walk_cmds is not None else ''}: reached {reached[:, g].mean():.0%},"
               f" end error {err[:, g, -int(round(A.END_S / dt)):].mean():.3f} m, {int(fell[:, g].sum())} envs reset",
               flush=True)
-    return A.compute(err, rot_t, pos, qd, fell, dt, reached), obs
+    res = A.compute(err, rot_t, pos, qd, fell, dt, reached)
+    # per goal, env-major (env e's goal g at e * goals + g), for get_height_plot: the success rate by goal height
+    # reached: the scorecard's headline, both wrists within 5 cm / 20 deg for 1 s (A.REACH_TOLS, A.REACH_HOLD_S);
+    # env_reached: the env's own flag, at the run's reach_tol (2 mm / 5 deg in the paper runs)
+    at = res.pop("per_goal_reached")
+    res["per_goal"] = {"height_m": height.ravel().round(4).tolist(), "reached": at["5cm_20deg"],
+                       "reached_1mm_5deg": at["1mm_5deg"], "env_reached": reached.ravel().tolist(),
+                       "fell": fell.ravel().tolist(), "world_fixed": fixed.ravel().tolist()}
+    return res, obs
 
 
 if coupled:

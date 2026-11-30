@@ -8,7 +8,7 @@ numpy, scipy, pyyaml, matplotlib and tensorboard; the gate's bag replay runs in 
 ```
 evals/
   common/    no simulator: the metric code, the scorecard format, the command program, run discovery, plots
-  isaac/     get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py; arms/steerability/ (on demand, --steerability: about 1.5 h)
+  isaac/     get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py (arms/ also get_height_plot.py); arms/steerability/ (on demand, --steerability: about 1.5 h)
   mujoco/    get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py; sim.py (the policy loop in MuJoCo)
   deploy/    gate.py + gate.yaml; golem/ (the run in GOLEM's sim); parity.py, stress_mujoco.py,
              test_sportmode_metrics.py
@@ -68,6 +68,16 @@ The run's scorecards against the newest prior runs of the same task, by env step
 shaded; and the runs' training curves the same two ways (`plot_training_*.png`). Seeds of one run are one series
 with their range as a band. Points scored under other conditions (the history imported from `logs/candidates`,
 taken with the arms held by IK) are hollow. Plots never score anything.
+
+```bash
+python -m evals.isaac.arms.get_height_plot --run <run> [--step N] [--bin 0.1]
+```
+
+The arms' success rate by goal height (`plot_success_by_height_<N>.png`): one checkpoint's arms scorecards (each
+lambda of a reward-share sweep), the share of goals reached (both wrists within 5 cm / 20 deg for 1 s; a fall is a
+miss) in 10 cm bins of the goal's height above the ground, standing and walking, the IK-only references dashed and
+the run's standing goal heights shaded. It reads the scorecards' per-goal records (`per_goal`, written since
+2026-11-30; older scorecards need rescoring).
 
 ## Videos
 
