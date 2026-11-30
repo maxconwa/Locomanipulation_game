@@ -22,7 +22,7 @@ At 144k its episode length was 13.8k (RS 15.5k), and falls dropped to 46% by the
 - The same config and seed gave cos 0.47 at 45k in the original run and 0.17 here. The simulation is not bit-for-bit reproducible across machines and GPUs. Run-to-run spread is therefore at least as big as the differences between ablations: E1 0.21, E3 0.39, E4 0.43, E5 0.34 are all within it.
 - **"Dropping the `arm_goal` flag helps" (v2 → v3) is withdrawn.** It rested on two lucky v3 runs.
 - Single-seed rejections are also weak. E1/E3/E5 failed, and so did v3. None of them is shown to be *worse* than v3.
-- **Robust result:** in 7 of 7 paper-recipe runs, lin_stage never leaves 2. 3 of those 7 later reached about 0.4–0.6 cos without leaving stage 2. Every run that failed stayed upright by standing still.
+- **Robust result:** in 9 of 9 paper-recipe runs (v1 ×2, v2, v3, E1, E3, E4, E5, 150k), lin_stage never leaves 2. 3 of those 9 (v3 s42, E4, E3) reached about 0.4–0.6 cos without leaving stage 2. The rest stayed upright mostly by standing still.
 - `ee_targets` causing the 9–12k survival stall still stands, because E3's episode length was far ahead of every other paper run at 12–20k. That rests on one seed.
 
 **Next:**
