@@ -2,6 +2,34 @@
 
 Analysis only, from the TensorBoard events and resolved configs on this branch and from `git diff 52e9ae0 6d6b932 -- source/` on `paper-recipe`. Nothing was trained. Steps are env steps per env (45k = 45 000).
 
+## Update 2026-11-30 10:05: the 150k v3 rerun never learns to step, so v3's earlier 0.43–0.47 was not reliable
+
+`Paper150k_v3_s42` used the v3 recipe at 94279a5 with seed 42, the same as the original v3 run. It ran to 150k on the 5070 Ti and finished cleanly. Checkpoints are every 10k in `logs/skrl/locomanip_marl/2026-11-30_02-50-18_Paper150k_v3_s42` in the ablation worktree.
+
+**The resolved config matches the original v3 run.** The only differences in `env.yaml` and `agent.yaml` are paths and `timesteps` (150000 vs 120000). The LR scheduler is KL-adaptive, so `timesteps` doesn't change training. I could not compare the `sport_gait_reference.npz` file, because the original run's worktree is gone.
+
+| | 45k | 90k | 120k | 144k |
+|---|---|---|---|---|
+| cos, RS | 0.82 | 0.92 | 0.93 | 0.94 |
+| cos, 150k v3 s42 | 0.17 | 0.17 | 0.18 | 0.18 |
+| foot swing, RS / 150k | 1.00 / 0.13 | 1.13 / 0.20 | 1.21 / 0.18 | 1.15 / 0.19 |
+| lin_stage, RS / 150k | 4 / 2 | 5 / 2 | 6 / 2 | 6 / 2 |
+| legs std, RS / 150k | 0.56 / 0.59 | 0.50 / 0.59 | 0.50 / 0.59 | 0.50 / 0.59 |
+
+At 144k its episode length was 13.8k (RS 15.5k), and falls dropped to 46% by the end. The policy survives by standing, and the legs' std never narrows.
+
+**Consequences:**
+- The same config and seed gave cos 0.47 at 45k in the original run and 0.17 here. The simulation is not bit-for-bit reproducible across machines and GPUs. Run-to-run spread is therefore at least as big as the differences between ablations: E1 0.21, E3 0.39, E4 0.43, E5 0.34 are all within it.
+- **"Dropping the `arm_goal` flag helps" (v2 → v3) is withdrawn.** It rested on two lucky v3 runs.
+- Single-seed rejections are also weak. E1/E3/E5 failed, and so did v3. None of them is shown to be *worse* than v3.
+- **Robust result:** in 7 of 7 paper-recipe runs, lin_stage never leaves 2. 3 of those 7 later reached about 0.4–0.6 cos without leaving stage 2. Every run that failed stayed upright by standing still.
+- `ee_targets` causing the 9–12k survival stall still stands, because E3's episode length was far ahead of every other paper run at 12–20k. That rests on one seed.
+
+**Next:**
+- Screen with at least 2 seeds per arm.
+- The combined test (no `ee_targets` + `base_height` + `world_frame_prob=0`) is still the cheapest way to cover the untested factors. A pass with 2 of 2 seeds would be informative; a fail would leave `wait_for_release` and the arms' IMU.
+- Not started; waiting for the go-ahead.
+
 ## Update 2026-11-30 02:50: E5 (`base_height` back) fails too; the 150k v3 run has started
 
 E5 (`PaperHeight_s42`) was v3 plus `base_height` (`LocoManip-Marl-PaperHeight-v0`), seed 42, run to 45k.
