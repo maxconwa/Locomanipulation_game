@@ -2,7 +2,13 @@
 
 Analysis only, from the TensorBoard events and resolved configs on this branch and from `git diff 52e9ae0 6d6b932 -- source/` on `paper-recipe`. Nothing was trained. Steps are env steps per env (45k = 45 000).
 
-## Short answer
+## Update 2026-11-29 20:05: E1 failed, so the curriculum is rejected as the main cause
+
+E1 (`PaperNoCurr_s42`) was v3 at 94279a5 with `env.commands.arm_targets.curriculum=false`, seed 42, run to 45k on the 5070 Ti. **At 45k it had cos 0.216, lin_stage 2, foot swing 0.125 and falls 68%**, the same as v1/v2 and worse than v3 (cos 0.46, foot swing 0.57), which kept the curriculum. Its episode length didn't take off at 9–12k either (351 at 12k vs RS 1099). Its arm goal error was 0.11–0.16 m from the start (full draws plus world-fixed goals), against RS's 0.075 m.
+
+So the ranking below is wrong on its top item. The curriculum ramp is not what stalls the legs. The tables of verified numbers still stand. Now running on the 5070 Ti: E3 (legs without `ee_targets`; config checked: `ee_targets: null` under legs), then E4 (`Paperv3_s43`), then E5 (`PaperHeight_s42`: v3 + `base_height`). E2 is dropped because it depended on E1 passing.
+
+## Short answer (superseded on the curriculum; see the update above)
 
 **Most likely cause: the goal curriculum (change 6), acting on the legs through the reward share.** Confidence: **moderate**. Three things support it:
 
