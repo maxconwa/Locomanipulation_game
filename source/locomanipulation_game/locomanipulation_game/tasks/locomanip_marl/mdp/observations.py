@@ -38,12 +38,6 @@ def true_arm_targets_in_root_xyzw(env: ManagerBasedRLEnv, command_name: str) -> 
     return _xyzw_flat(env, term.true_targets_in_root())
 
 
-def arm_goal_active(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
-    """1 during an arm goal, 0 while walking. Shape (num_envs, 1)."""
-    term: ArmTargetsCommand = env.command_manager.get_term(command_name)
-    return term.arm_mode.float().unsqueeze(1)
-
-
 def reward_share_lambdas(env: ManagerBasedRLEnv, command_name: str, agents: list[str]) -> torch.Tensor:
     """The reward-share lambdas of these agents (mdp.RewardShareCommand), in this order. Shape (num_envs, len(agents))."""
     term = env.command_manager.get_term(command_name)

@@ -25,7 +25,7 @@ from .scorecard import Row, num
 SETTLE_S, HOLD_S, FLICK_S, GAP_S = 2.0, 4.0, 5.0, 2.0
 PULSE_S, PULSE_EVERY = 0.15, (0.3, 0.5)
 BASE_FULL = (0.7, 0.3, 0.5)  # the baseline's range edges, which STEPS are written for
-KINDS = ("step", "flick", "small")
+KINDS = ("step", "flick", "small", "sampled")
 STEPS = ([(s * v, 0.0, 0.0) for v in (0.2, 0.4, 0.6) for s in (1, -1)]
          + [(0.0, s * v, 0.0) for v in (0.15, 0.25) for s in (1, -1)]
          + [(0.0, 0.0, s * v) for v in (0.2, 0.35, 0.5) for s in (1, -1)]
@@ -64,6 +64,47 @@ def program(num_envs: int, per_env: int, dt: float, rng: np.random.Generator, fu
             gap = int(round(GAP_S / dt))
             cmd += [seg, np.zeros((gap, 3))]
             kind += [np.full(n + gap, KINDS.index(name))]
+        seqs.append((np.concatenate(cmd), np.concatenate(kind)))
+    T = max(len(c) for c, _ in seqs)
+    cmds = np.zeros((num_envs, T, 3))
+    kinds = np.full((num_envs, T), -2)
+    for e, (c, k) in enumerate(seqs):
+        cmds[e, :len(c)], kinds[e, :len(k)] = c, k
+    return cmds, kinds
+
+
+def sampled_program(num_envs: int, per_env: int, dt: float, rng: np.random.Generator, command: dict):
+    """program()'s (commands, kind index) with every command drawn from the training distribution
+    (mdp.ModalVelocityCommand; command: the run's env.yaml commands.base_velocity): per env per_env commands, each a
+    stand with probability rel_standing_envs, else a walk along x, along y or a turn in place (pure_*_prob, speeds in
+    pure_*_speed, random sign), else uniform over ranges; held for U(resampling_time_range); after a walk, with
+    probability stop_after_walk_prob, a stand held for U(stop_time_range) instead. No gaps: kind "sampled"."""
+    ranges = command["ranges"]
+    box = np.array([ranges["lin_vel_x"], ranges["lin_vel_y"], ranges["ang_vel_z"]], float)
+    modes = [(axis, float(command[f"pure_{name}_prob"]), command[f"pure_{name}_speed"])
+             for axis, name in enumerate(("longitudinal", "lateral", "turn"))]
+    settle = int(round(SETTLE_S / dt))
+    seqs = []
+    for _ in range(num_envs):
+        cmd, kind, walked = [np.zeros((settle, 3))], [np.full(settle, -1)], False
+        for _ in range(per_env):
+            hold = rng.uniform(*command["resampling_time_range"])
+            c = np.zeros(3)
+            if walked and rng.random() < float(command["stop_after_walk_prob"]):
+                hold = rng.uniform(*command["stop_time_range"])
+            elif rng.random() >= float(command["rel_standing_envs"]):
+                u, edge = rng.random(), 0.0
+                for axis, prob, speed in modes:
+                    if edge <= u < edge + prob:
+                        c[axis] = rng.choice((-1.0, 1.0)) * rng.uniform(*speed)
+                        break
+                    edge += prob
+                else:
+                    c = rng.uniform(box[:, 0], box[:, 1])
+            walked = bool(np.linalg.norm(c) > float(command["stop_after_walk_speed"]))
+            n = int(round(hold / dt))
+            cmd.append(np.tile(c, (n, 1)))
+            kind.append(np.full(n, KINDS.index("sampled")))
         seqs.append((np.concatenate(cmd), np.concatenate(kind)))
     T = max(len(c) for c, _ in seqs)
     cmds = np.zeros((num_envs, T, 3))

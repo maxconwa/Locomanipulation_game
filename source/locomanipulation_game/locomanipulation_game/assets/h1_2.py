@@ -73,10 +73,6 @@ GRIPPER_JOINTS = ["[lr]g_.*_hinge_.*"]
 STANCE_PELVIS_HEIGHT = 0.9798
 # The knee links' horizontal distance in the stance (the same forward kinematics); the feet are as far apart.
 STANCE_KNEE_DISTANCE = 0.326
-# The pelvis height of the stance the arm-goal tables were built at (knee 0.5 rad): the arm goals are placed in a
-# standing frame this high (mdp.ArmTargetsCommand), 2.3 cm above the sport stance's pelvis.
-TABLE_PELVIS_HEIGHT = 1.0024
-
 _SPAWN_CFG = sim_utils.UsdFileCfg(
     usd_path=str(H1_2_MAGPIE_USD),
     activate_contact_sensors=True,
@@ -161,14 +157,13 @@ _ACTUATORS = {
     ),
 }
 
-# Action scales (rad of joint target per action unit), matched to those gains: the scale that asked for a given
-# torque at our earlier gains (legs 0.25 at hip 200 / knee 300 / ankle 40 Nm/rad; the arms' residual 0.2 at shoulder
-# 120, elbow 80, wrist 40) times earlier kp / sport kp. With the earlier scales, sport mode's gains marched in place
-# (the sport-mode ablations' gains run): the same action asked for up to twice the torque.
+# Action scales (rad of joint target per action unit), matched to those gains: a given action asks for about the same
+# torque on every joint of a group.
 LEGS_ACTION_SCALE = {".*_hip_.*_joint": 0.2, ".*_knee_joint": 0.1875, ".*_ankle_pitch_joint": 0.125,
                      ".*_ankle_roll_joint": 0.25}
-ARMS_RESIDUAL_SCALE = {".*_shoulder_pitch_joint": 0.096, ".*_shoulder_roll_joint": 0.06, ".*_shoulder_yaw_joint": 0.3,
-                       ".*_elbow_joint": 0.2, ".*_wrist_.*_joint": 0.4}
+# the arms' residual on their base controller's target
+ARMS_RESIDUAL_SCALE = {".*_shoulder_pitch_joint": 0.048, ".*_shoulder_roll_joint": 0.03, ".*_shoulder_yaw_joint": 0.15,
+                       ".*_elbow_joint": 0.1, ".*_wrist_.*_joint": 0.2}
 
 H1_2_MAGPIE_CFG = ArticulationCfg(
     spawn=_SPAWN_CFG,

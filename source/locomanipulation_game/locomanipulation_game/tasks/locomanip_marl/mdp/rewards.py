@@ -194,15 +194,6 @@ def arm_target_pos_capped(env: ManagerBasedRLEnv, command_name: str, arm: int, c
     return pos_error[:, arm].clamp(max=cap)
 
 
-def base_height_band(env: ManagerBasedRLEnv, min_height: float, max_height: float) -> torch.Tensor:
-    """In [0, 1]: 1 while the pelvis's height above the ground (terrain.py) is within [min_height, max_height],
-    exp(-100 x) at x m outside (0.37 at 1 cm, 0.05 at 3 cm). A reward for staying in the band only, as
-    body_pair_offset_band."""
-    height = env.scene["robot"].data.root_pos_w[:, 2] - ground_height(env)
-    outside = torch.clamp(min_height - height, min=0.0) + torch.clamp(height - max_height, min=0.0)
-    return torch.exp(-outside * 100.0)
-
-
 def joint_offset_band(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, max_offset: float, scale: float = 0.05,
                       command_name: str | None = None) -> torch.Tensor:
     """In [0, 1]: the mean over asset_cfg's joints of 1 within max_offset (rad) of the default pose, exp(-x / scale) at
@@ -300,15 +291,14 @@ class sport_gait_exp(_CycleMean):
         x = (features.unsqueeze(2) * basis.unsqueeze(1)).flatten(1)
         return torch.where(standing_command(env, cmd).unsqueeze(1), 0.0, x @ self._coef)
 
-    def __call__(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, command_name: str, arm_command_name: str,
-                 std: float, reference_file: str, std_end: float | None = None, std_steps: int = 0) -> torch.Tensor:
+    def __call__(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, command_name: str, std: float,
+                 reference_file: str, std_end: float | None = None, std_steps: int = 0) -> torch.Tensor:
         q = env.scene[asset_cfg.name].data.joint_pos[:, self._ids]
         swing = q - self._push(q)
         error = torch.sum(torch.square(swing - self.swing(env, command_name)), dim=1)
         if std_end is not None:
             std += (std_end - std) * min(env.common_step_counter / max(std_steps, 1), 1.0)
-        arm = env.command_manager.get_term(arm_command_name).legs_arm_mode
-        return torch.exp(-error / std**2) * (~arm).float()
+        return torch.exp(-error / std**2)
 
 
 class feet_pass_cycle(_CycleMean):

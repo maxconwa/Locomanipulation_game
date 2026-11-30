@@ -8,13 +8,13 @@ them onto the per-agent dicts:
                   with cfg.encoder_offset_rad less each env's encoder offsets (joint_noise.py)
     observations: agent -> its observation group; the env state is the `critic` group
     rewards:      agent -> its own RewardManager, floored at 0, plus termination_penalty on terminating steps and
-                  golem_estop_penalty on the step a GOLEM e-stop trip starts; with a reward_share command
-                  (LocoManip-Marl-Direct-v0) plus lambda_i x the other agent's command-following terms
-                  (cfg.reward_share_terms), and the per-agent streams in extras["reward_share"] for the learner
+                  golem_estop_penalty on the step a GOLEM e-stop trip starts, plus lambda_i x the other agent's task
+                  terms (cfg.reward_share_terms, floored at 0); the per-agent streams go to the learner in
+                  extras["reward_share"]
     dones:        one TerminationManager, shared (one body, one episode)
 
-Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, every task is navigation until
-the robot walks like sport mode (cfg.warm_start_*, _update_warm_start); then the arm goals start. GolemEstopMonitor
+Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms stay at rest until
+the legs follow their commands (cfg.warm_start_*, _update_warm_start); then the arm goals start. GolemEstopMonitor
 (golem_safety.py) checks GOLEM's e-stops after every physics substep; trips are logged and charged, never end an
 episode.
 """
@@ -231,8 +231,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
     def _get_rewards(self) -> dict[str, torch.Tensor]:
         terminated = self.termination_manager.terminated.float()
         # a GOLEM e-stop trip costs the agent whose joint tripped golem_estop_penalty once, on its first step, after the
-        # floor as a fall's penalty does (from the start: held back to the end of the warm start, a policy tripped on
-        # 11% of its steps). The other agent pays nothing for it
+        # floor as a fall's penalty does. The other agent pays nothing for it
         new_trip = self.golem_tripped & ~self._golem_tripped_prev
         self._golem_tripped_prev = self.golem_tripped.clone()
         self.golem_log["Safety/trip_starts"] = new_trip.float().mean()
@@ -249,15 +248,11 @@ class LocoManipMarlEnv(DirectMARLEnv):
                 bad = torch.isnan(manager._step_reward).any(dim=0).nonzero(as_tuple=True)[0].tolist()
                 raise RuntimeError(f"NaN in {agent} reward terms {[manager._term_names[i] for i in bad]}")
             own[agent] = torch.clamp(reward, min=0.0) + self.cfg.termination_penalty * terminated + trip_cost[agent]
-            if self.reward_share is not None:
-                # the agent's command-following terms as its manager added them this step: _step_reward holds
-                # value x weight, the manager's total value x weight x dt. Floored at 0: the arms' capped linear
-                # position term (weight -20) takes their sum below 0 with the wrists far off the goal, and the legs'
-                # reward is never negative before penalties
-                ids = self._share_terms[agent]
-                track[agent] = (manager._step_reward[:, ids].sum(dim=1) * self.step_dt).clamp(min=0.0)
-        if self.reward_share is None:
-            return own
+            # the agent's task terms as its manager added them this step: _step_reward holds value x weight, the
+            # manager's total value x weight x dt. Floored at 0: the arms' capped linear position term takes their
+            # sum below 0 with the wrists far off the goal
+            ids = self._share_terms[agent]
+            track[agent] = (manager._step_reward[:, ids].sum(dim=1) * self.step_dt).clamp(min=0.0)
         # this episode's lambdas: read before the auto-reset, which draws the next episode's on a done step
         lam = {agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
         rewards = {}
@@ -278,10 +273,9 @@ class LocoManipMarlEnv(DirectMARLEnv):
                 and getattr(self.cfg, "log_dir", None)):
             self.save_state()
         self.command_manager.compute(dt=self.step_dt)
-        if self.reward_share is not None:
-            # the lambdas of the state observed now (after a reset: the new episode's), for the learner's last values
-            self.extras.setdefault("reward_share", {})["lambda_next"] = {
-                agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
+        # the lambdas of the state observed now (after a reset: the new episode's), for the learner's last values
+        self.extras.setdefault("reward_share", {})["lambda_next"] = {
+            agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
         groups = list(self.cfg.possible_agents) + ["critic"]
         self._obs_buf = {g: self.observation_manager.compute_group(g) for g in groups}
         self.extras.setdefault("log", {}).update(self._warm_start_log)
@@ -329,15 +323,13 @@ class LocoManipMarlEnv(DirectMARLEnv):
         for agent, manager in self.reward_managers.items():
             for key, value in manager.reset(env_ids).items():
                 log[key.replace("Episode_Reward/", f"Episode_Reward/{agent}/", 1)] = value
-        if self.reward_share is not None:
-            for key, total in self._share_sums.items():
-                log[f"Episode_Reward/{key}"] = total[env_ids].mean() / self.max_episode_length_s
-                total[env_ids] = 0.0
+        for key, total in self._share_sums.items():
+            log[f"Episode_Reward/{key}"] = total[env_ids].mean() / self.max_episode_length_s
+            total[env_ids] = 0.0
         log.update(self.curriculum_manager.reset(env_ids))
         log.update(self.command_manager.reset(env_ids))
-        if self.reward_share is not None:  # the new episodes' draws
-            for agent in self.cfg.possible_agents:
-                log[f"RewardShare/lambda_{agent}"] = self.reward_share.lambda_of(agent)[env_ids].mean()
+        for agent in self.cfg.possible_agents:  # the new episodes' draws
+            log[f"RewardShare/lambda_{agent}"] = self.reward_share.lambda_of(agent)[env_ids].mean()
         if self._prepose is not None:
             log.update(self._hand_over(torch.as_tensor(env_ids, device=self.device)))
         log.update(self.event_manager.reset(env_ids))
@@ -349,13 +341,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
         }
 
     def _init_reward_share(self):
-        """With a reward_share command (mdp.RewardShareCommand; LocoManip-Marl-Direct-v0), each agent's reward adds
-        its lambda times the other agent's command-following terms (cfg.reward_share_terms, in the other's own
-        reward manager): here, the terms' indices and the episode sums logged at resets."""
-        self.reward_share = (self.command_manager.get_term("reward_share")
-                             if "reward_share" in self.command_manager.active_terms else None)
-        if self.reward_share is None:
-            return
+        """Each agent's reward adds its lambda (mdp.RewardShareCommand) times the other agent's task terms
+        (cfg.reward_share_terms, in the other's own reward manager): here, the terms' indices and the episode sums
+        logged at resets."""
+        self.reward_share = self.command_manager.get_term("reward_share")
         agents = list(self.cfg.possible_agents)
         if len(agents) != 2:
             raise ValueError(f"the reward share is between two agents, not {agents}")
@@ -367,7 +356,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
             missing = [n for n in names if n not in have]
             if missing:
                 raise ValueError(f"reward_share_terms[{agent!r}]: {missing} are not in its reward manager ({have})")
-            self._share_terms[agent] = torch.tensor([have.index(n) for n in names], device=self.device)
+            self._share_terms[agent] = torch.tensor([have.index(n) for n in names], dtype=torch.long, device=self.device)
         zeros = lambda: torch.zeros(self.num_envs, device=self.device)  # noqa: E731
         self._share_sums = {f"tracking/{a}": zeros() for a in agents}
         self._share_sums.update({f"{a}/share_of_{self._share_other[a]}_tracking": zeros() for a in agents})
@@ -425,15 +414,15 @@ class LocoManipMarlEnv(DirectMARLEnv):
     """
 
     def _update_warm_start(self):
-        """End the warm start (goals_enabled: the arm goals and the arms' residual ramp in) once the robot walks like
-        sport mode, the sport-mode gate passing (_sport_gate), or at cfg.warm_start_deadline_steps; and start the
-        action_accel ramp (cfg.action_accel_*)."""
+        """End the warm start (goals_enabled: the arm goals and the arms' residual ramp in) once the legs follow their
+        commands, the gate passing (_sport_gate), or at cfg.warm_start_deadline_steps; and start the action_accel
+        ramp (cfg.action_accel_*)."""
         cfg = self.cfg
         sport = self._sport_gate()  # every check, so the metrics are logged before and after the goals start
         if self._accel_started_at is None and (sport or self.common_step_counter >= cfg.action_accel_start_deadline_steps):
             self._accel_started_at = self.common_step_counter
             print(f"[INFO] action_accel ramps in from step {self.common_step_counter}"
-                  f"{' (sport-mode gate passed)' if sport else ' (deadline)'} over {cfg.action_accel_ramp_steps} steps")
+                  f"{' (the tracking gate passed)' if sport else ' (deadline)'} over {cfg.action_accel_ramp_steps} steps")
         self._warm_start_log["Curriculum/action_accel_scale"] = torch.tensor(self.action_accel_scale, device=self.device)
         deadline = 0 < cfg.warm_start_deadline_steps <= self.common_step_counter
         arm = self._arm_command
@@ -442,12 +431,12 @@ class LocoManipMarlEnv(DirectMARLEnv):
             arm.goals_enabled_at = self.common_step_counter  # the arm-goal share ramps up from here
             metrics = ", ".join(f"{k} {v:.3f}" for k, v in self._sport_metrics.items() if not k.startswith("n_"))
             print(f"[INFO] Warm start over at step {self.common_step_counter}{' (deadline)' if not sport else ''}:"
-                  f" sport metrics {metrics or 'none yet'}; the arm goals start")
+                  f" tracking metrics {metrics or 'none yet'}; the arm goals start")
         self._warm_start_log["Curriculum/arm_goals_enabled"] = torch.tensor(float(arm.goals_enabled), device=self.device)
 
     def _sport_gate(self) -> bool:
-        """Every cfg.warm_start_sport_every steps, the velocity command's sport-mode metrics (training's own
-        navigation, ModalVelocityCommand.sport_metrics) against the cfg.warm_start_* thresholds; True once
+        """Every cfg.warm_start_sport_every steps, the velocity command's tracking metrics (training's own commands,
+        ModalVelocityCommand.sport_metrics) against the cfg.warm_start_* thresholds; True once
         cfg.warm_start_sport_checks checks in a row have passed. The thresholds can be changed while training: a
         warm_start_gate.yaml in the run's log dir, read at each check, overrides any of the cfg's warm_start_* fields
         it names (the arm goals still start only once)."""
@@ -520,11 +509,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
             torch.save({"env_state": env_state}, os.path.join(directory, name))
 
     def _load_state(self, state: dict):
-        """The kernel stages and the end of the warm start saved by save_state. States saved before 2026-11-26 also
-        hold the arm command's kernel stage ("arm_targets"), now unused: ignored."""
+        """The kernel stages, the end of the warm start and the goal curriculum's level saved by save_state."""
         self.command_manager.get_term("base_velocity").load_state_dict(state["base_velocity"])
         self._arm_command.goals_enabled |= state["arm_goals_enabled"]
-        self._arm_command.load_state_dict(state.get("arm_targets") or {})  # the goal curriculum's level (2026-11-29 on)
+        self._arm_command.load_state_dict(state.get("arm_targets") or {})
         if state.get("action_accel_started"):  # a resumed run restarts its step count: the full weight at once
             self._accel_started_at = -max(self.cfg.action_accel_ramp_steps, 0)
         print(
