@@ -38,6 +38,16 @@ gym.register(
 )
 
 gym.register(
+    id="LocoManip-Marl-PaperLegsOnly-v0",
+    entry_point=f"{__name__}.locomanip_marl_env:LocoManipMarlEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.marl_paper_env_cfg:MarlPaperLegsOnlyEnvCfg",
+        "skrl_mappo_cfg_entry_point": f"{agents.__name__}:skrl_mappo_cfg.yaml",
+    },
+)
+
+gym.register(
     id="LocoManip-LegsOnly-v0",
     entry_point=f"{__name__}.locomanip_marl_env:LocoManipMarlEnv",
     disable_env_checker=True,

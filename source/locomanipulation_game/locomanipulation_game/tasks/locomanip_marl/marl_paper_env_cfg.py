@@ -56,3 +56,28 @@ class MarlPaperHeightEnvCfg(MarlPaperEnvCfg):
         ref = MarlDirectEnvCfg()
         self.rewards.legs.base_height = ref.rewards.legs.base_height
         self.sync_derived()
+
+
+@configclass
+class MarlPaperLegsOnlyEnvCfg(MarlPaperEnvCfg):
+    """Ablation (user, 2026-11-29): the paper's legs POMDP alone, to isolate what the arms moving does to the legs'
+    learning. LocoManip-Marl-PaperLegsOnly-v0.
+
+    Everything the legs have in LocoManip-Marl-Paper-v0 stays: the same actor and critic observation terms
+    (ee_targets and the legs' lambda slot included), action, reward terms (no base_height, knee_standing kept) and
+    episodes. The only differences, as LocoManip-LegsOnly-v0 does it:
+    - no arm goals (arm_goal_prob 0): the arms hold their rest pose by the IK alone, so ee_targets is always the
+      wrists' rest pose;
+    - no arm agent: its residual has no effect (residual_gain 0; the agent still runs, as in LegsOnly, its actions
+      unused);
+    - no reward share: both lambdas pinned at 0, so the legs' reward is their own task's alone.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.commands.arm_targets.arm_goal_prob = 0.0
+        self.actions.arm_pos.residual_gain = 0.0
+        share = self.commands.reward_share
+        share.lambda_legs_range = (0.0, 0.0)
+        share.lambda_arms_range = (0.0, 0.0)
+        self.sync_derived()
