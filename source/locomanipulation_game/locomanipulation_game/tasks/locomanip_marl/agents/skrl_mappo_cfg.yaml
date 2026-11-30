@@ -4,9 +4,9 @@
 
 seed: 42
 
-# Instantiated per agent with that agent's spaces. The actors are an LSTM (as ALMI-Open's, rnn below) then a
+# Instantiated per agent with that agent's spaces. The actors are an LSTM (rnn below) then a
 # [256, 128, 64] MLP on the LSTM's output concatenated with the raw observations, the critics a [128, 64, 32] MLP;
-# built by recurrent.MarlRunner (with the reward share, LocoManip-Marl-Direct-v0, the critics have two outputs:
+# built by recurrent.MarlRunner (the reward share's critics have two outputs:
 # recurrent.MultiHeadValue on the value network's layers).
 models:
   separate: True
@@ -17,12 +17,12 @@ models:
     min_log_std: -3.0
     max_log_std: 0.0
     initial_log_std: 0.0
-    rnn:                     # ALMI-Open's RNNActorMLPCritic: one LSTM layer of 64; trained on whole rollouts
+    rnn:                     # one LSTM layer of 64; trained on whole rollouts
       hidden_size: 64
       num_layers: 1
       skip_observations: True  # the MLP also sees the raw observations, not only the LSTM's 64 outputs
-      # the cell state squashed after every step, c <- s tanh(c / s) (recurrent.py): no slow latch can build up (an
-      # uncapped policy's cell grew over minutes on the robot and drifted its stance)
+      # the cell state squashed after every step, c <- s tanh(c / s) (recurrent.py), so it cannot grow without bound
+      # over a long stand
       cell_cap: 1.0
     network:
       - name: net
@@ -44,10 +44,9 @@ models:
 # clamps it in the forward pass, and a parameter past the bound then gets no gradient).
 log_std_bounds:
   legs: [-3.0, -0.51]   # std 0.05 .. 0.6
-  arms: [-3.0, 0.0]     # std 0.05 .. 1.0
-# Critics trained on raw returns: skrl fits the value scaler to the critic's own predictions too, and it ran away
-# (the arms' in runs A-B, the legs' in fresh runs to a mean of 1e5-1e14).
-# The reward share's two-head critics (LocoManip-Marl-Direct-v0) require it for both agents.
+  arms: [-3.0, 0.0]     # std 0.05 .. 1.0 (the env cfg's policy_log_std_bounds lowers the floor to 0.03)
+# Critics trained on raw returns: skrl fits the value scaler to the critic's own predictions too, and it can run
+# away. The reward share's two-head critics require it for both agents.
 no_value_preprocessor: [arms, legs]
 memory:
   class: RandomMemory
@@ -58,12 +57,12 @@ agent:
   rollouts: 48              # 0.48 s at 100 Hz
   learning_epochs: 5
   mini_batches: 4
-  discount_factor: 0.995    # 0.99 and 0.95 at 50 Hz: the same horizon in seconds
+  discount_factor: 0.995
   gae_lambda: 0.975
   learning_rate: 1.0e-03
   learning_rate_scheduler: KLAdaptiveLR
-  # The legs adapt to half the arms' KL and may go lower: one large legs update once spiked their value loss and
-  # raised falls from 1% to 6-10%.
+  # The legs adapt to half the arms' KL and may go lower: one large legs update can spike their value loss and
+  # raise the falls.
   learning_rate_scheduler_kwargs:
     legs:
       kl_threshold: 0.01
@@ -92,12 +91,10 @@ agent:
   kl_threshold:
     legs: 0.03
     arms: 0.0
-  # Not the arms. The reason given for it is gone (bootstrapping time-outs through their value scaler fed back into
-  # it: the scaler is off now, no_value_preprocessor). With it off, skrl's GAE does not cut the trace at a time-out:
-  # the next episode's values leak into the last steps' advantages. Kept as the arms' runs were trained; untested the
-  # other way. With the reward share (LocoManip-Marl-Direct-v0, recurrent.RewardShareMAPPO) everything in agent i's
-  # targets follows agent i's flag: its own stream bootstrapped with its head 0, its tracking stream with its head 1,
-  # and its share of the other's tracking with the other's head 1 (at the ending episode's lambda).
+  # Not the arms (with it off, skrl's GAE does not cut the trace at a time-out). Everything in agent i's targets
+  # follows agent i's flag (recurrent.RewardShareMAPPO): its own stream bootstrapped with its head 0, its task stream
+  # with its head 1, and its share of the other's task stream with the other's head 1 (at the ending episode's
+  # lambda).
   time_limit_bootstrap:
     legs: True
     arms: False
@@ -111,5 +108,5 @@ agent:
 
 trainer:
   class: SequentialTrainer
-  timesteps: 600000          # 12500 updates x 48 rollouts (6000 s per env at 100 Hz); train.py --max_iterations sets it
+  timesteps: 200016          # 4167 updates x 48 rollouts (2000 s per env at 100 Hz); train.py --max_iterations sets it
   environment_info: log

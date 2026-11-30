@@ -36,26 +36,30 @@ whole-body triplicates mirror the curriculum stages in `ALMI_RL/README.md`.
 # This repo (`Locomanipulation_game`)
 
 An Isaac Lab external project (a DirectMARLEnv trained with skrl MAPPO) — separate
-from `ALMI_RL`.
+from `ALMI_RL`. The code of the paper "Cooperative Upper- and Lower-Body Policies for
+Humanoids": keep the code and the paper's text in step (README.md states the recipe).
 
 - **Activate the env first:** `conda activate env_isaaclab`
 - **The tasks live in**
   `source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/`:
-  `LocoManip-LegsOnly-v0` and `LocoManip-ArmsOnly-v0` (one agent's task each), and
-  `LocoManip-Marl-Direct-v0` (both at once, each agent on its own task; `marl_direct_env_cfg.py`).
-  `locomanip_marl_env_cfg.py` is their shared base (the sport-mode recipe, README).
+  `LocoManip-Marl-Paper-v0` (the paper's task and `train.py`'s default;
+  `locomanip_marl_env_cfg.py`), and its two halves `LocoManip-LegsOnly-v0` and
+  `LocoManip-ArmsOnly-v0` (`legs_only_env_cfg.py`, `arms_only_env_cfg.py`), which only
+  switch one agent's side off: change the recipe in the paper task's cfg.
 - **Train:** `python scripts/skrl/train.py --headless [--task <id>]`; runs go to
-  `logs/skrl/locomanip_marl/`. The whole pipeline (train, scorecard, export,
+  `logs/skrl/locomanip_marl/`. The whole pipeline (train, scorecards, export,
   checks): `scripts/train_candidate.sh`.
 - **Evaluate:** everything is in `evals/` (`evals/README.md`), run as
   `python -m evals.<...>` from the repo root: `evals/isaac/{legs,arms}/` and
   `evals/mujoco/{legs,arms}/` (`get_scorecard`, `get_plot`), `get_video` in
-  `evals/isaac` and `evals/mujoco`, and `evals/deploy/gate.py` (GOLEM's sim,
-  parity, bag replay, MuJoCo stress tests: PASS/FAIL). Isaac ones read the
-  run's task from `<run>/params/task.txt`; the MuJoCo and deploy ones run in a
-  separate python with mujoco. Results go to `logs/evals/<run>/`.
-- Older recipes (the paper's reach evaluation, the whole-body baseline, the
-  learned pelvis estimator) are at the `pre-cleanup` tag.
-- When adding a new task name, keep `LocoManip-` in it: `scripts/list_envs.py:54`
+  `evals/isaac` and `evals/mujoco`, and `evals/deploy/gate.py` (the metric code,
+  parity with GOLEM's controller, MuJoCo stress tests, GOLEM's sim: PASS/FAIL). Isaac
+  ones read the run's task from `<run>/params/task.txt`; the MuJoCo and deploy ones run
+  in a separate python with mujoco. Results go to `logs/evals/<run>/`.
+- The MuJoCo sim (`evals/mujoco/sim.py`) and GOLEM's `lmg_deploy` mirror the arms'
+  base controller and the observation layouts term by term: a change to
+  `mdp/actions.py`, `mdp/commands.py` or the observation groups needs the same change
+  there, and `evals/deploy/parity.py` checks it.
+- When adding a new task name, keep `LocoManip-` in it: `scripts/list_envs.py`
   only lists ids containing that substring, so a task registered under a
   different name silently won't show up.

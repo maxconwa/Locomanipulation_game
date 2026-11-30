@@ -2,7 +2,7 @@
 with them.
 
 Gains, stance and command behaviour copy Unitree's sport mode (h1_ai_sport 1.2.0.0), read from its /lowcmd and
-/lowstate in the 2026-10-19 sport-mode bags (docs/experiments/sportmode_ablations.md).
+/lowstate in recordings of the robot walking under it.
 """
 
 import os

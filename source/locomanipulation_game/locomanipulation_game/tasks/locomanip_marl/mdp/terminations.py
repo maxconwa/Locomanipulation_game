@@ -26,7 +26,7 @@ def episode_limit_reached(env: LocoManipMarlEnv) -> torch.Tensor:
 
 def pelvis_contact_or_tilt(env: LocoManipMarlEnv, sensor_cfg: SceneEntityCfg, max_roll: float,
                            max_pitch: float) -> torch.Tensor:
-    """unitree_rl_gym's fall check (LeggedRobot.check_termination): a contact force over 1 N on sensor_cfg's bodies
+    """The fall check: a contact force over 1 N on sensor_cfg's bodies
     (the pelvis) in this step's last substep, or the pelvis rolled past max_roll or pitched past max_pitch (rad). Not
     while a pre-pose gantry carries any of the robot's weight (env.support_share; mdp.prepose_reset)."""
     sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]

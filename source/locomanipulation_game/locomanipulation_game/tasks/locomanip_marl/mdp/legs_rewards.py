@@ -1,4 +1,4 @@
-"""The legs' gait clock and the reward terms ported from ALMI-Open's h1_2_lower_env.py."""
+"""The legs' gait clock and the reward terms that read it or the feet."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from isaaclab.utils.math import quat_apply_inverse, yaw_quat
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
-# --- gait clock (ALMI h1_2_lower_env.py) ---
+# --- gait clock ---
 # The stride period and the stand/walk gate are the env cfg's gait_period (s per full stride) and zero_cmd_eps (a
 # command norm over vx, vy, wz below it counts as standing).
 STANCE_THRESHOLD = 0.55    # phase below this is stance

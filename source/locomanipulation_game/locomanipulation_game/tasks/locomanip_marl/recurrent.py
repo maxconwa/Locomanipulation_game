@@ -1,4 +1,4 @@
-"""Recurrent actors, as ALMI-Open's (rsl_rl RNNActorMLPCritic): an LSTM over each actor's observations ahead of its MLP,
+"""Recurrent actors (after rsl_rl's RNNActorMLPCritic): an LSTM over each actor's observations ahead of its MLP,
 optionally with the raw observations concatenated to the LSTM's output (skip_observations); the critics stay MLPs.
 
 skrl 2.1 has a recurrent PPO (PPO_RNN) but no recurrent MAPPO, and its yaml model instantiators build no RNNs. Here:
@@ -6,7 +6,7 @@ LSTMGaussianPolicy is the actor; RecurrentMAPPO is MAPPO with PPO_RNN's handling
 env, zeroed at episode ends, stored with each step, and trained on each env's whole rollout as one sequence from its
 stored first state); MarlRunner is skrl's Runner building both when the yaml's models.policy has an `rnn` entry.
 
-The reward share (LocoManip-Marl-Direct-v0, an env with a reward_share command): RewardShareMAPPO with two-head
+The reward share (an env with a reward_share command): RewardShareMAPPO with two-head
 critics (MultiHeadValue). Agent i's reward is R_i = O_i + lambda_i T_j (the env's extras["reward_share"]: its own
 stream O_i, its command-following stream T_i, the episode's lambda_i); head 0 of its critic predicts the return of
 O_i, head 1 that of T_i, and its advantage is the GAE of R_i on V_O_i + lambda_i V_T_j, the other agent's head 1
@@ -546,7 +546,7 @@ class RewardShareMAPPO(RecurrentMAPPO):
 class MarlRunner(Runner):
     """skrl's Runner; with models.policy.rnn ({hidden_size, num_layers, skip_observations}) in the cfg, the policies are
     LSTMGaussianPolicy (the MLP after the LSTM from models.policy.network[0]) and the agent RecurrentMAPPO. For an env
-    with a reward share (env.unwrapped.reward_share, LocoManip-Marl-Direct-v0) the agent is RewardShareMAPPO and the
+    with a reward share (env.unwrapped.reward_share) the agent is RewardShareMAPPO and the
     critics MultiHeadValue with two outputs (models.value.network[0]'s layers).
 
     log_std_bounds: per agent, its log std's (low, high): the cfg's log_std_bounds, then the env cfg's

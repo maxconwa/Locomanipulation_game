@@ -2,9 +2,9 @@
 
 On the robot, marl_deploy_node._prepose ramps every joint from wherever it is to default_joint_pos at the policy's own
 gains and holds there until the operator confirms; the confirm is accepted unsettled (any joint more than 0.15 rad off)
-8 s after the ramp. On 2026-11-20 (LegsEnergyDefault200k_s43's bag) the robot was confirmed hung on the hoist (errors up
-to 0.12 rad, elbows and wrist pitch), and lowered onto its feet with the hoist still carrying part of the weight: ankle
-pitches sagged -0.17 / -0.21 rad, the torso 5 deg forward, max error 0.215 rad.
+8 s after the ramp. The robot has been confirmed hung on the hoist (errors up to 0.12 rad, elbows and wrist pitch), and
+lowered onto its feet with the hoist still carrying part of the weight: ankle pitches sagged about 0.2 rad, the torso
+5 deg forward.
 
 prepose_reset (a reset event after reset_base and reset_joints) redraws a share of each reset's envs from that range:
 - every joint offset from the default pose per joint group (joint_ranges), or for a share of them (sag_prob) a

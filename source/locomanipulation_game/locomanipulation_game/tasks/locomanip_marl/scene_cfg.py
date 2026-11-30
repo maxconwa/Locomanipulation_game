@@ -1,4 +1,4 @@
-"""The scene: one H1-2 per env on ALMI-Open's rough terrain, its contact sensors and head IMU (the ground's height
+"""The scene: one H1-2 per env on the terrain (every env on its flat row), its contact sensors and torso IMU (the ground's height
 under the robot comes from a map of the terrain, terrain.py, not a height scan)."""
 
 
@@ -32,9 +32,8 @@ def _rough_by_difficulty(difficulty: float, cfg: "RoughByDifficultyCfg"):
 
 @configclass
 class RoughByDifficultyCfg(HfRandomUniformTerrainCfg):
-    """ALMI-Open's only_rough terrain (legged_gym utils/terrain.py): heights uniform in +-(height_at_0 + 0.05 d) m
-    on steps of 0.005 + 0.005 d m, d the row's difficulty in [0, 1], drawn every 0.2 m (ALMI-Open's height_at_0 is
-    0.005; here 0, so row 0 is flat)."""
+    """Heights uniform in +-(height_at_0 + 0.05 d) m on steps of 0.005 + 0.005 d m, d the row's difficulty in [0, 1],
+    drawn every 0.2 m; row 0 is flat."""
 
     function = _rough_by_difficulty
     noise_range: tuple[float, float] = (0.0, 0.0)  # set per difficulty
@@ -46,7 +45,7 @@ class RoughByDifficultyCfg(HfRandomUniformTerrainCfg):
     step_per_difficulty: float = 0.005
 
 
-# Rows by difficulty: flat (row 0) to bumps of about +-5 cm (row 9); the terrain curriculum moves envs between them.
+# Rows by difficulty: flat (row 0) to bumps of about +-5 cm (row 9). Every env starts and stays on row 0.
 TERRAINS_ROUGH_CFG = TerrainGeneratorCfg(
     num_rows=10,
     num_cols=20,

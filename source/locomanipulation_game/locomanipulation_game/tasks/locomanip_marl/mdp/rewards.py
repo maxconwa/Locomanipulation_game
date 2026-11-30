@@ -258,16 +258,12 @@ def joint_power_l1(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.T
 
 
 class sport_gait_exp(_CycleMean):
-    """exp(-|s - s_ref|^2 / std^2) over asset_cfg's joints (the legs, in LOWER_JOINT_NAMES's order), outside arm goals:
-    sport mode's swing. s is each joint's angle less its gait-cycle mean; s_ref is sport mode's at this gait phase
-    (leg_phase's left leg) and velocity command (clamped to the bags' range), as scripts/fit_sport_gait.py fitted it to
-    the sport-mode bags (reference_file) less its cycle mean, and zero while standing is commanded. The velocity
-    rewards alone left the turn to the action noise: the policy held both hip yaws 0.3 rad into the turn where sport
-    mode swings them +-0.1 rad about zero with each step, and its knees swung a quarter of sport mode's. The swing
-    alone, not the pose: on the whole pose (std 0.3) standing still in the stance earned 64% of the term, and a policy
-    stood through 66% of its commands. The stance is posture's, hip_yaw_mean's and hip_roll_pos's. std narrows linearly
-    to std_end by std_steps env steps (std_end None: fixed): at a fixed 0.1 a policy swinging a quarter of sport mode's
-    amplitude earned almost nothing more than standing, and its swing never grew."""
+    """exp(-|s - s_ref|^2 / std^2) over asset_cfg's joints (the legs, in LOWER_JOINT_NAMES's order): sport mode's
+    swing. s is each joint's angle less its gait-cycle mean; s_ref is sport mode's at this gait phase (leg_phase's
+    left leg) and velocity command (clamped to the recordings' range), as scripts/fit_sport_gait.py fitted it
+    (reference_file), less its cycle mean, and zero while standing is commanded. The swing alone, not the pose: on the
+    whole pose, standing still in the stance earns most of the term. std narrows linearly to std_end by std_steps env
+    steps (std_end None: fixed), so a small early swing already pays."""
 
     def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
         asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
@@ -305,10 +301,8 @@ class feet_pass_cycle(_CycleMean):
     """In [0, 1] while walking forward or backward (|v_x command| at least min_speed; 0 otherwise): how far each foot
     got ahead of the other over the last gait cycle, the lesser of the two, over target. The feet's fore-aft offset
     dx (left less right, forward in the pelvis heading frame) swings to both sides of 0 in a step-through gait and
-    stays on one side in a step-to gait. sport_gait's swing is less its cycle mean, so it left the offset's centre
-    free: LegsSport_s42 swung dx 30 cm at sport mode's period but about +21 cm, the right foot never ahead (both feet
-    passed in 0-4% of its cycles; sport mode's bags 100%, the lesser foot 7.5 cm ahead). The unfilled slots after a
-    reset read 0, which pays nothing."""
+    stays on one side in a step-to gait, which sport_gait's swing (less its cycle mean) does not tell apart. The
+    unfilled slots after a reset read 0, which pays nothing."""
 
     def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
         super().__init__(cfg, env, 1)
@@ -438,10 +432,9 @@ class golem_limits(ManagerTermBase):
 class arm_joint_target_rate_l2(ManagerTermBase):
     """Squared change of the arm joints' position targets since the last policy step, summed (rad^2), during arm goals.
 
-    The arms' target is the measured position plus the IK step plus the residual, so this charges the dithering the
-    action_rate term on the residual alone misses: an earlier policy's arms oscillated at about 3.2 Hz while reaching
-    (Isaac and the real robot), their targets moving 1.5-2.5 rad/s against 0.35 while walking. Squared, it charges a
-    smooth reach (a few joints at ~1 rad/s) far less than that. Zero on an episode's first step.
+    The arms' target is their base controller's plus the residual, so this charges a dithering target that the
+    action_rate term on the raw action alone misses. Squared, it charges a smooth reach far less. Zero on an
+    episode's first step.
     """
 
     def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):

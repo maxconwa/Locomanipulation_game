@@ -8,10 +8,9 @@ position_envelope, GOLEM's edges (its target clip, or its position e-stop where 
 position margins, so a target never asks for a position GOLEM would clip or e-stop at. GolemEstopMonitor checks the
 measured state against GOLEM's own position thresholds and its velocity and torque thresholds times GolemEstopCfg's
 margins, for the golem_estop term (trips are logged and charged, never end an episode). Torque is the motor's PD demand
-at the current state. The table is copied from GOLEM (core/joint_limits.py and config/relax_safety_split.yaml at
-commit 462c479),
-with the ankle pitches' torque e-stop since raised from 60 to 95 Nm (ratio 1.58334) in both: Unitree's sport
-mode peaks at 93 Nm on the right ankle pitch and would trip 60 Nm in every one of its walking bags.
+at the current state. The table is copied from GOLEM (core/joint_limits.py and config/relax_safety_split.yaml), with
+the ankle pitches' torque e-stop at 95 Nm (ratio 1.58334): Unitree's sport mode peaks at 93 Nm on an ankle pitch
+while walking.
 """
 
 from __future__ import annotations

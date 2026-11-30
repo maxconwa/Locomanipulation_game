@@ -1,6 +1,6 @@
 """Train the two-agent task with skrl's MAPPO.
 
-    python scripts/skrl/train.py --headless [--max_iterations 12500] [--name <run>] [--seed 42]
+    python scripts/skrl/train.py --headless [--max_iterations 4167] [--name <run>] [--seed 42]
         [--checkpoint <run>/checkpoints/agent_<N>.pt] [env.<field>=... agent.<field>=...]
 
 --checkpoint resumes the agents and the env's curriculum state saved beside them. Arguments after these are Hydra

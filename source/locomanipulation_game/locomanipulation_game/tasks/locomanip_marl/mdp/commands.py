@@ -95,16 +95,15 @@ class ModalVelocityCommand(UniformVelocityCommand):
 
     **Kernels.** The tracking rewards read lin_vel_std and ang_vel_std, each one stage of cfg.lin_vel_stds /
     cfg.ang_vel_stds for all envs, judged apart (_judge_kernels). A segment, one velocity command held, ends at the
-    next resample or reset; it hits the linear kernel when its mean xy error
-    (cycle-mean velocity) is under lin_vel_std, judged only if it commanded a walk (|v_xy| >= min_cos_speed), and the
+    next resample or reset; it hits the linear kernel when its mean xy error (cycle-mean velocity) is under lin_vel_std, judged only if it commanded a walk (|v_xy| >= min_cos_speed), and the
     yaw kernel when its mean cycle-mean yaw-rate error is under ang_vel_std, judged only if it commanded a turn
     (|w_z| >= min_cos_speed). A segment ended by a fall misses. After every kernel_window_segments judged segments the
     stage narrows when at least kernel_promote_share hit and widens below kernel_demote_share: the kernels follow the
     error down, so standing still against a walk command stops paying.
 
     **Tracking metrics.** The legs scorecard's tracking numbers (evals/common/legs_metrics.py), measured on
-    training's own commands from the cycle means of the velocity and of the (low-passed) command: a sample every sport_metric_stride steps per env once the
-    window is full, sport_settle_s after a resample or reset, while a
+    training's own commands from the cycle means of the velocity and of the (low-passed) command: a sample every
+    sport_metric_stride steps per env once the window is full, sport_settle_s after a resample or reset, while a
     command is given (|vx| or |vy| or |wz| over 0.05). The last sport_metric_samples samples of each kind are kept
     (sport_metrics): linear and angular error over all of them; cos and the speed ratio (median) where
     |v_cmd| >= 0.1; turn sense and the turn ratio (median) where |w_cmd| >= 0.1. The scorecard fits each controller's
@@ -129,7 +128,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self._cmd_samples = torch.zeros(self.num_envs, self._window, 3, device=self.device)
         self._count = zeros()
         self._slot = 0
-        # -- tracking-kernel curriculum: per-env sums over the current navigation segment
+        # -- tracking-kernel curriculum: per-env sums over the current segment
         self._seg_steps, self._seg_err_xy, self._seg_err_yaw = zeros(), zeros(), zeros()
         self._seg_cmd = torch.zeros(self.num_envs, 3, device=self.device)
         self.lin_kernel_stage = 0
@@ -162,7 +161,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
         return self.cfg.ang_vel_stds[self.ang_kernel_stage]
 
     def _end_segments(self, env_ids: torch.Tensor, fell: torch.Tensor | None = None):
-        """Judge the navigation segments of env_ids that had steps, then clear their sums."""
+        """Judge the segments of env_ids that had steps, then clear their sums."""
         steps = self._seg_steps[env_ids]
         had = steps > 0
         if fell is None:
@@ -369,7 +368,7 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     ang_vel_stds: tuple[float, ...] = MISSING
     """rad/s: the yaw-rate kernel."""
     kernel_window_segments: int = 20000
-    """Judged navigation segments (all envs) per window, each kernel apart."""
+    """Judged segments (all envs) per window, each kernel apart."""
     kernel_promote_share: float = 0.5
     kernel_demote_share: float = 0.25
     # -- tracking metrics
@@ -937,7 +936,7 @@ class ArmTargetsCommandCfg(CommandTermCfg):
 
 class RewardShareCommand(CommandTerm):
     """Per env and agent, the share lambda of the other agent's command-following reward that the agent's reward
-    includes (LocoManip-Marl-Direct-v0, marl_direct_env_cfg.py): drawn uniform from the agent's range at each episode
+    includes: drawn uniform from the agent's range at each episode
     reset and held for the episode. command is (num_envs, len(cfg.agents)), in cfg.agents order.
 
     The draws use the term's own generator (seeded from cfg.seed and the env's seed), and nothing else here draws

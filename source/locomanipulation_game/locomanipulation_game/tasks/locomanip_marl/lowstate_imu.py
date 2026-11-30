@@ -1,27 +1,18 @@
 """The H1-2's torso IMU as /lowstate's imu_state reports it, the IMU every task's actors read.
 
-The IMU is imu_link, fixed to torso_link at (-0.04452, -0.01891, 0.27756) m, unrotated (GOLEM's URDF, CL_Assets):
+The IMU is imu_link, fixed to torso_link at (-0.04452, -0.01891, 0.27756) m, unrotated (the robot's URDF):
 scene["imu"]. /lowstate gives at 500 Hz the firmware filter's quaternion (imu_link to world), the gyroscope and the
 accelerometer. The actors read:
 - projected_gravity from the quaternion: the true orientation lag_s ago (drawn per reset), times a bias rotation drawn
-  per reset (body frame: what it reads when the torso is level; with orientation "calibrated", the default, a small
-  zero-centred one, the error left after lmg_deploy's per-robot calibration), times a small noise rotation each step;
+  per reset (what is left of the robot's static offset after the deploy's per-robot calibration), times a small noise
+  rotation each step;
 - base_ang_vel from the gyroscope: the true rate plus a bias drawn per reset, noise, and a vibration that grows with
-  the legs' target rate (the torso's shake when the legs bang-bang), through the deploy's 8 Hz low-pass
+  the legs' target rate (the torso's shake when the leg targets jump), through the deploy's low-pass
   (imu_filter.GyroLowpass), sampled at every physics substep as /lowstate's 500 Hz;
-- not the accelerometer: it carried the vibration on the robot (2026-11-20: x std 44 m/s^2, peaks 164), and the
-  quaternion already gives gravity.
+- not the accelerometer: on the robot it carries the vibration, and the quaternion already gives gravity.
 
-Measured on the robot (lmg_legsenergy200k_s43_2026-11-20_1157, still on the hoist and in the pre-pose; the 11-17 and
-11-18 IMU bags agree): the quaternion reads pitch -2.3 deg and roll -0.2 deg against the torso's own accelerometer,
-pitch -3.2 to -3.4 deg and roll -0.05 to +0.2 deg against the head MID-360's; its noise 0.02-0.07 deg; the gyroscope's
-bias about (-0.001, +0.0045, +0.005 to +0.015) rad/s and noise (0.012, 0.009, 0.010-0.023) rad/s; during the thrash
-the torso gyro's std 0.4-0.8 rad/s. Pitch is positive nose down, roll positive tilting right (Isaac's x-y-z Euler).
-Since 2026-11-21 the static offset is removed on the robot, not learned: lmg_deploy rotates /lowstate's quaternion by
-the robot's measured calibration before the policy reads it, and training draws only the calibration's error, +-1 deg
-(orientation "calibrated"; export.yaml imu.orientation: calibrated, imu.residual_deg). Runs before then trained on the
-offset itself (pitch -3.6..-2.0) and run on the raw quaternion (orientation "raw"; their exports carry quat_bias_deg
-and no orientation key); lmg_deploy applies no calibration to those.
+The ranges below are fitted to recordings of the robot standing and walking. Pitch is positive nose down, roll
+positive tilting right (Isaac's x-y-z Euler).
 """
 
 from __future__ import annotations
@@ -41,34 +32,27 @@ class LowstateImuCfg:
     """The model's draws (the module docstring); every range is drawn uniformly per env at each reset."""
 
     orientation: str = "calibrated"
-    """"calibrated": the deploy removes the robot's static offset (lmg_deploy's IMU calibration) and quat_bias_deg is
-    what is left of it; "raw": the policy reads /lowstate's quaternion as reported and quat_bias_deg is the offset
-    itself (the runs before 2026-11-21: roll (-0.6, 0.4), pitch (-3.6, -2.0), centred on the measured pitch -2.8)."""
+    """"calibrated": the deploy removes the robot's static offset (its IMU calibration) and quat_bias_deg is what is
+    left of it; "raw": the policy reads /lowstate's quaternion as reported and quat_bias_deg is the offset itself."""
     quat_bias_deg: dict[str, tuple[float, float]] = {"roll": (-1.0, 1.0), "pitch": (-1.0, 1.0), "yaw": (-1.0, 1.0)}
-    """What the quaternion reads with the torso level, after the deploy's calibration: its error, zero-centred. The
-    references for the offset disagree by about 1 deg (pitch -2.3 by the torso's accelerometer, -3.3 by the head's)."""
+    """What the quaternion reads with the torso level, after the deploy's calibration: its error, zero-centred."""
     quat_noise_deg: float = 0.05
-    """Std of a fresh roll and pitch noise rotation each policy step (measured 0.02-0.07 on 11-20; on 11-23 0.001 standing
-    still, 0.025-0.046 walking; 0.1 until 2026-11-23)."""
+    """Std of a fresh roll and pitch noise rotation each policy step."""
     quat_lag_s: tuple[float, float] = (0.0, 0.005)
-    """The firmware filter's lag under motion: the quaternion's rate trails the gyro by 0-4 ms while walking (2026-11-23
-    and 11-24 bags, analysis/dr_audit/imu.py); (0, 0.02) until 2026-11-26, when it was unmeasured."""
+    """The firmware filter's lag under motion: the quaternion's rate trails the gyro by a few ms while walking."""
     gyro_bias_center: tuple[float, float, float] = (-0.0006, 0.0044, 0.0050)
-    """rad/s (x, y, z): the bias the robot's gyro reads standing still, the same in every bag from 11-23 to 11-24
-    (x -0.0004..-0.0007, y +0.0031..+0.0052, z +0.0048..+0.0053); lmg_deploy's IMU calibration rotates the gyro but
-    doesn't remove it. Zero until 2026-11-26, which put y at the edge of the +-0.005 draw."""
+    """rad/s (x, y, z): the bias the robot's gyro reads standing still (the deploy's calibration rotates the gyro
+    but doesn't remove it)."""
     gyro_bias: tuple[float, float, float] = (0.003, 0.003, 0.005)
-    """rad/s, +- per axis (x, y, z) about gyro_bias_center; (0.005, 0.005, 0.02) about zero until 2026-11-26."""
+    """rad/s, +- per axis (x, y, z) about gyro_bias_center."""
     gyro_noise: float = 0.015
-    """rad/s, std per sample: 1.5x the measured 0.009-0.012 standing (11-23's 18 min stand, 11-24); 0.03 until
-    2026-11-26."""
+    """rad/s, std per sample: 1.5x the standing robot's."""
     vibration_per_target_rate: float = 1.4
-    """rad/s of gyro vibration std per rad of rms leg target change per policy step. Measured 0.9-1.8 while walking
-    (2026-11-23 and 11-24: 18-26 Hz gyro 0.05-0.09 rad/s at 0.055-0.064 rad per step); times vibration_gain's 0.5-1.5,
-    0.7-2.1. 4.0 until 2026-11-26, from the 11-20 bang-bang (0.12-0.2 rad per step, 0.4-0.8 rad/s)."""
+    """rad/s of gyro vibration std per rad of rms leg target change per policy step, the walking robot's; times
+    vibration_gain."""
     vibration_gain: tuple[float, float] = (0.5, 1.5)
     vibration_hz: tuple[float, float] = (18.0, 26.0)
-    """The shake's frequency (the head's was 21-23 Hz)."""
+    """The shake's frequency."""
     vibration_axes: tuple[float, float, float] = (0.6, 1.0, 0.4)
     """Its share per gyro axis (x, y, z): pitch the largest, as on the robot."""
 
