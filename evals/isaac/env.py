@@ -20,7 +20,7 @@ from locomanipulation_game.tasks.locomanip_marl.run_files import read_run_env
 COUPLED_TASK = "LocoManip-Marl-Paper-v0"  # both agents on a free pelvis
 PINNED_TASK = "LocoManip-ArmsOnly-v0"     # the pelvis pinned, the legs held
 # the curriculum entries (LocoManipMarlEnv.save_state) that belong to each agent
-AGENT_STATE_KEYS = {"legs": ("base_velocity", "action_accel_started"), "arms": ("arm_goals_enabled", "arm_targets")}
+AGENT_STATE_KEYS = {"legs": ("base_velocity",), "arms": ("warm_start_over", "arm_targets")}
 
 
 def read_env_yaml(run_dir: str | Path) -> dict:

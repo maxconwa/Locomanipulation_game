@@ -14,8 +14,9 @@ them onto the per-agent dicts:
                   extras["reward_share"]
     dones:        one TerminationManager, shared (one body, one episode)
 
-Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms stay at rest until
-the legs follow their commands (cfg.warm_start_*, _update_warm_start); then the arm goals start. GolemEstopMonitor
+Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms follow their goals
+on the base controller alone until the legs follow their commands (cfg.warm_start_*, _update_warm_start); then the
+arms' residual and the legs' share of the arms' reward ramp in. GolemEstopMonitor
 (golem_safety.py) checks GOLEM's e-stops after every physics substep; trips are logged and charged, never end an
 episode.
 """
@@ -91,12 +92,6 @@ class LocoManipMarlEnv(DirectMARLEnv):
                   + ", ".join(self._robot.joint_names[i] for i in self.joint_vel_lowpass_ids))
         # the warm start: the sport-mode gate's consecutive passing checks and the last check's metrics
         self._sport_streak = 0
-        # the step the action_accel ramp started (cfg.action_accel_*; None: not yet); outside training a full ramp ago,
-        # and at the start when the deadline is 0
-        done_ago = -max(self.cfg.action_accel_ramp_steps, 0)
-        self._accel_started_at: int | None = (
-            None if self.cfg.training and self.cfg.action_accel_start_deadline_steps > 0 else
-            (0 if self.cfg.training else done_ago))
         self._sport_metrics: dict[str, float] = {}
         self._warm_start_log: dict[str, torch.Tensor] = {}
         self.golem_monitor = GolemEstopMonitor(self._robot, self.cfg.golem_estop, self.num_envs, self.device)
@@ -125,7 +120,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         )
 
         self._arm_command = self.command_manager.get_term(ARM_COMMAND)
-        self._arm_command.goals_enabled = not self.cfg.training
+        self._arm_command.warm_start_over = not self.cfg.training
         if self.cfg.state_checkpoint_path:
             print(f"[INFO] Curriculum state: {self.cfg.state_checkpoint_path}")
             self._load_state(torch.load(self.cfg.state_checkpoint_path, map_location=self.device, weights_only=False)["env_state"])
@@ -366,12 +361,18 @@ class LocoManipMarlEnv(DirectMARLEnv):
 
     def _share_weight(self, agent: str) -> torch.Tensor:
         """The weight on the other agent's task terms in this agent's reward now: its lambda, for the agents in
-        cfg.reward_share_after_warm_start times the arm command's goal_ramp (0 through the warm start, then 0 -> 1
-        with the arm goals; 1 outside training). The agent observes its lambda itself."""
+        cfg.reward_share_after_warm_start times the arm command's warm_start_ramp (0 through the warm start, then
+        0 -> 1; 1 outside training). The agent observes its lambda itself."""
         weight = self.reward_share.lambda_of(agent).clone()
         if agent in self.cfg.reward_share_after_warm_start:
-            weight *= self._arm_command.goal_ramp
+            weight *= self._arm_command.warm_start_ramp
         return weight
+
+    def policy_frozen(self, agent: str) -> bool:
+        """The learner leaves this agent's actor as it is for now (cfg.warm_start_frozen_policies, through the warm
+        start)."""
+        return (self.cfg.training and agent in self.cfg.warm_start_frozen_policies
+                and not self._arm_command.warm_start_over)
 
     def _hand_over(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
         """At the pre-pose resets (mdp.prepose_reset), what lmg_deploy's reset hands the policies besides what every
@@ -424,25 +425,21 @@ class LocoManipMarlEnv(DirectMARLEnv):
     """
 
     def _update_warm_start(self):
-        """End the warm start (goals_enabled: the arm goals and the arms' residual ramp in) once the legs follow their
-        commands, the gate passing (_sport_gate), or at cfg.warm_start_deadline_steps; and start the action_accel
-        ramp (cfg.action_accel_*)."""
+        """End the warm start (the arm command's warm_start_over: the arms' residual, the legs' share of the arms'
+        reward and the legs' action_accel penalty ramp in, the arms' actor trains, the goal curriculum starts) once
+        the legs follow their commands, the gate passing (_sport_gate), or at cfg.warm_start_deadline_steps."""
         cfg = self.cfg
-        sport = self._sport_gate()  # every check, so the metrics are logged before and after the goals start
-        if self._accel_started_at is None and (sport or self.common_step_counter >= cfg.action_accel_start_deadline_steps):
-            self._accel_started_at = self.common_step_counter
-            print(f"[INFO] action_accel ramps in from step {self.common_step_counter}"
-                  f"{' (the tracking gate passed)' if sport else ' (deadline)'} over {cfg.action_accel_ramp_steps} steps")
-        self._warm_start_log["Curriculum/action_accel_scale"] = torch.tensor(self.action_accel_scale, device=self.device)
+        sport = self._sport_gate()  # every check, so the metrics are logged before and after the warm start ends
         deadline = 0 < cfg.warm_start_deadline_steps <= self.common_step_counter
         arm = self._arm_command
-        if not arm.goals_enabled and (sport or deadline):
-            arm.goals_enabled = True
-            arm.goals_enabled_at = self.common_step_counter  # the arm-goal share ramps up from here
+        if not arm.warm_start_over and (sport or deadline):
+            arm.warm_start_over = True
+            arm.warm_start_over_at = self.common_step_counter  # the ramps start here
             metrics = ", ".join(f"{k} {v:.3f}" for k, v in self._sport_metrics.items() if not k.startswith("n_"))
             print(f"[INFO] Warm start over at step {self.common_step_counter}{' (deadline)' if not sport else ''}:"
-                  f" tracking metrics {metrics or 'none yet'}; the arm goals start")
-        self._warm_start_log["Curriculum/arm_goals_enabled"] = torch.tensor(float(arm.goals_enabled), device=self.device)
+                  f" tracking metrics {metrics or 'none yet'}; the arms' residual and the legs' share ramp in")
+        self._warm_start_log["Curriculum/warm_start_over"] = torch.tensor(float(arm.warm_start_over), device=self.device)
+        self._warm_start_log["Curriculum/action_accel_scale"] = torch.tensor(self.action_accel_scale, device=self.device)
 
     def _sport_gate(self) -> bool:
         """Every cfg.warm_start_sport_every steps, the velocity command's tracking metrics (training's own commands,
@@ -494,23 +491,22 @@ class LocoManipMarlEnv(DirectMARLEnv):
 
     @property
     def action_accel_scale(self) -> float:
-        """The share of its weight that the legs' action_accel penalty pays now (mdp.action_term_accel_l2): 0 until the
-        ramp starts (cfg.action_accel_start_deadline_steps, the sport-mode gate), then linearly to 1 over
-        cfg.action_accel_ramp_steps env steps; 1 outside training and after a resume past the ramp's start."""
-        at = self._accel_started_at
-        if at is None:
+        """The share of its weight that the legs' action_accel penalty pays now (mdp.action_term_accel_l2): 0 through
+        the warm start, then linearly to 1 over cfg.action_accel_ramp_steps env steps; 1 outside training and after a
+        resume past the warm start."""
+        arm = self._arm_command
+        if not arm.warm_start_over:
             return 0.0
-        ramp = self.cfg.action_accel_ramp_steps
-        return 1.0 if ramp <= 0 else min(1.0, max(0.0, (self.common_step_counter - at) / ramp))
+        at, ramp = arm.warm_start_over_at, self.cfg.action_accel_ramp_steps
+        return 1.0 if at is None or ramp <= 0 else min(1.0, (self.common_step_counter - at) / ramp)
 
     def save_state(self):
-        """Save the curriculum state (the velocity command's kernel stages, whether the arm goals and the action_accel
-        ramp have started) to <log_dir>/curriculum/state_<step>.pt and state_latest.pt: a resumed or evaluated run
+        """Save the curriculum state (the velocity command's kernel stages, whether the warm start is over, the goal
+        curriculum's level) to <log_dir>/curriculum/state_<step>.pt and state_latest.pt: a resumed or evaluated run
         starts from it (cfg.state_checkpoint_path)."""
         env_state = {
             "base_velocity": self.command_manager.get_term("base_velocity").state_dict(),
-            "arm_goals_enabled": self._arm_command.goals_enabled,
-            "action_accel_started": self._accel_started_at is not None,
+            "warm_start_over": self._arm_command.warm_start_over,
             "arm_targets": self._arm_command.state_dict(),
         }
         directory = os.path.join(self.cfg.log_dir, "curriculum")
@@ -521,12 +517,11 @@ class LocoManipMarlEnv(DirectMARLEnv):
     def _load_state(self, state: dict):
         """The kernel stages, the end of the warm start and the goal curriculum's level saved by save_state."""
         self.command_manager.get_term("base_velocity").load_state_dict(state["base_velocity"])
-        self._arm_command.goals_enabled |= state["arm_goals_enabled"]
+        # a resumed run restarts its step count: past the warm start, every ramp is at its end at once
+        self._arm_command.warm_start_over |= bool(state.get("warm_start_over", False))
         self._arm_command.load_state_dict(state.get("arm_targets") or {})
-        if state.get("action_accel_started"):  # a resumed run restarts its step count: the full weight at once
-            self._accel_started_at = -max(self.cfg.action_accel_ramp_steps, 0)
         print(
-            f"[INFO] Restored curriculum: arm goals {self._arm_command.goals_enabled}, velocity kernel stages lin"
+            f"[INFO] Restored curriculum: warm start over {self._arm_command.warm_start_over}, velocity kernel stages lin"
             f" {state['base_velocity']['lin_kernel_stage']} ang {state['base_velocity']['ang_kernel_stage']}"
         )
 

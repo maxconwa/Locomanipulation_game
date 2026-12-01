@@ -150,9 +150,10 @@ class IKPostureArmAction(_BoundedTargets):
       x axis-angle], the wrist Jacobian's rows weighted alike) times integral_gain is added to it; it leaks toward 0
       (integral_leak_s) and is clamped to +-integral_clamp rad per joint;
     - the residual: the policy's action integrated, each step leaking toward 0 (time constant residual_leak_s), gaining
-      residual_integrate_gain x the action and clamped to +-residual_clamp action units; the policy observes it;
+      residual_integrate_gain x the action and clamped to +-residual_clamp action units; the policy observes it.
+      Held at 0 while its gain (below) is 0;
     - the target: the sum of the four, the residual times scale x residual_gain (and, with residual_ramp, the arm
-      command's goal_ramp: 0 until the warm start ends), bounded (the module doc).
+      command's warm_start_ramp: 0 until the warm start ends), bounded (the module doc).
 
     The residual is latched once the trajectory has arrived and both wrists have been inside freeze_pos_tol /
     freeze_rot_tol of the command for freeze_settle_s: the policy's output is ignored and its correction held as it
@@ -240,13 +241,16 @@ class IKPostureArmAction(_BoundedTargets):
             return
         cfg = self.cfg
         self._raw_actions[:] = actions
-        # detached: outside skrl's no_grad the recursion would chain the policy's graph across steps
-        stepped = (self._residual_leak * self._residual + cfg.residual_integrate_gain * actions.detach()).clamp(
-            -cfg.residual_clamp, cfg.residual_clamp)
-        self._residual = torch.where(self._frozen.unsqueeze(1), self._residual, stepped)
         robot = self._asset
         term = self._env.command_manager.get_term(cfg.command_name)
-        gain = (term.goal_ramp if cfg.residual_ramp else 1.0) * cfg.residual_gain
+        gain = (term.warm_start_ramp if cfg.residual_ramp else 1.0) * cfg.residual_gain
+        if gain > 0.0:
+            # detached: outside skrl's no_grad the recursion would chain the policy's graph across steps
+            stepped = (self._residual_leak * self._residual + cfg.residual_integrate_gain * actions.detach()).clamp(
+                -cfg.residual_clamp, cfg.residual_clamp)
+            self._residual = torch.where(self._frozen.unsqueeze(1), self._residual, stepped)
+        else:  # no effect on the target: nothing accumulates to be applied once it has
+            self._residual = torch.zeros_like(self._residual)
         base = self._rest.clone()
         for arm, cols in enumerate(self._arm_cols):
             base[:, cols] = term.seed_q[:, arm]
@@ -385,7 +389,8 @@ class IKPostureArmActionCfg(JointPositionActionCfg):
     residual_gain: float = 1.0
     """Times scale (one number, so a run can override it; scale is per joint): 0 leaves the base controller alone."""
     residual_ramp: bool = True
-    """Scale the residual by the arm command's goal_ramp: the base controller alone until the warm start ends."""
+    """Scale the residual by the arm command's warm_start_ramp: the base controller alone until the warm start
+    ends."""
     freeze_pos_tol: float = 0.001
     """m: each wrist's distance from the command (pelvis frame) to count as on the goal for the latch."""
     freeze_rot_tol: float = math.radians(5.0)

@@ -34,7 +34,7 @@ class ArmsOnlyEnvCfg(LocoManipMarlEnvCfg):
         # arm goals from the first step, at full residual
         self.warm_start_deadline_steps = 1
         arm = self.commands.arm_targets
-        arm.arm_goal_ramp_steps = 0
+        arm.warm_start_ramp_steps = 0
         arm.curriculum = False
         arm.world_frame_prob = 0.0
         arm.wait_for_release = False

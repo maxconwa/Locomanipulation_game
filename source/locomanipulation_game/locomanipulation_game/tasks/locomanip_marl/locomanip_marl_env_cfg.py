@@ -11,9 +11,10 @@ with lambda_legs and lambda_arms drawn per episode and observed (mdp.RewardShare
 agent (recurrent.RewardShareMAPPO). The legs see the wrist goals, their only direct cue to a goal's height; their
 reward has no pelvis-height term, so they may crouch or rise for a goal.
 
-Training starts with the arms at rest (their base controller alone, no arm goals) until the legs follow their
-commands (LocoManipMarlEnv._sport_gate, warm_start_*); then the arm goals and the arms' residual ramp in. The arm
-goals follow a curriculum of height offsets on world-fixed goals (mdp.ArmTargetsCommand).
+Training starts with the arms following their goals on the base controller alone, and the legs with no share of
+the arms' reward, until the legs follow their commands (LocoManipMarlEnv._sport_gate, warm_start_*); then the arms'
+residual and the legs' share ramp in. From there the arm goals follow a curriculum of height offsets on world-fixed
+goals (mdp.ArmTargetsCommand).
 
 The robot side copies Unitree's sport mode where it can (assets/h1_2.py): its PD gains with matched action scales, its
 stance, its 0.5 s command low-pass and 0.70 s stride. The policy runs at 100 Hz over 500 Hz physics with an explicit
@@ -122,8 +123,9 @@ GYRO_LOWPASS_HZ = 8.0
 JOINT_VEL_LOWPASS_HZ = 21.0
 JOINT_VEL_LOWPASS_JOINTS = [".*_hip_(yaw|pitch|roll)_joint", ".*_knee_joint", "torso_joint"]
 # The velocity-tracking kernel curriculum (ModalVelocityCommand._judge_kernels): the kernels' widths per stage
-LIN_VEL_STDS = (0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.1)  # m/s
-ANG_VEL_STDS = (1.5, 1.0, 0.7, 0.5, 0.4, 0.3, 0.2)  # rad/s
+# from widths that a robot standing still against a command inside COMMAND_LIMITS does not earn
+LIN_VEL_STDS = (0.2, 0.15, 0.1)  # m/s
+ANG_VEL_STDS = (0.4, 0.3, 0.2)  # rad/s
 # knee_valgus's bodies: hip, knee, ankle per leg, left then right
 VALGUS_LINK_NAMES = [f"{side}_{link}_link" for side in ("left", "right") for link in ("hip_roll", "knee", "ankle_pitch")]
 # The pre-pose resets (MarlEventCfg.prepose, mdp/prepose.py): their share, and each joint group's offset from the
@@ -350,10 +352,11 @@ class LegsRewardsCfg:
     knee_distance = RewTerm(func=mdp.body_pair_offset_band, weight=0.5, params={
         "asset_cfg": SceneEntityCfg("robot", body_names=KNEE_LINK_NAMES, preserve_order=True), "axis": 1,
         "min_dist": KNEE_DISTANCE_RANGE[0], "max_dist": KNEE_DISTANCE_RANGE[1]})
-    # standing, the knees within KNEE_STANDING_OFFSET of the default pose
+    # standing, the knees within KNEE_STANDING_OFFSET of the default pose; paid whatever their angle while an arm
+    # goal carries a height offset (the crouch or rise it asks for)
     knee_standing = RewTerm(func=mdp.joint_offset_band, weight=1.0, params={
         "asset_cfg": SceneEntityCfg("robot", joint_names=".*_knee_joint"), "max_offset": KNEE_STANDING_OFFSET,
-        "command_name": "base_velocity"})
+        "command_name": "base_velocity", "arm_command_name": ARM_COMMAND})
     # standing, the feet side by side
     feet_stagger_standing = RewTerm(func=mdp.body_pair_offset_band, weight=1.0, params={
         "asset_cfg": _FEET, "axis": 0, "min_dist": 0.0, "max_dist": STANDING_STAGGER_MAX,
@@ -375,7 +378,7 @@ class LegsRewardsCfg:
     energy = RewTerm(func=mdp.joint_power_l1, weight=-1.0e-3, params={"asset_cfg": _LEGS})  # mechanical power (W)
     # --- smoothness, on the raw actions
     action_rate = RewTerm(func=mdp.action_term_rate_l2, weight=-0.1, params={"action_name": LEGS_ACTION})
-    # the second difference, ramped in once the robot walks (LocoManipMarlEnv.action_accel_scale)
+    # the second difference, ramped in after the warm start (LocoManipMarlEnv.action_accel_scale)
     action_accel = RewTerm(func=mdp.action_term_accel_l2, weight=-0.1, params={"action_name": LEGS_ACTION})
     ankle_action_rate = RewTerm(func=mdp.ankle_action_rate_l2, weight=-0.05,
                                 params={"asset_cfg": SceneEntityCfg("robot", joint_names=ANKLE_JOINT_NAMES)})
@@ -580,14 +583,18 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """Per agent, its task terms in its own reward manager: their sum (floored at 0) is what the other agent gets its
     share lambda of."""
     reward_share_after_warm_start: tuple[str, ...] = ("legs",)
-    """Agents whose share of the other's task terms is 0 through the warm start and ramps in with the arm goals (the
-    arm command's goal_ramp): with the arms at rest their task terms pay for any quiet stand, which the legs would be
-    paid lambda of before they walk."""
+    """Agents whose share of the other's task terms is 0 through the warm start and ramps in after it (the arm
+    command's warm_start_ramp): through the warm start the arms' task terms are their base controller's doing and
+    pay most for a quiet stand, which the legs would be paid lambda of before they walk."""
+    warm_start_frozen_policies: tuple[str, ...] = ("arms",)
+    """Agents whose actor is not updated through the warm start (their critic is): the arms' residual has no effect
+    until it ends, and an actor trained on rewards its actions do not move drifts."""
 
     # -- training
     training: bool = True
-    """Training: the warm start holds the arm goals and the arms' residual back until the legs follow their commands,
-    and the curriculum state is saved under <log_dir>/curriculum. False (evaluation): both from the start."""
+    """Training: the warm start holds the arms' residual, the legs' share of the arms' reward and the goal
+    curriculum back until the legs follow their commands, and the curriculum state is saved under
+    <log_dir>/curriculum. False (evaluation): all from the start."""
     state_checkpoint_path: str | None = None
     """A saved curriculum state to start from (the scripts fill it in from an skrl checkpoint)."""
     state_save_every: int = 9600
@@ -595,11 +602,14 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     interval: a checkpoint evaluated with another step's curriculum state is not the policy that was trained."""
     goal_bonus: float = 5.0
     """Paid once per reached arm goal (sync_derived sets rewards.arms.goal_reached's per-second weight from it)."""
-    # The warm start: while training, the arms stay at rest (no arm goals, no residual) until the legs' tracking
-    # metrics on training's own commands (ModalVelocityCommand.sport_metrics, sampled actions) are within these
-    # thresholds, warm_start_sport_checks checks in a row warm_start_sport_every steps apart; or at
-    # warm_start_deadline_steps (0: none). Then the arm goals and the arms' residual ramp in. While training,
-    # <log_dir>/warm_start_gate.yaml overrides any warm_start_* field (LocoManipMarlEnv._read_gate_overrides).
+    # The warm start: while training, the arms follow their goals on the base controller alone (no residual, their
+    # actor not updated), the legs get no share of the arms' reward and the goal curriculum stays at level 1, until
+    # the legs' tracking metrics on training's own commands (ModalVelocityCommand.sport_metrics, sampled actions) are
+    # within these thresholds, warm_start_sport_checks checks in a row warm_start_sport_every steps apart; or at
+    # warm_start_deadline_steps (0: none). Then the residual and the legs' share ramp in
+    # (commands.arm_targets.warm_start_ramp_steps), the legs' action_accel penalty too, and the curriculum starts.
+    # While training, <log_dir>/warm_start_gate.yaml overrides any warm_start_* field
+    # (LocoManipMarlEnv._read_gate_overrides).
     warm_start_max_lin_err: float = 0.15
     """m/s: the mean linear velocity error."""
     warm_start_max_ang_err: float = 0.15
@@ -611,13 +621,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     warm_start_sport_every: int = 100
     warm_start_sport_checks: int = 3
     warm_start_deadline_steps: int = 0
-    # The legs' action_accel penalty ramps in once the robot walks: from 0 until the gate above passes or
-    # action_accel_start_deadline_steps, whichever comes first, then linearly to its full weight over
-    # action_accel_ramp_steps. At its full weight from the start it costs more than a first step earns.
-    action_accel_start_deadline_steps: int = 60000
-    """Env steps: the action_accel ramp starts here at the latest (0: at the start, the full weight at once)."""
     action_accel_ramp_steps: int = 20000
-    """Env steps from the ramp's start to action_accel's full weight (0: at once)."""
+    """Env steps from the warm start's end to the legs' action_accel penalty's full weight (0: at once); 0 through
+    the warm start: at its full weight from the start it costs more than a first step earns."""
     policy_output_init_scale: dict[str, float] = {"arms": ARMS_OUTPUT_INIT_SCALE}
     """Per agent, its fresh actor's last layer at initialisation: the weights times this and the bias zeroed, so the
     actions start near 0 (scripts/skrl/train.py). Agents not listed keep skrl's initialisation."""

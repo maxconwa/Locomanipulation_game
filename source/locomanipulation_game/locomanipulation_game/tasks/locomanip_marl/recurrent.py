@@ -401,10 +401,31 @@ class RecurrentMAPPO(MAPPO):
             bootstrap=self._share_bootstrap(), gamma={uid: self.cfg.discount_factor[uid] for uid in agents},
             gae_lambda={uid: self.cfg.gae_lambda[uid] for uid in agents}, other=self._share_other)
 
+    policy_frozen = None
+    """callable(uid) -> bool, set by MarlRunner from the env (LocoManipMarlEnv.policy_frozen): while True the
+    agent's update trains its critic only, and its learning rate stays where it is. On the update an actor is
+    released, every observation and state scaler's sample count is cut to scaler_refit_updates updates' worth: inputs
+    that did not vary while it was frozen (its own applied action) are re-fit within those, not averaged with
+    everything before."""
+    scaler_refit_updates = 10
+
+    def _refit_scalers(self):
+        for uid in self.possible_agents:
+            samples = float(self.scaler_refit_updates * self.memories[uid].memory_size * self.memories[uid].num_envs)
+            for scaler in (self._observation_preprocessor[uid], self._state_preprocessor[uid]):
+                if hasattr(scaler, "current_count"):
+                    scaler.current_count.clamp_(max=samples)
+        print(f"[INFO] an actor was released: every scaler's sample count cut to {self.scaler_refit_updates} updates' worth")
+
     def update(self, *, timestep: int, timesteps: int, uid: str) -> None:
         if not self._rnn_names[uid]:
             return super().update(timestep=timestep, timesteps=timesteps, uid=uid)
         policy, value, memory = self.policies[uid], self.values[uid], self.memories[uid]
+        frozen = bool(self.policy_frozen and self.policy_frozen(uid))
+        was_frozen = getattr(self, "_was_frozen", {})
+        if was_frozen.get(uid, False) and not frozen:
+            self._refit_scalers()
+        self._was_frozen = {**was_frozen, uid: frozen}
 
         if self.reward_share:
             if uid == self.possible_agents[0]:  # all agents' targets, before the first update
@@ -496,7 +517,8 @@ class RecurrentMAPPO(MAPPO):
                         value_loss = self.cfg.value_loss_scale[uid] * F.mse_loss(sampled_returns, predicted_values)
 
                 self.optimizers[uid].zero_grad()
-                self.scaler.scale(policy_loss + entropy_loss + value_loss).backward()
+                loss = value_loss if frozen else policy_loss + entropy_loss + value_loss
+                self.scaler.scale(loss).backward()
                 if config.torch.is_distributed:
                     policy.reduce_parameters()
                     value.reduce_parameters()
@@ -512,7 +534,7 @@ class RecurrentMAPPO(MAPPO):
                 if self.cfg.entropy_loss_scale[uid]:
                     cumulative_entropy_loss += entropy_loss.item()
 
-            if self.schedulers[uid]:
+            if self.schedulers[uid] and not frozen:  # a frozen actor's KL is 0: the rate would climb to its cap
                 if isinstance(self.schedulers[uid], KLAdaptiveLR):
                     kl = torch.tensor(kl_divergences, device=self.device).mean()
                     if config.torch.is_distributed:
@@ -568,6 +590,7 @@ class MarlRunner(Runner):
         if self._reward_share and not self._rnn_cfg:
             raise NotImplementedError("the reward share is implemented for the recurrent actors only")
         super().__init__(env, cfg, **kwargs)
+        self.agent.policy_frozen = getattr(env.unwrapped, "policy_frozen", None)
 
     def _generate_models(self, env, cfg: dict):
         if not self._rnn_cfg:

@@ -507,6 +507,8 @@ class MarlMujoco:
         if not self.frozen:
             r = c["residual_integrate"]
             self.residual = np.clip(self._residual_leak * self.residual + r["gain"] * a_arms, -r["clamp"], r["clamp"])
+        if not np.any(self.arm_scale):  # a run with no residual gain: held at 0
+            self.residual = np.zeros_like(self.residual)
         posture = np.clip(self.seed_q.reshape(14), self.lower[idx] + c["limit_margin"], self.upper[idx] - c["limit_margin"])
         self.ik_q = np.clip(self._synchronized_step(posture), self.lower[idx], self.upper[idx])
         # arrived: the trajectory at the posture, and the posture's wrists at the command (a goal within reach)

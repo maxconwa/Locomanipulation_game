@@ -20,18 +20,22 @@ package.
   deg of forward, kept when damped least squares reaches them without self-collision; 10% are the rest pose. Half
   carry a hidden world flag: fixed in the world while the robot stands, riding on the pelvis while it walks. A
   curriculum of ten levels adds a height offset to the world-fixed goals, out to [-0.5, +0.1] m: past the standing
-  reach, only the legs changing the pelvis height reach them.
+  reach, only the legs changing the pelvis height reach them. The level moves on the share of world-fixed goals
+  reached (5 mm / 5 deg held 1 s).
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory
   to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual.
-- **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height term, and they see the wrist
-  goals: they are free to crouch or rise for a goal.
+- **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height term, its standing knee band is
+  lifted while a goal carries a height offset, and they see the wrist goals: they are free to crouch or rise for a
+  goal. The velocity-tracking kernels narrow with the tracking, 0.2 to 0.1 m/s and 0.4 to 0.2 rad/s.
 - **Reward sharing.** `r_i = max(own terms, 0) + lambda_i max(the other's task terms, 0) + fall and e-stop costs`,
   lambda_i ~ U[0, 1] per episode; a two-head critic per agent (`recurrent.py`). The legs' share of the arms' task
-  terms is 0 through the warm start and ramps in with the arm goals.
-- **Warm start.** Training starts with the arms at rest until the legs follow their commands (linear error <= 0.15
-  m/s, angular error <= 0.15 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
-  arm goals and the arms' residual ramp in over 20k steps. `<run>/warm_start_gate.yaml` changes the thresholds without
-  a restart; TensorBoard shows the metrics under `Metrics/sport/`.
+  terms is 0 through the warm start and ramps in after it.
+- **Warm start.** Training starts with the arms following their goals on the base controller alone (no residual,
+  their actor not updated) until the legs follow their commands (linear error <= 0.15 m/s, angular error <= 0.15
+  rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands). Then the arms' residual, the legs'
+  share and the legs' action-acceleration penalty ramp in over 20k steps, and the goal curriculum starts.
+  `<run>/warm_start_gate.yaml` changes the thresholds without a restart; TensorBoard shows the metrics under
+  `Metrics/sport/`.
 - **Simulation.** 4096 envs on flat ground, 500 Hz physics, 100 Hz policies, an explicit PD at the built-in
   controller's gains, 0-20 ms of action delay, episodes of 90-300 s. Randomized: friction, torso mass, motor gains and
   strength, encoder offsets, the IMU's bias, lag and noise; a third of the episodes start from the robot's pre-pose,

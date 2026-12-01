@@ -383,9 +383,8 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
 class ArmTargetsCommand(CommandTerm):
     """Per env, a wrist pose per arm in the pelvis frame: an arm goal, or each wrist's rest pose.
 
-    **Events.** Reset or the timer running out. Once goals_enabled (the env sets it when its warm start ends), the
-    next command is an arm goal with probability arm_goal_prob, lasting resampling_time_range; otherwise each wrist's
-    rest pose (the wrist pose at the default joint angles) for rest_time_range. The velocity command runs on its own
+    **Events.** Reset or the timer running out. The next command is an arm goal with probability arm_goal_prob,
+    lasting resampling_time_range; otherwise each wrist's rest pose (the wrist pose at the default joint angles) for rest_time_range. The velocity command runs on its own
     timer: the robot may be asked to reach while it walks.
 
     **Goals.** Each arm's goal is drawn by rejection sampling (ArmKinematics.sample_reachable): the wrist position
@@ -421,9 +420,11 @@ class ArmTargetsCommand(CommandTerm):
     **Goal curriculum.** With curriculum, a global level from 1 to curriculum_levels, f = (level - 1) / (levels - 1):
     a goal that is world-fixed when drawn (flagged, the command still) gets a height offset drawn uniformly from
     f x curriculum_z_offset, added to both wrists' goal in the world: past the standing reach, only the legs changing
-    the pelvis height reach it (needs_legs). The level moves on the share of finished non-rest goals reached at the
-    curriculum's own tolerance (curriculum_reach_pos_tol / _rot_tol held reach_hold_s), every curriculum_window
-    goals: up at curriculum_up or more, down under curriculum_down. curriculum_fixed_level pins it (evals).
+    the pelvis height reach it (needs_legs). The level moves on the goals that were world-fixed when drawn (the
+    rest pose aside): the share of them reached at the curriculum's own tolerance (curriculum_reach_pos_tol /
+    _rot_tol held reach_hold_s), every curriculum_window of them: up at curriculum_up or more, down under
+    curriculum_down. Not judged through the env's warm start (warm_start_over). curriculum_fixed_level pins it
+    (evals).
     """
 
     cfg: ArmTargetsCommandCfg
@@ -439,8 +440,8 @@ class ArmTargetsCommand(CommandTerm):
         flags = lambda: torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)  # noqa: E731
 
         # -- goal state
-        self.goals_enabled = False  # set by the env
-        self.goals_enabled_at: int | None = None  # the env step the warm start ended (training only): the ramp's start
+        self.warm_start_over = False  # set by the env
+        self.warm_start_over_at: int | None = None  # the env step the warm start ended (training only): the ramps' start
         self.arm_mode = flags()
         self.believed_b = torch.zeros(shape, device=self.device)  # the command, pelvis frame
         self.believed_b[..., 3] = 1.0
@@ -450,6 +451,7 @@ class ArmTargetsCommand(CommandTerm):
         self.seed_error = zeros()  # the joint solution's wrist position error (m, the worse arm)
         self.held = flags()  # wait_for_release: the rest pose held until the gantry lets go
         self.rest_goal = flags()  # this arm goal is the rest pose
+        self.drawn_fixed = flags()  # this goal was world-fixed when drawn (the curriculum judges these)
         self.needs_legs = flags()  # this goal carries a curriculum height offset
         self.z_offset = zeros()  # that offset (m)
         self.hold5 = zeros()  # the curriculum's own reach: time held within its tolerance, and reached once
@@ -461,7 +463,7 @@ class ArmTargetsCommand(CommandTerm):
         self._errors_step = -1
         # -- the goal curriculum
         self.level = cfg.curriculum_fixed_level or 1
-        self._cur_n = torch.zeros(3, device=self.device)  # finished goals: all, needs_legs, the rest
+        self._cur_n = torch.zeros(3, device=self.device)  # finished goals: world-fixed when drawn, needs_legs, the rest
         self._cur_hit = torch.zeros(3, device=self.device)
         self._cur_log: dict[str, float] = {}
 
@@ -499,7 +501,7 @@ class ArmTargetsCommand(CommandTerm):
         cfg = self.cfg
         msg = "ArmTargetsCommand:\n"
         msg += f"\tBodies: {cfg.body_names}\n"
-        msg += f"\tArm goal probability once enabled: {cfg.arm_goal_prob}, rest poses {cfg.rest_time_range} s\n"
+        msg += f"\tArm goal probability: {cfg.arm_goal_prob}, rest poses {cfg.rest_time_range} s\n"
         msg += f"\tGoal box (pelvis frame): {cfg.goal_box} m, approach within {cfg.approach_cone_deg} deg of forward\n"
         msg += f"\tPool: {[len(p) for p in self._pool_poses]} reachable poses per arm\n"
         return msg
@@ -643,15 +645,15 @@ class ArmTargetsCommand(CommandTerm):
         timed_out = ended & ~self.goal_reached
         self.metrics["goals_reached"] += self.just_reached.float()
         self.metrics["goals_missed"] += timed_out.float()
-        # the goal curriculum's own reach, judged as each finished non-rest goal ends
+        # the goal curriculum's own reach, judged as each finished non-rest goal ends, once the warm start is over
         cfg = self.cfg
         within5 = (pos_error < cfg.curriculum_reach_pos_tol).all(dim=1) & (rot_error < cfg.curriculum_reach_rot_tol).all(dim=1)
         self.hold5 = torch.where(within5 & self.arm_mode, self.hold5 + step_dt, torch.zeros_like(self.hold5))
         self.reached5 |= (self.hold5 >= cfg.reach_hold_s) & self.arm_mode
         counted = ended & ~self.rest_goal
-        if counted.any():
+        if self.warm_start_over and counted.any():
             hit = self.reached5 & counted
-            for i, sel in enumerate((counted, counted & self.needs_legs, counted & ~self.needs_legs)):
+            for i, sel in enumerate((counted & self.drawn_fixed, counted & self.needs_legs, counted & ~self.drawn_fixed)):
                 self._cur_n[i] += sel.sum()
                 self._cur_hit[i] += (hit & sel).sum()
             self._step_curriculum()
@@ -664,12 +666,13 @@ class ArmTargetsCommand(CommandTerm):
         self.invalidate_errors()
         env_ids = torch.as_tensor(env_ids, device=self.device)
         n = len(env_ids)
-        arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & self.goals_enabled
+        arm_goal = torch.rand(n, device=self.device) < self.cfg.arm_goal_prob
         self.arm_mode[env_ids] = arm_goal
         self.goal_best_error[env_ids] = float("inf")
         self.goal_reached[env_ids] = False
         self.hold_time[env_ids] = 0.0
-        for flag in (self.world_flag, self.world_fixed, self.held, self.rest_goal, self.needs_legs, self.reached5):
+        for flag in (self.world_flag, self.world_fixed, self.held, self.rest_goal, self.drawn_fixed, self.needs_legs,
+                     self.reached5):
             flag[env_ids] = False
         self.hold5[env_ids] = 0.0
         self.z_offset[env_ids] = 0.0
@@ -734,7 +737,7 @@ class ArmTargetsCommand(CommandTerm):
         seed = self._solve(believed, start_q, cfg.draw_solve_iters)
         seed[rest] = self._default_arm_q
         return {"believed_b": believed, "goal_w": anchor, "world_flag": flag, "world_fixed": fixed, "rest_goal": rest,
-                "needs_legs": fixed & (offset.abs() > 1e-6), "z_offset": offset, "seed_q": seed}
+                "drawn_fixed": fixed, "needs_legs": fixed & (offset.abs() > 1e-6), "z_offset": offset, "seed_q": seed}
 
     def _solve(self, command_b: torch.Tensor, start_q: torch.Tensor, iters: int) -> torch.Tensor:
         """(n, num_arms, 7): iters damped-least-squares iterations from start_q toward command_b, inside the joint
@@ -745,23 +748,15 @@ class ArmTargetsCommand(CommandTerm):
         return q.to(self.seed_q.dtype)
 
     @property
-    def arm_goal_prob(self) -> float:
-        """The share of commands that are arm goals: cfg.arm_goal_prob, ramped linearly from cfg.arm_goal_ramp_start
-        (or arm_goal_prob, if lower) over cfg.arm_goal_ramp_steps env steps after the warm start ends (outside
-        training, or resumed: no ramp)."""
-        cfg = self.cfg
-        start = min(cfg.arm_goal_ramp_start, cfg.arm_goal_prob)
-        return start + self.goal_ramp * (cfg.arm_goal_prob - start)
-
-    @property
-    def goal_ramp(self) -> float:
-        """0 before the goals are enabled, then 0 -> 1 linearly over cfg.arm_goal_ramp_steps env steps (1 at once
-        outside training, resumed, or with no ramp): the arm-goal share's and the arms' residual's ramp."""
-        if not self.goals_enabled:
+    def warm_start_ramp(self) -> float:
+        """0 through the env's warm start, then 0 -> 1 linearly over cfg.warm_start_ramp_steps env steps (1 at once
+        outside training, resumed, or with no ramp): the ramp of the arms' residual and of the legs' share of the
+        arms' task reward."""
+        if not self.warm_start_over:
             return 0.0
-        if self.goals_enabled_at is None or self.cfg.arm_goal_ramp_steps <= 0:
+        if self.warm_start_over_at is None or self.cfg.warm_start_ramp_steps <= 0:
             return 1.0
-        return min(1.0, (self._env.common_step_counter - self.goals_enabled_at) / self.cfg.arm_goal_ramp_steps)
+        return min(1.0, (self._env.common_step_counter - self.warm_start_over_at) / self.cfg.warm_start_ramp_steps)
 
     def _update_command(self):
         """The release of held envs (wait_for_release); the world flag's frame (world-fixed while the command is
@@ -800,9 +795,9 @@ class ArmTargetsCommand(CommandTerm):
         if n[0] < cfg.curriculum_window:
             return
         share = (hit / n.clamp(min=1.0)).tolist()
-        self._cur_log = {"Curriculum/arm_reach_share": share[0],
+        self._cur_log = {"Curriculum/arm_reach_share_world_fixed": share[0],
                          "Curriculum/arm_reach_share_needs_legs": share[1] if n[1] > 0 else float("nan"),
-                         "Curriculum/arm_reach_share_in_reach": share[2],
+                         "Curriculum/arm_reach_share_on_pelvis": share[2] if n[2] > 0 else float("nan"),
                          "Curriculum/arm_needs_legs_goal_share": float(n[1] / n[0])}
         if cfg.curriculum and not cfg.curriculum_fixed_level:
             if share[0] >= cfg.curriculum_up and self.level < cfg.curriculum_levels:
@@ -864,11 +859,10 @@ class ArmTargetsCommandCfg(CommandTermCfg):
 
     # -- commands
     arm_goal_prob: float = 1.0
-    """Once goals are enabled, the share of commands that are arm goals; the others are the rest pose."""
-    arm_goal_ramp_start: float = 0.1
-    arm_goal_ramp_steps: int = 20000
-    """Policy steps (200 s at 100 Hz): after the warm start the arm-goal share ramps from arm_goal_ramp_start to
-    arm_goal_prob over these, and the arms' residual from 0 to its full gain; 0: at once."""
+    """The share of commands that are arm goals; the others are the rest pose."""
+    warm_start_ramp_steps: int = 20000
+    """Policy steps (200 s at 100 Hz): after the env's warm start the arms' residual ramps from 0 to its full gain
+    over these, and the legs' share of the arms' task reward from 0 to its lambda; 0: at once."""
     rest_time_range: tuple[float, float] = (4.0, 8.0)
     """s: how long a rest pose that is not an arm goal lasts."""
     rest_goal_prob: float = 0.1
@@ -921,7 +915,7 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     curriculum_z_offset: tuple[float, float] = (-0.5, 0.1)
     """m: the last level's height offset range (0 at level 1)."""
     curriculum_window: int = 2000
-    """Finished non-rest goals per judgement."""
+    """Finished goals that were world-fixed when drawn, per judgement."""
     curriculum_up: float = 0.8
     curriculum_down: float = 0.4
     curriculum_reach_pos_tol: float = 0.005
