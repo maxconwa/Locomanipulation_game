@@ -1,12 +1,13 @@
-"""The legs scorecard's metrics: sport mode's tracking numbers (sportmode.py, the report's own code), stride and
-torso-tilt statistics, and the feet: how high and how often they lift. Numpy and scipy only; the Isaac and MuJoCo
-scorecards and the GOLEM run feed it 100 Hz series, test_sportmode_metrics.py the real sport-mode bags.
+"""The legs scorecard's metrics: sport mode's tracking numbers (sportmode.py, the report's own code), the velocity
+error against the command the policy sees (command_tracking), stride and torso-tilt statistics, and the feet: how
+high and how often they lift. Numpy and scipy only; the Isaac and MuJoCo scorecards and the GOLEM run feed it 100 Hz
+series, test_sportmode_metrics.py the real sport-mode bags.
 
 Tracking: per axis the best-fit gain, delay and smoothing time constant of the velocity's response to the command;
 then, on time spent stepping (sportmode.stepping, the knee-swing detector), the velocity averaged over one stride
 against the command delayed and smoothed by that response (the lag-allowed command, without the gain or bias).
 
-Feet (foot_stats): the foot-lift analysis' measures (logs/analysis/foot_lift/feet_metrics.py, 2026-10-26).
+Feet (foot_stats):
   pelvis frame, from the leg joint angles alone (so the real robot's and sport mode's bags give them too): the
     left-minus-right ankle height in the pelvis frame, levelled by the torso's roll and pitch (dz). Clearance = the
     swing ankle's height over the stance ankle around each knee-swing peak; per stride window (one sport-mode stride,
@@ -38,15 +39,15 @@ def tracking_safe(ref, vel, mask, stride: int = REPORT_STRIDE) -> dict:
     """sportmode.tracking; where a subset lacks the samples one of its numbers needs (no linear command for the
     direction cos, no turn for the turn sense), each number is computed on its own as tracking() defines it, and the
     ones without samples are left out."""
+    m = np.concatenate(mask)
+    if m.sum() == 0:
+        return {"n_samples": 0}
     try:
         with np.errstate(all="ignore"):
             return S.tracking(ref, vel, mask, stride)
     except (IndexError, ValueError):
         pass
     from scipy.ndimage import uniform_filter1d
-    m = np.concatenate(mask)
-    if m.sum() == 0:
-        return {"n_samples": 0}
     r = np.concatenate(ref)[m]
     v = np.concatenate([uniform_filter1d(x, stride, axis=0) for x in vel])[m]
     e = v - r
@@ -89,6 +90,25 @@ def score(cmds, vels, masks, stride_samples: int = REPORT_STRIDE, subsets: dict 
         out.setdefault("subsets", {})[name] = tracking_safe(ref, vels, [m & s for m, s in zip(masks, sub)],
                                                             stride_samples)
     return out
+
+
+def command_tracking(cmds, vels, masks, stride_samples: int = REPORT_STRIDE) -> dict:
+    """The velocity error against the command the policy sees: cmds and vels per series (T, 3) (vx, vy, wz), the
+    command already low-passed as the env does; both averaged over one stride, then the error's xy norm (m/s) and
+    its yaw-rate magnitude (rad/s), mean and p95 over the masked samples (masks: per series (T,) bool). NaN without
+    samples."""
+    from scipy.ndimage import uniform_filter1d
+    err = [uniform_filter1d(np.asarray(v, float), stride_samples, axis=0)
+           - uniform_filter1d(np.asarray(c, float), stride_samples, axis=0) for c, v in zip(cmds, vels)]
+    m = np.concatenate(masks) if len(masks) else np.zeros(0, bool)
+    if m.sum() == 0:
+        return {"lin_err_mean": float("nan"), "ang_err_mean": float("nan"), "lin_err_p95": float("nan"),
+                "ang_err_p95": float("nan"), "seconds": 0.0}
+    e = np.concatenate(err)[m]
+    lin, ang = np.linalg.norm(e[:, :2], axis=1), np.abs(e[:, 2])
+    return {"lin_err_mean": float(lin.mean()), "ang_err_mean": float(ang.mean()),
+            "lin_err_p95": float(np.percentile(lin, 95)), "ang_err_p95": float(np.percentile(ang, 95)),
+            "seconds": float(m.sum() * DT)}
 
 
 def stride_stats(knee_series, masks) -> dict:

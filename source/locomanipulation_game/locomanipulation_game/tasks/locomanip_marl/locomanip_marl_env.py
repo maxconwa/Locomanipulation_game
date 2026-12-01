@@ -540,7 +540,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
 
     def _set_soft_joint_limits(self):
         """Soft limits at cfg.soft_joint_pos_limit_factors of the hard range for the joints it names (Articulation's
-        formula, which applies the asset's single factor to every joint). Before the managers: the arm target tables
+        formula, which applies the asset's single factor to every joint). Before the managers: the arm goals
         and joint_pos_limits read them."""
         robot = self.scene["robot"]
         for pattern, factor in self.cfg.soft_joint_pos_limit_factors.items():

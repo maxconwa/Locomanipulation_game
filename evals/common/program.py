@@ -9,7 +9,7 @@ Legs active:
   moves    forward, backward, side step left, side step right, forward-left, back-right, turn in place left and right,
            walk and turn; each MOVE_S, each followed by a STOP_S stop (zero command)
   Speeds are shares of the run's command range (a full stick): MOVES' (vx, vy, wz) x the range edge per axis.
-Arms active: a goal every GOAL_EVERY_S from the arms' own goal table (the backend draws it), the rest pose at the end.
+Arms active: a goal every GOAL_EVERY_S, drawn by the backend as the task draws them.
 Arms only (pelvis pinned): no hoist, no moves: ARMS_ONLY_GOALS goals of GOAL_EVERY_S.
 """
 

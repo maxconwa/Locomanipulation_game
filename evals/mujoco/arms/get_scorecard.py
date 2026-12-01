@@ -1,17 +1,41 @@
 """The arms scorecard in MuJoCo: arm goals held in a row on the exported arms policy, scored as the Isaac arms
-scorecard (evals/common/arms_scorecard.py), against the IK alone on the same goals.
+scorecard (evals/common/arms_scorecard.py), against the base controller alone under the same conditions.
 
     python -m evals.mujoco.arms.get_scorecard --checkpoint <run>/checkpoints/agent_<N>.pt [--legs_checkpoint <ckpt>|same]
     python -m evals.mujoco.arms.get_scorecard --run <run> [--steps all|last|<N>,...]   (the IK-only reference first)
-        [--num_envs 32] [--goals 8] [--plant isaac|robocasa] [--ik_only] [--workers 12] [--force]
+        [--num_envs 32] [--goals 8] [--level 10] [--plant isaac|robocasa] [--ik_only]
+        [--reward_share <v>|<legs>/<arms>] [--workers 12] [--force]
 
-Without a legs policy the pelvis is pinned (a weld; the legs at their default pose); with one, the pelvis is free,
-the legs policy balances, the goals ride on the pelvis (LocoManip-Marl-Direct-v0), and the goals are scored twice:
-standing, then while the legs walk (a velocity command from the export's ranges x 0.6, new each goal). Goals: the
-export's own goal table (evals/mujoco/runner.py). --ik_only: no arms actor (residual 0, the IK alone): the reference,
-written as scorecard_ik_only. CPU only.
+Every goal is drawn from the export's goal pool as training draws it (evals/mujoco/runner.py GoalPool) and held
+GOAL_S.
 
-Writes logs/evals/<run>/mujoco/arms/scorecard_<N>[_robocasa][_with_<legs run>_<M>].{json,md}.
+Pinned (no --legs_checkpoint): the pelvis held by a weld and the legs at their default pose; the goals ride on the
+pelvis, without a height offset.
+
+Coupled (--legs_checkpoint, `same`: this checkpoint's own legs): the pelvis free and the legs policy running. Two
+phases of --goals goals each, each from a reset:
+  standing  the paper's workspace evaluation: zero velocity command, every goal world-fixed with the goal
+            curriculum's height offset at --level (10: uniform over its full range, -0.5 to 0.1 m, so most are out of
+            the standing reach and the legs must lower or raise the pelvis);
+  walking   the paper's loco-manipulation evaluation: per goal a new velocity command, a moving command drawn as
+            training draws them (evals/common/legs_scorecard.py walking_commands), held WALK_LEAD_S before the goal is
+            drawn and through it; the goals ride on the pelvis, without a height offset.
+Both phases also report the legs' velocity errors over the goals (arms_scorecard.legs_tracking).
+
+--ik_only: no arms actor (the base controller alone): the reference, under the same conditions as the scorecard it is
+the reference of (pinned or coupled with the same legs, --level, --reward_share), which its file name carries; a
+scorecard takes its Reference column from that file only, and only if its conditions match.
+
+--reward_share v: the lambda both actors observe, or L/A: the legs' L, the arms' A; in the file name. Without it each
+agent's is 0.5, or the nearest its run trained with. The lambdas are stamped into the conditions either way.
+
+Each scorecard's json also keeps every goal's record ("per_goal"; "walk"'s too), robot-major: its height (m above the
+ground, the offset included), its height offset and whether it needs the legs, whether it is world-fixed, its reached
+flags (False with a fall) and whether the robot fell during it. CPU only.
+
+Writes logs/evals/<run>/mujoco/arms/scorecard_<N><conditions>.{json,md}, and the reference
+scorecard_ik_only<conditions>.{json,md}; <conditions> is [_robocasa][_with_<legs run>_<M>[_level<k>]][_share<v>|
+_share<L>-<A>] (_level only when not 10).
 """
 
 from __future__ import annotations
@@ -27,64 +51,106 @@ import numpy as np
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
 from evals.common import arms_scorecard as A  # noqa: E402
 from evals.common import conditions as C  # noqa: E402
+from evals.common import legs_scorecard as L  # noqa: E402
 from evals.common import outputs, runs, scorecard  # noqa: E402
 
 D = C.DEFAULTS[("mujoco", "arms")]
+LEVEL = 10  # the goal curriculum's last level: the standing goals' height offsets over its full range
 
 
 def job(spec):
-    """One robot: `goals` goals standing (and, with legs, `goals` more walking). Returns its recordings."""
+    """One robot: per phase (standing; with legs, walking too) a reset and `goals` goals. Returns its recordings."""
     import torch
 
     from evals.mujoco import runner as R
     torch.set_num_threads(1)
-    e, settings, arms_export, legs_export, plant, goals, seed, walk_cmds = spec
-    sim = R.make_sim(settings, legs_export, arms_export, plant, pinned=legs_export is None)
+    e, settings, arms_export, legs_export, plant, goals, seed, walk_cmds, share, level = spec
+    coupled = legs_export is not None
+    sim = R.make_sim(settings, legs_export, arms_export, plant, pinned=not coupled, share=share)
     rng = np.random.default_rng(seed + e)
-    sim.reset(rng)
-    R.reset_actors(sim)
-    sim.arm_goal_keeps_walking = legs_export is not None
-    tables, goal_rng = R.goal_table(settings), np.random.default_rng(seed + 10_000 + e)
-    steps = int(round(A.GOAL_S / sim.policy_dt))
-    obs = sim.observations()
-    phases = [None] + ([walk_cmds] if legs_export is not None else [])
+    pool, goal_rng = R.GoalPool(settings), np.random.default_rng(seed + 10_000 + e)
+    steps, lead = int(round(A.GOAL_S / sim.policy_dt)), int(round(A.WALK_LEAD_S / sim.policy_dt))
     out = []
-    for cmds in phases:
-        err, rot = np.zeros((goals, steps, 2), np.float32), np.zeros((goals, steps, 2), np.float32)
-        pos, qd = np.zeros((goals, steps, 2, 3), np.float32), np.zeros((goals, steps, 14), np.float32)
-        fell = np.zeros(goals, bool)
+    for cmds in [None] + ([walk_cmds] if coupled else []):
+        sim.reset(rng)
+        R.reset_actors(sim)
+        obs = sim.observations()
+        rec = {"err": np.zeros((goals, steps, 2), np.float32), "rot": np.zeros((goals, steps, 2), np.float32),
+               "pos": np.zeros((goals, steps, 2, 3), np.float32), "qd": np.zeros((goals, steps, 14), np.float32),
+               "cmd": np.zeros((goals, steps, 3), np.float32), "vel": np.zeros((goals, steps, 3), np.float32),
+               "fell": np.zeros(goals, bool), "fixed": np.zeros(goals, bool),
+               "height": np.zeros(goals, np.float32), "offset": np.zeros(goals, np.float32)}
+
+        def step():
+            """One policy step; True when the robot fell (it is then reset)."""
+            nonlocal obs
+            obs = sim.step(obs)
+            if sim.pinned or not R.fell(sim):
+                return False
+            sim.reset(rng)
+            R.reset_actors(sim)
+            obs = sim.observations()
+            return True
+
         for g in range(goals):
-            sim.arm_mode, sim.believed = True, R.draw_goal(tables, goal_rng)
-            sim.vel_cmd = np.zeros(3) if cmds is None else cmds[g]
+            if cmds is not None:  # the command first: the arm command reads it to tell a walk from a stand
+                sim.vel_cmd = cmds[g]
+                for _ in range(lead):
+                    step()
+            workspace = coupled and cmds is None
+            poses, joints = pool.draw(goal_rng)
+            sim.set_arm_goal(poses, joints, world_fixed=workspace,
+                             z_offset=pool.height_offset(goal_rng, level) if workspace else 0.0)
+            obs = sim.observations()
+            # the goal as drawn: both wrists' goal heights above the ground, averaged (the offset included)
+            rec["height"][g], rec["offset"][g], rec["fixed"][g] = sim.goal_w[:, 2].mean(), sim.z_offset, sim.world_fixed
             for k in range(steps):
-                if fell[g]:
+                if step():
+                    rec["fell"][g] = True
                     break
-                obs = sim.step(obs)
-                err[g, k], rot[g, k] = R.wrist_errors(sim)
-                pos[g, k] = [sim.d.xpos[w] for w in sim.wrists]
-                qd[g, k] = sim.d.qvel[sim.vadr[13:27]]
-                if not sim.pinned and R.fell(sim):
-                    fell[g] = True
-                    sim.reset(rng)
-                    R.reset_actors(sim)
-                    obs = sim.observations()
-        out.append((err, rot, pos, qd, fell))
+                rec["err"][g, k], rec["rot"][g, k] = R.wrist_errors(sim)
+                rec["pos"][g, k] = [sim.d.xpos[w] for w in sim.wrists]
+                rec["qd"][g, k] = sim.d.qvel[sim.vadr[13:27]]
+                rec["cmd"][g, k], rec["vel"][g, k] = sim.observed_cmd(), R.yaw_frame_velocity(sim)
+        out.append(rec)
     return e, out, sim.policy_dt
 
 
-def out_base(checkpoint, a) -> str:
-    run_dir = runs.run_dir_of(checkpoint)
-    plant = "" if a.plant == "isaac" else f"_{a.plant}"
-    if a.ik_only:
-        return str(outputs.base(runs.name(run_dir), "mujoco", "arms", f"scorecard{plant}_ik_only", None))
-    suffix = plant
+def conditions_suffix(checkpoint: str, a) -> str:
+    """What the file name says of the conditions: the plant if not the training's; coupled, the legs and the level
+    if not the default; the reward share if given."""
+    suffix = "" if a.plant == "isaac" else f"_{a.plant}"
     if a.legs_checkpoint:
-        other = run_dir if a.legs_checkpoint == "same" else runs.run_dir_of(a.legs_checkpoint)
-        suffix += f"_with_{runs.short(other)}_{runs.step_of(checkpoint if a.legs_checkpoint == 'same' else a.legs_checkpoint)}"
-    return str(outputs.base(runs.name(run_dir), "mujoco", "arms", "scorecard", runs.step_of(checkpoint), suffix))
+        legs = checkpoint if a.legs_checkpoint == "same" else a.legs_checkpoint
+        suffix += f"_with_{runs.short(runs.run_dir_of(legs))}_{runs.step_of(legs)}"
+        if a.level != LEVEL:
+            suffix += f"_level{a.level}"
+    return suffix + C.reward_share_suffix(a.reward_share)
+
+
+def out_base(checkpoint, a) -> str:
+    name = runs.name(runs.run_dir_of(checkpoint))
+    tail = conditions_suffix(checkpoint, a)
+    if a.ik_only:
+        return str(outputs.base(name, "mujoco", "arms", "scorecard_ik_only" + tail, None))
+    return str(outputs.base(name, "mujoco", "arms", "scorecard", runs.step_of(checkpoint), tail))
+
+
+def reference_for(res: dict, path: str) -> dict | None:
+    """The IK-only scorecard at path, if it was taken under res's conditions (but for the actions) with the same
+    legs; None, and why, otherwise."""
+    if res["ik_only"] or not os.path.isfile(path):
+        return None
+    ref = json.load(open(path))
+    same = lambda d: {k: v for k, v in (d.get("conditions") or {}).items() if k != "actions"}  # noqa: E731
+    if same(ref) != same(res) or ref.get("other_policy") != res.get("other_policy"):
+        print(f"[evals] {path} was taken under other conditions ({same(ref)}, {ref.get('other_policy')}): no reference")
+        return None
+    return ref
 
 
 def score_one(a, checkpoint: str):
+    from evals.mujoco import runner as R
     from evals.mujoco.policy import combined_settings, export_for
     run_dir = runs.run_dir_of(checkpoint)
     base = a.out or out_base(checkpoint, a)
@@ -96,34 +162,49 @@ def score_one(a, checkpoint: str):
     if a.legs_checkpoint:
         lc = checkpoint if a.legs_checkpoint == "same" else os.path.abspath(a.legs_checkpoint)
         legs_export = export_for(lc, outputs.eval_dir(runs.name(runs.run_dir_of(lc)), "mujoco", "exports"))
+    coupled = legs_export is not None
     settings = combined_settings(legs_export, arms_export)
-    r = settings.get("command_ranges") or {}
+    if not settings["arm_goals"]:
+        raise SystemExit("[evals] the arms' export never trained an arm goal (arm_goals: false)")
+    share = R.reward_share(settings, a.reward_share)
     rng = np.random.default_rng(a.seed)
-    walk = np.stack([rng.uniform(*r.get(k, [-0.5, 0.5]), (a.num_envs, a.goals))
-                     for k in ("lin_vel_x", "lin_vel_y", "ang_vel_z")], -1) * 0.6
-    specs = [(e, settings, None if a.ik_only else str(arms_export), str(legs_export) if legs_export else None, a.plant,
-              a.goals, a.seed, walk[e]) for e in range(a.num_envs)]
+    walk = L.walking_commands(a.num_envs * a.goals, rng, settings["command_sampler"]).reshape(a.num_envs, a.goals, 3)
+    specs = [(e, settings, None if a.ik_only else str(arms_export), str(legs_export) if coupled else None, a.plant,
+              a.goals, a.seed, walk[e], share, a.level) for e in range(a.num_envs)]
     print(f"[evals] mujoco arms scorecard: {a.num_envs} robots x {a.goals} goals, plant {a.plant},"
-          f" {'IK alone' if a.ik_only else 'arms policy'}, legs {'policy ' + str(legs_export) if legs_export else 'pinned'}",
-          flush=True)
+          f" {'the base controller alone' if a.ik_only else 'arms policy'},"
+          f" legs {'policy ' + str(legs_export) + f', standing goals at level {a.level}' if coupled else 'pinned'},"
+          f" reward share {share}", flush=True)
     with Pool(a.workers) as pool:
         results = sorted(pool.map(job, specs), key=lambda x: x[0])
     dt = results[0][2]
 
     def phase(i):
-        err, rot, pos, qd, fell = (np.stack([res[1][i][j] for res in results]) for j in range(5))
-        return A.compute(err, rot, pos, qd, fell, dt)
+        rec = {k: np.stack([r[1][i][k] for r in results]) for k in results[0][1][i]}
+        out = A.compute(rec["err"], rec["rot"], rec["pos"], rec["qd"], rec["fell"], dt)
+        if coupled:
+            out["legs_tracking"] = A.legs_tracking(rec["cmd"], rec["vel"], rec["fell"], dt, float(settings["gait_period"]))
+        reached = {("reached" if name == "5cm_20deg" else f"reached_{name}"): flags
+                   for name, flags in out.pop("per_goal_reached").items()}
+        out["per_goal"] = {"height_m": rec["height"].ravel().round(4).tolist(),
+                           "z_offset": rec["offset"].ravel().round(4).tolist(),
+                           "needs_legs": (rec["fixed"] & (np.abs(rec["offset"]) > 1e-6)).ravel().tolist(),
+                           "world_fixed": rec["fixed"].ravel().tolist(), **reached, "fell": rec["fell"].ravel().tolist()}
+        return out
     res = phase(0)
-    if legs_export is not None:
+    if coupled:
         res["walk"] = phase(1)
-    ref_base = out_base(checkpoint, argparse.Namespace(**{**vars(a), "ik_only": True}))
-    ref = json.load(open(ref_base + ".json")) if (not a.ik_only and outputs.cached(ref_base)) else None
     res.update(backend="mujoco", body="arms", run=runs.name(run_dir), step=runs.step_of(checkpoint),
                checkpoint=checkpoint, export=str(arms_export), plant=a.plant, ik_only=a.ik_only, stochastic=False,
-               offtable=False, other_policy=(f"legs policy {legs_export}" if legs_export else None), overrides=[],
-               reference=ref_base + ".json" if ref else None,
+               level=a.level if coupled else None, other_policy=(f"legs policy {legs_export}" if coupled else None),
+               overrides=[],
                **C.stamp("mujoco", "arms", num_envs=a.num_envs, goals=a.goals, seed=a.seed, plant=a.plant,
-                         actions="zero" if a.ik_only else "mean", legs="policy" if legs_export else "pinned"))
+                         actions="zero" if a.ik_only else "mean", legs="policy" if coupled else "pinned",
+                         **({"level": a.level, "walk": "training"} if coupled else {}),
+                         **R.reward_share_condition(share)))
+    ref_path = out_base(checkpoint, argparse.Namespace(**{**vars(a), "ik_only": True})) + ".json"
+    ref = reference_for(res, ref_path)
+    res["reference"] = ref_path if ref else None
     scorecard.write(base, res, A.rows(res, ref), A.header(res, res["reference"]), A.footer(res))
     print(open(base + ".md").read())
     print(f"[evals] wrote {base}.json / .md")
@@ -137,10 +218,15 @@ def main():
     p.add_argument("--steps", default="all")
     p.add_argument("--legs_checkpoint", help="Run this legs policy, the pelvis free (`same`: this checkpoint's).")
     p.add_argument("--num_envs", type=int, default=D["num_envs"])
-    p.add_argument("--goals", type=int, default=D["goals"])
+    p.add_argument("--goals", type=int, default=D["goals"], help="Arm goals per robot (and per phase).")
     p.add_argument("--seed", type=int, default=D["seed"])
+    p.add_argument("--level", type=int, default=LEVEL,
+                   help="Coupled: the goal curriculum's level the standing goals' height offsets are drawn at.")
     p.add_argument("--plant", default=D["plant"], choices=["isaac", "robocasa"])
-    p.add_argument("--ik_only", action="store_true")
+    p.add_argument("--ik_only", action="store_true", help="No arms actor: the base controller alone (the reference).")
+    p.add_argument("--reward_share", type=C.reward_share, default=None,
+                   help="The lambda the actors observe: `v` (both) or `legs/arms` (default 0.5, or the nearest the"
+                        " run trained with).")
     p.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
     p.add_argument("--force", action="store_true")
     p.add_argument("--out")
@@ -149,9 +235,12 @@ def main():
         from evals.common import dispatch
         ckpts = dispatch.select(runs.resolve(a.run), a.steps)
         code = 0
-        if not a.ik_only and ckpts:  # the run's IK-only reference first
-            code |= score_one(argparse.Namespace(**{**vars(a), "ik_only": True, "legs_checkpoint": None, "out": None}),
-                              str(ckpts[-1][1]))
+        if not a.ik_only and ckpts:
+            # the reference first, under the same conditions: one for the run pinned or with another run's legs, one
+            # per step with the run's own legs (each step has its own)
+            ref = argparse.Namespace(**{**vars(a), "ik_only": True, "out": None})
+            for _, ckpt in (ckpts if a.legs_checkpoint == "same" else ckpts[-1:]):
+                code |= score_one(ref, str(ckpt))
         for _, ckpt in ckpts:
             code |= score_one(a, str(ckpt))
         return code

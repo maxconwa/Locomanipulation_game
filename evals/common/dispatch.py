@@ -9,12 +9,14 @@ import sys
 from . import outputs, runs
 
 
-def strip(argv: list[str], names: set[str]) -> list[str]:
-    """argv without the named options (and their values)."""
+def strip(argv: list[str], names: set[str], flags: set[str] = frozenset()) -> list[str]:
+    """argv without the named options (and their values) and without the named flags (options without a value)."""
     out, skip = [], False
     for a in argv:
         if skip:
             skip = False
+            continue
+        if a in flags:
             continue
         if a in names:
             skip = True

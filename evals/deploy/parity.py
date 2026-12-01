@@ -1,17 +1,25 @@
-"""Does GOLEM's lmg_deploy controller compute what the training env computes? Step by step, in Isaac.
+"""Does GOLEM's lmg_deploy compute what the training env computes? Step by step, in Isaac.
 
 Runs the run's env (its replayed overrides; sensor noise, action delay and pushes off) with the checkpoint's
-deterministic actions. Every step it hands env 0's state to the deploy controller (MarlController, numpy +
-pinocchio), synced to the env's command state (mode, arm command, velocity command and its low-pass, gait clock, last
-actions, residual filter), and compares:
-  observations   both agents', term by term
-  networks       the exported legs.pt / arms.pt on the env's observation vs skrl's mean action (clamped)
-  targets        the deploy joint targets for the env's action vs the targets the env applied
-  gyro_lowpass   lmg_deploy's gyro low-pass on env 0's IMU samples vs the env's
+deterministic actions, and every step compares, on env 0:
+  net/*              the exported legs.pt / arms.pt on the env's observation vs skrl's mean action (clamped)
+  imu/gyro_lowpass   lmg_deploy's gyro low-pass on the env's IMU samples vs the env's
+  kin/rest_pose      lmg_deploy's kinematics' wrist poses at the default joint angles vs the env's rest pose
+  kin/arm_solve      lmg_deploy's kinematics' damped-least-squares solve vs the arm command's joint solution
+                     (ArmTargetsCommand.seed_q): the export's step_iters iterations from the env's last solution
+                     toward its command, on the steps without a new goal
+and, with lmg_deploy's controller (MarlController, numpy + pinocchio) synced to the env's command and action state
+(arm goal, joint solution and its error, velocity command and its low-pass, gait clock, last actions, the arms'
+residual, trajectory, integral and latch, each agent's reward-share lambda):
+  legs/*, arms/*     both agents' observations, term by term
+  target/*           the controller's joint targets for the env's action vs the targets the env applied
+  rest_pose          the controller's rest pose vs the env's
+A controller that refuses the export (a format it does not run) is recorded with its reason ("controller_refused")
+and its comparisons listed as not made ("not_compared"): parity fails.
 For an export on the calibrated torso IMU (export.yaml imu.orientation: calibrated) the controller gets an IMU
 calibration (--imu_calibration_deg) and the quaternion the robot would report with that offset, so the observations
 also check lmg_deploy's calibration against the level quaternion the env reads.
-Writes the worst differences per term to <out>/parity.json. Exits 1 when any is over --tolerance.
+Writes the worst differences to <out>/parity.json. Exits 1 when any is over --tolerance or the controller refused.
 
     python -m evals.deploy.parity --checkpoint <run>/checkpoints/agent_<N>.pt --export <export dir> \
         --deploy_pkg ~/GOLEM/core_ws/src/lmg_deploy [--steps 600] [--out <dir>]
@@ -31,8 +39,7 @@ parser.add_argument("--config", default=None, help="Deploy yaml; default: the ex
 parser.add_argument("--deploy_pkg", default=os.path.expanduser("~/GOLEM/core_ws/src/lmg_deploy"))
 parser.add_argument("--urdf", default=None, help="Default: the CL_Assets submodule's ros_assets/h1_2_magpie.urdf.")
 parser.add_argument("--task", default=None, help="Default: the task the run was trained on (<run>/params/task.txt).")
-parser.add_argument("--tolerance", type=float, default=2.0e-3,
-                    help="The largest difference that passes (past exports' worst: 4e-4, the arms' targets).")
+parser.add_argument("--tolerance", type=float, default=2.0e-3, help="The largest difference that passes.")
 parser.add_argument("--num_envs", type=int, default=4)
 parser.add_argument("--steps", type=int, default=600)
 parser.add_argument("--arm_goal_prob", type=float, default=None, help="Share of events that are arm goals; default: the task's.")
@@ -67,8 +74,6 @@ from lmg_deploy.controller import ARM_START, NUM_LEGS, MarlController, Mode, Rob
 from lmg_deploy.kinematics import ArmKinematics  # noqa: E402
 from lmg_deploy.gyro_lowpass import GyroLowpass as DeployGyroLowpass  # noqa: E402
 from lmg_deploy.networks import load_network  # noqa: E402
-import dataclasses  # noqa: E402
-ROBOT_STATE_FIELDS = {f.name for f in dataclasses.fields(RobotState)}
 
 args.checkpoint, RUN_DIR, args.task, _ = replay_run(args.checkpoint, args.task, hydra_args)
 torch.set_grad_enabled(False)
@@ -82,22 +87,25 @@ def main(env_cfg, agent_cfg: dict):
     cfg = load_deploy_cfg(args.export, args.config)
     names = cfg["joint_names"]
     urdf = args.urdf or str(CL_ASSETS_DIR / "ros_assets" / "h1_2_magpie.urdf")
-    # the IMU frame too, as marl_deploy_node: arm_ik.gravity_offset reads the pelvis-frame gravity through it
-    imu_frame = (cfg.get("imu") or {}).get("frame", "imu_link")
+    # the IMU frame too, as marl_deploy_node: the arms' gravity offset reads the pelvis-frame gravity through it
+    imu_frame = cfg["imu"]["frame"]
     kin = ArmKinematics(urdf, names, cfg["arms"]["ee_frames"], [names[ARM_START:ARM_START + 7], names[ARM_START + 7:]],
                         extra_frames=list(dict.fromkeys([cfg["slam_frame"], imu_frame])))
     legs_net = load_network(os.path.join(args.export, cfg["legs"]["policy"]), cfg["legs"]["num_obs"], cfg["legs"]["num_actions"])
     arms_net = load_network(os.path.join(args.export, cfg["arms"]["policy"]), cfg["arms"]["num_obs"], cfg["arms"]["num_actions"])
     # a calibrated export: the robot's quaternion carries an offset lmg_deploy's calibration takes back out
-    calibrated = (cfg.get("imu") or {}).get("orientation") == "calibrated"
+    calibrated = cfg["imu"]["orientation"] == "calibrated"
     roll, pitch, yaw = (float(v) for v in args.imu_calibration_deg.split(","))
+    calibration = {"roll_deg": roll, "pitch_deg": pitch, "yaw_deg": yaw, "rotate_gyro": False} if calibrated else None
     if calibrated:
-        ctrl = MarlController(cfg, kin, legs_net, arms_net, imu_calibration={
-            "roll_deg": roll, "pitch_deg": pitch, "yaw_deg": yaw, "rotate_gyro": False})
         offset_q = quat_from_euler_xyz(*(torch.tensor([math.radians(v)]) for v in (roll, pitch, yaw)))
         print(f"[INFO] calibrated IMU: the robot's quaternion reads roll {roll}, pitch {pitch}, yaw {yaw} deg level")
-    else:
-        ctrl = MarlController(cfg, kin, legs_net, arms_net)
+    ctrl, refused = None, None
+    try:
+        ctrl = MarlController(cfg, kin, legs_net, arms_net, imu_calibration=calibration)
+    except (ValueError, KeyError) as error:  # an export format the controller does not run
+        refused = f"{type(error).__name__}: {error}"
+        print(f"[FAIL] lmg_deploy's MarlController refused the export: {refused}")
     out_dir = args.out or os.path.join(args.export, "parity")
     os.makedirs(out_dir, exist_ok=True)
 
@@ -131,7 +139,15 @@ def main(env_cfg, agent_cfg: dict):
     manager = base.observation_manager
     LEGS, ARMS = ([(n, d[0]) for n, d in zip(manager.active_terms[g], manager.group_obs_term_dim[g])] for g in ("legs", "arms"))
     worst = {f"legs/{n}": 0.0 for n, _ in LEGS} | {f"arms/{n}": 0.0 for n, _ in ARMS}
-    worst |= {"net/legs": 0.0, "net/arms": 0.0, "target/legs": 0.0, "target/arms": 0.0, "imu/gyro_lowpass": 0.0}
+    worst |= {"target/legs": 0.0, "target/arms": 0.0, "rest_pose": 0.0}
+    not_compared = [] if ctrl is not None else list(worst)  # the controller's comparisons, when it refused the export
+    worst = {} if ctrl is None else worst
+    worst |= {"net/legs": 0.0, "net/arms": 0.0, "imu/gyro_lowpass": 0.0, "kin/rest_pose": 0.0, "kin/arm_solve": 0.0}
+    # the arm command's joint solve (export.yaml arm_ik.solve) in lmg_deploy's kinematics: its limits per policy joint
+    solve = cfg["arm_ik"]["solve"]
+    solve_low, solve_high = np.full(len(names), -np.inf), np.full(len(names), np.inf)
+    solve_low[ARM_START:], solve_high[ARM_START:] = solve["low"], solve["high"]
+    default_q = np.asarray(cfg["default_joint_pos"], dtype=np.float64)
 
     class DeployGyro:
         """The env's gyro low-pass wrapped: env 0's raw IMU samples also go through lmg_deploy's GyroLowpass (as
@@ -165,11 +181,10 @@ def main(env_cfg, agent_cfg: dict):
         gyro = deploy_gyro.value if deploy_gyro.value is not None else imu.data.ang_vel_b[i].double().cpu().numpy()
         # the velocities as /lowstate reports them: the drivers' low-pass where the env applies it (the robot does it)
         dq = d.joint_vel[i].clone()
-        if getattr(base, "joint_vel_lowpass", None) is not None:
+        if base.joint_vel_lowpass is not None:
             dq[base.joint_vel_lowpass_ids] = base.joint_vel_lowpass.output[i].to(dq.dtype)
-        extra = {"acc": imu.data.lin_acc_b[i].double().cpu().numpy()} if "acc" in ROBOT_STATE_FIELDS else {}  # GOLEM b56e2af dropped it
         return RobotState(q=d.joint_pos[i, ids].double().cpu().numpy(), dq=dq[ids].double().cpu().numpy(),
-                          quat=reported_quat(imu.data.quat_w[i]), gyro=gyro, **extra)
+                          quat=reported_quat(imu.data.quat_w[i]), gyro=gyro)
 
     def reported_quat(quat_w: torch.Tensor) -> np.ndarray:
         """The quaternion /lowstate would give: the true one, times the calibration's offset for a calibrated export."""
@@ -178,24 +193,30 @@ def main(env_cfg, agent_cfg: dict):
         return quat_w.double().cpu().numpy()
 
     def sync(i: int = 0):
+        """The controller's command and action state set to env i's."""
         ctrl.mode = Mode.ARM if bool(arm.arm_mode[i]) else Mode.NAV
         ctrl.believed = arm.believed_b[i].double().cpu().numpy().copy()
+        ctrl.seed_q = arm.seed_q[i].double().cpu().numpy().reshape(-1).copy()
+        ctrl.seed_error = float(arm.seed_error[i])
         ctrl.cmd_vel = vel.vel_command_b[i, :3].double().cpu().numpy().copy()
         ctrl.cmd_filtered = vel.command[i, :3].double().cpu().numpy().copy()
         ctrl.steps = int(base.episode_length_buf[i])
+        ctrl.reward_share = {agent: float(base.reward_share.lambda_of(agent)[i]) for agent in base.possible_agents}
         ctrl.legs_last = legs_term.applied_actions[i].double().cpu().numpy().copy()
         ctrl.arms_last = arms_term.applied_actions[i].double().cpu().numpy().copy()
         ctrl.residual = arms_term._residual[i].double().cpu().numpy().copy()
-        if getattr(ctrl, "arm_ik", None):  # IKPostureArmAction's state: its trajectory, integral, latch and posture base
-            ctrl.ik_q = arms_term._ik_q[i].double().cpu().numpy().copy()
-            ctrl.traj_v = arms_term._traj_v[i].double().cpu().numpy().copy()
-            ctrl.integral = arms_term._integral[i].double().cpu().numpy().copy()
-            ctrl.frozen, ctrl.settled_steps = bool(arms_term._frozen[i]), int(arms_term._settled_steps[i])
-            seed = arms_term._rest[i].clone()
-            if arms_term.cfg.posture_from_command:
-                for a, cols in enumerate(arms_term._arm_cols):
-                    seed[cols] = arm.seed_q[i, a]
-            ctrl.seed_q = seed.double().cpu().numpy()
+        ctrl.ik_q = arms_term._ik_q[i].double().cpu().numpy().copy()
+        ctrl.traj_v = arms_term._traj_v[i].double().cpu().numpy().copy()
+        ctrl.integral = arms_term._integral[i].double().cpu().numpy().copy()
+        ctrl.frozen, ctrl.settled_steps = bool(arms_term._frozen[i]), int(arms_term._settled_steps[i])
+
+    def solved(believed: np.ndarray, start: np.ndarray, iters: int) -> np.ndarray:
+        """(14,): lmg_deploy's kinematics' solve for the wrist poses believed (2, 7), iters iterations from the arm
+        angles start (14,)."""
+        q0 = default_q.copy()
+        q0[ARM_START:] = start
+        return kin.solve_arms(believed, q0, solve_low, solve_high, iters=iters, damping=float(solve["damping"]),
+                              rot_weight=float(solve["rot_weight"]))[ARM_START:]
 
     def compare(prefix, terms, deploy, trained):
         k = 0
@@ -210,54 +231,58 @@ def main(env_cfg, agent_cfg: dict):
 
     obs, _ = base.reset()
     states = base.state()
-    worst["rest_pose"] = float(np.abs(ctrl.rest_pose - arm.rest_pose_b.double().cpu().numpy()).max())
+    rest = arm.rest_pose_b.double().cpu().numpy()
+    kin.update(default_q)
+    worst["kin/rest_pose"] = float(max(np.abs(np.concatenate(kin.wrist_pose(a)) - rest[a]).max() for a in range(2)))
+    if ctrl is not None:
+        worst["rest_pose"] = float(np.abs(ctrl.rest_pose - rest).max())
+    clip = env_cfg.clip_actions
     for _ in range(args.steps):
         state = env_state()
-        sync()
-        kin.update(state.q)
-        deploy_obs = ctrl.observations(state)  # each agent's terms as the export lists them
-        compare("legs", LEGS, deploy_obs["legs"], obs["legs"][0].double().cpu().numpy())
-        compare("arms", ARMS, deploy_obs["arms"], obs["arms"][0].double().cpu().numpy())
-
         actions = act(obs, states)
-        clip = env_cfg.clip_actions
         a_legs = actions["legs"][0].double().clamp(-clip, clip).cpu().numpy()
         a_arms = actions["arms"][0].double().clamp(-clip, clip).cpu().numpy()
         worst["net/legs"] = max(worst["net/legs"], float(np.abs(legs_net(obs["legs"][0].cpu().numpy()) - a_legs).max()))
         worst["net/arms"] = max(worst["net/arms"], float(np.abs(arms_net(obs["arms"][0].cpu().numpy()) - a_arms).max()))
+        if ctrl is not None:
+            sync()
+            kin.update(state.q)
+            deploy_obs = ctrl.observations(state)  # each agent's terms as the export lists them
+            compare("legs", LEGS, deploy_obs["legs"], obs["legs"][0].double().cpu().numpy())
+            compare("arms", ARMS, deploy_obs["arms"], obs["arms"][0].double().cpu().numpy())
+            # the controller's own action mappings for the env's actions, from this state
+            target_legs = ctrl.legs_targets(a_legs, state)
+            target_arms = ctrl._posture_arms(state, a_arms)
 
-        # the deploy action mapping for the env's actions, from this state
-        target = ctrl.default.copy()
-        legs = slice(0, NUM_LEGS)
-        target[legs] = ctrl.legs_targets(a_legs, state)  # the controller's own mapping
-        arms = slice(ARM_START, len(names))
-        if getattr(ctrl, "arm_ik", None):  # the controller's own IKPostureArmAction mapping
-            target[arms] = ctrl._posture_arms(state, a_arms)
-        else:
-            ik = state.q[ARM_START:].copy()
-            for a in range(ctrl.num_arms):
-                cols = kin.arm_cols[a] - ARM_START
-                ik[cols] += kin.ik_step(a, ctrl.believed[a, :3], ctrl.believed[a, 3:], ctrl.ik_damping, ctrl.max_ik_step)
-            residual = ctrl.residual + ctrl.filter_alpha * (a_arms - ctrl.residual)
-            target[arms] = ctrl._torque_bound(ctrl._bound(ik + residual * ctrl.arms_scale, arms), state, arms)
-
+        last_seed, last_goal = arm.seed_q[0].double().cpu().numpy().reshape(-1), int(arm.command_counter[0])
         obs, _, terminated, truncated, _ = base.step(actions)
         states = base.state()
-        applied = robot.data.joint_pos_target[0, ids].double().cpu().numpy()
-        worst["target/legs"] = max(worst["target/legs"], float(np.abs(target[:NUM_LEGS] - applied[:NUM_LEGS]).max()))
-        worst["target/arms"] = max(worst["target/arms"], float(np.abs(target[ARM_START:] - applied[ARM_START:]).max()))
-        if bool(terminated["legs"][0] | truncated["legs"][0]):
+        done = bool(terminated["legs"][0] | truncated["legs"][0])
+        if ctrl is not None:
+            applied = robot.data.joint_pos_target[0, ids].double().cpu().numpy()
+            worst["target/legs"] = max(worst["target/legs"], float(np.abs(target_legs - applied[:NUM_LEGS]).max()))
+            worst["target/arms"] = max(worst["target/arms"], float(np.abs(target_arms - applied[ARM_START:]).max()))
+        if not done and int(arm.command_counter[0]) == last_goal and bool(arm.arm_mode[0] & ~arm.rest_goal[0]):
+            # the same goal a step on: the env's solution is step_iters iterations from its last one
+            deploy_seed = solved(arm.believed_b[0].double().cpu().numpy(), last_seed, int(solve["step_iters"]))
+            env_seed = arm.seed_q[0].double().cpu().numpy().reshape(-1)
+            worst["kin/arm_solve"] = max(worst["kin/arm_solve"], float(np.abs(deploy_seed - env_seed).max()))
+        if done:
             legs_net.reset(), arms_net.reset()
         runner.agent.reset_rnn(terminated["legs"] | truncated["legs"])  # every env's, as training zeroed them
 
     result = {"checkpoint": args.checkpoint, "export": args.export, "steps": args.steps,
               "physics": {"dt": env_cfg.sim.dt, "decimation": env_cfg.decimation},
-              "worst_abs_diff": {k: round(v, 6) for k, v in worst.items()}}
+              "controller_refused": refused, "not_compared": not_compared,
+              "worst_abs_diff": {k: float(f"{v:.3g}") for k, v in worst.items()}}
     print(json.dumps(result, indent=1))
     json.dump(result, open(os.path.join(out_dir, "parity.json"), "w"), indent=1)
     over = {k: v for k, v in worst.items() if v > args.tolerance}
-    if over:
-        print(f"[FAIL] parity: over the tolerance {args.tolerance:g}: {over}")
+    if over or refused:
+        if over:
+            print(f"[FAIL] parity: over the tolerance {args.tolerance:g}: {over}")
+        if refused:
+            print(f"[FAIL] parity: lmg_deploy's controller refused the export ({refused}); not compared: {not_compared}")
         sys.stdout.flush()
         os._exit(1)
     print(f"[PASS] parity: every difference within {args.tolerance:g}")

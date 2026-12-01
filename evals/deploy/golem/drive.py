@@ -1,9 +1,10 @@
 """The deploy test's driver, in GOLEM's ros container (run.sh starts it): confirm the engage as the operator does,
 wait for the policy node's release of the sim's elastic band, then send THE command program (evals/common/program.py,
 its moves and stops from "standing free" on) on /cmd_vel at 50 Hz of sim time, and, if the export takes arm goals,
-ARMS_ONLY_GOALS standing goals on /marl_deploy_node/arm_goal from its goal table. Every segment is marked in
-events.json (with its sim time); GOLEM's stack-test driver records /cmd_vel, /lowcmd's writers and SLAM's streams
-(drive.npz). Python 3.10 + rclpy, numpy, yaml (the ros image's).
+the standing goals run.sh drew from its goal pool (<out>/arm_goals.npy: per goal a wrist pose per arm, pelvis frame,
+x y z qw qx qy qz) on /marl_deploy_node/arm_goal. Every segment is marked in events.json (with its sim time); GOLEM's
+stack-test driver records /cmd_vel, /lowcmd's writers and SLAM's streams (drive.npz). Python 3.10 + rclpy, numpy,
+yaml (the ros image's).
 
     python3 drive.py --out /out
 """
@@ -39,10 +40,9 @@ def main() -> int:
     from std_msgs.msg import Float32MultiArray, String
     from std_srvs.srv import Trigger
     settings = yaml.safe_load(open(os.path.join(POLICY, "export.yaml")))
-    r = settings.get("command_ranges") or {}
-    full = tuple(float(max(abs(v[0]), abs(v[1]))) for v in (r.get("lin_vel_x", [-0.55, 0.55]),
-                                                            r.get("lin_vel_y", [-0.54, 0.54]),
-                                                            r.get("ang_vel_z", [-0.97, 0.97])))
+    # the run's velocity command range's edge per axis
+    full = tuple(float(max(abs(v) for v in settings["command_ranges"][axis]))
+                 for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_z"))
     d = stack_test.Driver(a.out)
     d.name = "lmg_evals"
     cmd_pub = d.node.create_publisher(Twist, "/cmd_vel", 10)
@@ -91,15 +91,12 @@ def main() -> int:
             d.samples(time.time())
         cmd_pub.publish(Twist())
         d.mark("program_end")
-        if settings.get("arm_goals") and settings.get("arm_seed_table"):
-            table = np.load(os.path.join(POLICY, os.path.basename(settings["arm_seed_table"])))
-            rows = [table[f"poses_{i}"] for i in range(2)]
-            rng = np.random.default_rng(0)
-            for g in range(program.ARMS_ONLY_GOALS):
+        goals_file = os.path.join(a.out, "arm_goals.npy")
+        if os.path.isfile(goals_file):
+            for g, poses in enumerate(np.load(goals_file)):
                 pa = PoseArray()
                 pa.header.frame_id = "pelvis"
-                for arm in range(2):
-                    row = rows[arm][rng.integers(len(rows[arm]))]
+                for row in poses:
                     p = Pose()
                     p.position.x, p.position.y, p.position.z = (float(v) for v in row[:3])
                     p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z = (float(v) for v in row[3:7])

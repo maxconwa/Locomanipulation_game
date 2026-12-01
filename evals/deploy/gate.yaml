@@ -1,5 +1,5 @@
-# The deploy gate's thresholds (evals/deploy/gate.py). Starting values (2026-11-22), to be tuned once runs have been
-# seen; a check that cannot run on the machine's GOLEM / bags / GPU is NOT RUN and fails the gate.
+# The deploy gate's thresholds (evals/deploy/gate.py). A check that cannot run on the machine's GOLEM / bags / GPU is
+# NOT RUN and fails the gate. metric_code (test_sportmode_metrics.py) has none: it passes or it does not.
 
 golem:                       # evals/deploy/golem: the export under lmg_deploy in GOLEM's RoboCasa sim
   min_cos_v: 0.90            # per move with a linear command: direction cos(commanded, actual), stride-averaged
@@ -10,8 +10,8 @@ golem:                       # evals/deploy/golem: the export under lmg_deploy i
   arm_reach_m: 0.05          # arm goals (an export that takes them): both wrists within this at the goal's end
   min_arm_reached: 1.0       # share of goals reached
 
-parity:                      # evals/deploy/parity.py (Isaac): the deploy controller against the training env
-  tolerance: 2.0e-3          # every term's worst difference (its own default)
+parity:                      # evals/deploy/parity.py (Isaac): lmg_deploy against the training env
+  tolerance: 2.0e-3          # every comparison's worst difference (its own default)
 
 stress:                      # evals/deploy/stress_mujoco.py
   zero_fall_cells: [nominal, hw, hang, hang_hw]   # conditions whose cells must not fall at all (standard grid)
@@ -19,6 +19,3 @@ stress:                      # evals/deploy/stress_mujoco.py
   small60_conditions: [nominal, hw, hang, hang_hw, strength085]  # a small command after a 60 s stand: no falls
   seeds: 8
   pp_seeds: 4                # the pre-pose engage grid: every cell passes its own marks
-
-metric_code:                 # evals/deploy/test_sportmode_metrics.py: the metric code reproduces the report
-  required: true

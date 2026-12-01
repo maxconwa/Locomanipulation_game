@@ -2,14 +2,15 @@
 
     python -m evals.mujoco.get_video --legs <ckpt or export dir> [--arms <ckpt or export dir>]
     python -m evals.mujoco.get_video --arms <ckpt or export dir>                  (the pelvis pinned)
-        [--plant isaac|robocasa] [--seed 0] [--every 2] [--out <mp4>]
+        [--plant isaac|robocasa] [--reward_share <v>|<legs>/<arms>] [--seed 0] [--every 2] [--out <mp4>]
 
 Legs active: hung on the hoist with the feet off the ground, lowered onto its feet, the rope released (training's
 rope model: a spring-damper at a hook on the torso carrying the program's share of the weight), then the moves,
 each followed by a stop. Without --arms every arm joint is held at 0 rad. Arms active: a goal every GOAL_EVERY_S from
-the arms' own goal table, drawn as a thick RGB frame (x red, y green, z blue) at the goal and a thin one at the wrist
-it moves. Arms alone: the pelvis pinned, goals only. On the ground: velocity arrows and turn-rate arcs, commanded green,
-actual orange. Two tiles: a third-person tracking view and a side view.
+the arms export's goal pool (riding on the pelvis), drawn as a thick RGB frame (x red, y green, z blue) at the goal
+and a thin one at the wrist it moves. Arms alone: the pelvis pinned, goals only. On the ground: velocity arrows and
+turn-rate arcs, commanded green, actual orange. Two tiles: a third-person tracking view and a side view.
+--reward_share: the lambda the actors observe (default 0.5, or the nearest the run trained with).
 
 A checkpoint is exported once into logs/evals/<run>/mujoco/exports. Writes logs/evals/<run>/mujoco/video_<N>[...].mp4
 (the legs' run when given, else the arms') and a smaller copy (_small.mp4, 960 px, if ffmpeg is there). Needs
@@ -31,7 +32,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 import numpy as np  # noqa: E402
 
-from evals.common import outputs, program, runs  # noqa: E402
+from evals.common import conditions, outputs, program, runs  # noqa: E402
 
 AXIS_RGBA = [np.array(c, np.float32) for c in ([0.95, 0.1, 0.1, 1.0], [0.1, 0.85, 0.1, 1.0], [0.15, 0.3, 1.0, 1.0])]
 CMD_RGBA = np.array([0.1, 0.9, 0.2, 0.9], np.float32)
@@ -59,6 +60,8 @@ def main():
     ap.add_argument("--legs")
     ap.add_argument("--arms")
     ap.add_argument("--plant", default="isaac", choices=["isaac", "robocasa"])
+    ap.add_argument("--reward_share", type=conditions.reward_share, default=None,
+                    help="The lambda the actors observe: `v` (both) or `legs/arms`.")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--every", type=int, default=2, help="Render every n-th policy step (50 fps at 100 Hz).")
     ap.add_argument("--out")
@@ -72,6 +75,7 @@ def main():
     import torch
 
     from evals.mujoco import runner as R
+    from evals.mujoco.common import SOLE_Z
     from evals.mujoco.policy import combined_settings
     from evals.mujoco.sim import qmul, qrot
 
@@ -79,20 +83,16 @@ def main():
     arms_export, arms_ckpt = resolve(a.arms) if a.arms else (None, None)
     settings = combined_settings(legs_export, arms_export)
     legs, arms = legs_export is not None, arms_export is not None
-    sim = R.make_sim(settings, legs_export, arms_export, a.plant, pinned=not legs, hold_zero=legs and not arms)
+    sim = R.make_sim(settings, legs_export, arms_export, a.plant, pinned=not legs, hold_zero=legs and not arms,
+                     share=a.reward_share)
     model, d = sim.m, sim.d
     model.vis.global_.offwidth, model.vis.global_.offheight = TILE_W, TILE_H
     rng = np.random.default_rng(a.seed)
     sim.reset(rng)
     R.reset_actors(sim)
-    sim.arm_goal_keeps_walking = legs and arms
-    r = settings.get("command_ranges") or {}
-    full = tuple(float(max(abs(v[0]), abs(v[1]))) for v in (r.get("lin_vel_x", [-0.55, 0.55]),
-                                                            r.get("lin_vel_y", [-0.54, 0.54]),
-                                                            r.get("ang_vel_z", [-0.97, 0.97])))
-    segs = program.segments(legs, full)
+    segs = program.segments(legs, R.command_edges(settings))
     goal_at = set(int(round(t / sim.policy_dt)) for t in program.goal_times(segs, legs)) if arms else set()
-    tables, goal_rng = (R.goal_table(settings), np.random.default_rng(a.seed + 1)) if arms else (None, None)
+    pool, goal_rng = (R.GoalPool(settings), np.random.default_rng(a.seed + 1)) if arms else (None, None)
     torso = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
     weight = float(model.body_mass.sum() * -model.opt.gravity[2])
 
@@ -104,11 +104,10 @@ def main():
         d.qpos[sim.qadr], d.qvel[:] = sim.default, 0.0
         d.qpos[3:7], d.qpos[0:3] = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 1.2)
         mujoco.mj_forward(model, d)
-        sole = min(d.xpos[f][2] for f in sim.feet) + R.C.SOLE_Z
+        sole = min(d.xpos[f][2] for f in sim.feet) + SOLE_Z
         d.qpos[2] += program.HANG_LIFT - sole
         mujoco.mj_forward(model, d)
-        sim.applied = sim.default.copy()
-        sim.ik_q = d.qpos[sim.qadr][sim.arm_idx].copy()
+        sim.start_episode()
         anchor0 = hook_point().copy()
 
     def rope(t):
@@ -174,8 +173,9 @@ def main():
     if a.out:
         out = Path(a.out)
     elif owner is not None:
-        tag = f"video_{runs.step_of(owner)}" + (f"_with_{runs.short(runs.run_dir_of(arms_ckpt))}_{runs.step_of(arms_ckpt)}"
-                                               if legs_ckpt and arms_ckpt else "") + ("" if a.plant == "isaac" else f"_{a.plant}")
+        tag = (f"video_{runs.step_of(owner)}" + (f"_with_{runs.short(runs.run_dir_of(arms_ckpt))}_{runs.step_of(arms_ckpt)}"
+                                                if legs_ckpt and arms_ckpt else "")
+               + ("" if a.plant == "isaac" else f"_{a.plant}") + conditions.reward_share_suffix(a.reward_share))
         out = outputs.eval_dir(runs.name(runs.run_dir_of(owner)), "mujoco", "legs" if legs else "arms") / f"{tag}.mp4"
     else:
         ap.error("--out is needed for an export without its run")
@@ -192,7 +192,7 @@ def main():
         seg = program.at(segs, t)
         sim.vel_cmd = np.array(seg.cmd)
         if k in goal_at:
-            sim.arm_mode, sim.believed = True, R.draw_goal(tables, goal_rng)
+            sim.set_arm_goal(*pool.draw(goal_rng))
             goal_n += 1
             obs = sim.observations()
         carried, anchor = rope(t)

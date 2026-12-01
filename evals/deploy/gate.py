@@ -6,7 +6,8 @@ writes one report: PASS only if every check ran and passed (a check that could n
 
 Checks (gate.yaml has their thresholds):
   metric_code  test_sportmode_metrics.py: the scorecards' metric code reproduces the sport-mode report (CPU)
-  parity       parity.py: the deploy controller against the training env, step by step (Isaac, GPU; --isaac_python)
+  parity       parity.py: lmg_deploy against the training env, step by step; a controller that refuses the export
+               fails (Isaac, GPU; --isaac_python)
   stress       stress_mujoco.py: the hardware-perturbation grid (no falls in its zero-fall cells), the 180 s stands,
                a small command after a 60 s stand (no falls), the pre-pose engage grid (every cell passes) (CPU)
   golem        golem/run.sh: the export under lmg_deploy in GOLEM's RoboCasa sim, THE command program (docker, GPU)
@@ -37,6 +38,13 @@ CHECKS = ("metric_code", "parity", "stress", "golem")
 PASS, FAIL, NOT_RUN = "PASS", "FAIL", "NOT RUN"
 
 
+def isaac_python() -> str:
+    """$ISAAC_PYTHON, else the env_isaaclab python of the conda install that has one."""
+    found = [p for p in (os.path.expanduser(f"~/{conda}/envs/env_isaaclab/bin/python") for conda in ("miniconda3", "anaconda3"))
+             if os.path.isfile(p)]
+    return os.environ.get("ISAAC_PYTHON") or (found[0] if found else "python")
+
+
 def run(cmd, log: Path, env=None, cwd=REPO) -> int:
     log.parent.mkdir(parents=True, exist_ok=True)
     print(f"[gate] {' '.join(str(c) for c in cmd)}  > {log}", flush=True)
@@ -55,7 +63,7 @@ def tail(log: Path, n=3) -> str:
     return errors[-1][:400] if errors else " / ".join(ln.strip() for ln in lines[-n:])
 
 
-def check_metric_code(a, g, d: Path):
+def check_metric_code(d: Path):
     log = d / "metric_code.log"
     code = run([sys.executable, "-m", "evals.deploy.test_sportmode_metrics"], log)
     text = open(log, errors="replace").read()
@@ -75,10 +83,13 @@ def check_parity(a, g, d: Path, export: Path):
     pj = out / "parity.json"
     if not pj.is_file():
         return NOT_RUN, f"parity did not finish (exit {code}): {tail(log)}", {}
-    worst = json.load(open(pj)).get("worst_abs_diff", {})
+    result = json.load(open(pj))
+    worst, refused = result["worst_abs_diff"], result["controller_refused"]
     over = {k: v for k, v in worst.items() if v > g["parity"]["tolerance"]}
-    return (FAIL if over else PASS), (f"over {g['parity']['tolerance']:g}: {over}" if over else
-                                      f"worst {max(worst.values(), default=0):.1e}"), {"worst": worst}
+    problems = ([f"lmg_deploy's controller refused the export ({refused}); not compared: {result['not_compared']}"]
+                if refused else []) + ([f"over {g['parity']['tolerance']:g}: {over}"] if over else [])
+    return (FAIL if problems else PASS), ("; ".join(problems) or f"worst {max(worst.values(), default=0):.1e}"), {
+        "worst": worst, "controller_refused": refused}
 
 
 def check_stress(a, g, d: Path, export: Path):
@@ -144,8 +155,8 @@ def main():
     ap.add_argument("--only", default="", help="Comma list: run only these.")
     ap.add_argument("--gate", default=str(HERE / "gate.yaml"))
     ap.add_argument("--golem", default=os.environ.get("GOLEM", os.path.expanduser("~/GOLEM")))
-    ap.add_argument("--isaac_python", default=os.environ.get(
-        "ISAAC_PYTHON", os.path.expanduser("~/anaconda3/envs/env_isaaclab/bin/python")))
+    ap.add_argument("--isaac_python", default=isaac_python(),
+                    help="The python parity runs in (default: $ISAAC_PYTHON, else conda's env_isaaclab).")
     ap.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
     ap.add_argument("--imu_calibration_file", default=None,
                     help="The robot's torso-IMU calibration for the GOLEM run (default: GOLEM's"
@@ -168,15 +179,14 @@ def main():
         d = Path(a.out)
     d.mkdir(parents=True, exist_ok=True)
     selected = [c for c in CHECKS if (not a.only or c in a.only.split(",")) and c not in a.skip.split(",")]
-    fns = {"metric_code": check_metric_code, "parity": check_parity, "stress": check_stress, "golem": check_golem}
+    fns = {"parity": check_parity, "stress": check_stress, "golem": check_golem}
     results = {}
     for name in CHECKS:
         if name not in selected:
             results[name] = {"status": "skipped", "detail": "--skip / --only"}
             continue
         try:
-            args = (a, g, d) if name == "metric_code" else (a, g, d, export)
-            status, detail, extra = fns[name](*args)
+            status, detail, extra = check_metric_code(d) if name == "metric_code" else fns[name](a, g, d, export)
         except Exception as e:  # noqa: BLE001  (a check's own failure to run is NOT RUN, with why)
             status, detail, extra = NOT_RUN, f"{type(e).__name__}: {e}", {}
         results[name] = {"status": status, "detail": detail, **extra}

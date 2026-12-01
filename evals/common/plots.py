@@ -4,8 +4,8 @@ wall-clock hours, with the baseline dashed; and the runs' training curves the sa
 Series: the run being looked at takes slot 1 (blue) always; prior runs (the newest of the same task, runs.prior_runs)
 take the next slots in order, newest first; runs differing only in their seed are one series, the seeds' mean with
 their range as a band. Each series also has its own marker and a direct label at its last point, so no series is told
-apart by colour alone. A scorecard taken under other conditions than the run's newest (conditions.stamp's hash; e.g.
-the history imported from logs/candidates) is drawn hollow and thin, joined only to its own kind.
+apart by colour alone. A scorecard taken under other conditions than the run's newest (conditions.stamp's hash) is
+drawn hollow and thin, joined only to its own kind.
 Reads cached scorecards only: it never scores anything.
 
 Writes <dir>/plot_steps.png, plot_hours.png, plot_training_steps.png, plot_training_hours.png.
@@ -32,25 +32,21 @@ DASH = (0, (5, 3))
 
 
 def reference(run_dirs: list[Path], backend: str, body: str, like: dict | None = None) -> tuple[dict | None, Path | None]:
-    """The arms' reference (scorecard_ik_only.json, the IK alone): the run's own, else a compared run's, else the
-    newest of any run on the same task; (None, None) if there is none."""
+    """The arms' reference for the plain scorecards (scorecard_ik_only.json: the base controller alone, the pelvis
+    pinned): the run's own, else a compared run's, else the newest of any run, one taken like the run's own
+    scorecards (as many envs and goals) first; (None, None) if there is none."""
     for r in run_dirs:
         f = outputs.eval_dir(runs.name(r), backend, body) / "scorecard_ik_only.json"
         if f.is_file():
             return json.load(open(f)), f
-    t = runs.task(run_dirs[0]) if run_dirs else None
-    found = []
-    for f in sorted(outputs.EVALS_ROOT.glob(f"*/{backend}/{body}/scorecard_ik_only.json"), reverse=True):
-        res = json.load(open(f))
-        if res.get("task") == t:  # the task the reference was taken on (older runs did not record theirs)
-            found.append((res, f))
-    # prefer one taken like the run's own scorecards (as many envs and goals)
+    found = [(json.load(open(f)), f)
+             for f in sorted(outputs.EVALS_ROOT.glob(f"*/{backend}/{body}/scorecard_ik_only.json"), reverse=True)]
     same = [(r, f) for r, f in found if like and (r.get("num_envs"), r.get("goals")) == (like.get("num_envs"), like.get("goals"))]
     return (same or found or [(None, None)])[0]
 
 
 def scorecards(run_dir: Path, backend: str, body: str, row_fn, ref: dict | None = None) -> list[dict]:
-    """The run's plain scorecards (scorecard_<N>.json: no sampled, coupled or off-table variants), by step, each with
+    """The run's plain scorecards (scorecard_<N>.json: no suffixed variants), by step, each with
     "values": {row key: value} (rows recomputed by row_fn for a json written before rows existed)."""
     d = outputs.eval_dir(runs.name(run_dir), backend, body)
     out = []

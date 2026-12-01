@@ -14,7 +14,7 @@
 #
 # Env: GOLEM (default ~/GOLEM), ROS_DOMAIN_ID (default 196), SIM_IMAGE, ROS_IMAGE (GOLEM's defaults),
 #   IMU_CALIBRATION_FILE: mounted over lmg_deploy's config/imu_calibration.yaml (default: GOLEM's own, as checked out),
-#   SCORE_PYTHON: the python that scores (mujoco, numpy, scipy, yaml; default python3).
+#   SCORE_PYTHON: the python that draws the arm goals and scores (mujoco, torch, numpy, scipy, yaml; default python3).
 # Exit: 0 when the drive and the scoring pass; 1 when a check fails or a step does; 2 bad arguments; 3 build failure.
 set -eo pipefail
 EXPORT=${1:?usage: run.sh <export dir> <out dir>}
@@ -61,6 +61,19 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
     echo "export: $EXPORT"
     echo "imu_calibration_file: ${IMU_CALIBRATION_FILE:-the one in GOLEM}"
 } > "$OUT/lmg_evals.yaml"
+
+# the standing arm goals the driver sends (an export that takes them), drawn as training draws them: a pool row per
+# arm, pairs whose solutions collide drawn again
+(cd "$REPO" && ${SCORE_PYTHON:-python3} -c "
+import sys
+import numpy as np
+from evals.common import program
+from evals.mujoco import common, runner
+settings = common.load_deploy_cfg(sys.argv[1])
+if settings['arm_goals']:
+    pool, rng = runner.GoalPool(settings), np.random.default_rng(0)
+    np.save(sys.argv[2], np.stack([pool.draw(rng)[0] for _ in range(program.ARMS_ONLY_GOALS)]))
+" "$EXPORT" "$OUT/arm_goals.npy")
 
 echo "[lmg_evals] DDS domain $ROS_DOMAIN_ID, output in $OUT"
 sim_test_build_ros

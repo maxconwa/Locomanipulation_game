@@ -1,5 +1,5 @@
-"""The reward-share sweep: a LocoManip-Marl-Direct-v0 checkpoint's legs and arms scorecards with both lambdas pinned
-at each value (default 0, 0.5, 1), one Isaac process per scorecard; scored ones are cached as usual (--force).
+"""The reward-share sweep: a two-agent checkpoint's legs and arms scorecards with both lambdas pinned at each value
+(default 0, 0.5, 1), one Isaac process per scorecard.
 
     python -m evals.isaac.reward_share_sweep --checkpoint <run>/checkpoints/agent_<N>.pt [--values 0,0.5,1]
         [--grid] [--bodies legs,arms] [--no_reference] [any other option or override, passed to every scorecard]
@@ -8,9 +8,12 @@ at each value (default 0, 0.5, 1), one Isaac process per scorecard; scored ones 
 equal pairs keep the _share<v> names; --skip_equal leaves them out (a --checkpoint scorecard scores again even when
 its file exists, so after a plain sweep this saves rescoring the diagonal).
 
+The legs scorecards hold the arms at rest; the arms scorecards run the checkpoint's own legs on the free pelvis
+(--reward_share implies --legs_checkpoint same).
+
 Writes the scorecards' usual files with a _share<v> suffix (evals/isaac/{legs,arms}/get_scorecard.py --reward_share)
 and lists what ran. Before each arms scorecard, its IK-only reference at the same lambda (--ik_only: zero arms
-actions, the run's legs balancing), as get_scorecard --run does; --no_reference skips it. Options only one body's
+actions, the same legs), as get_scorecard --run does; --no_reference skips it. Options only one body's
 scorecard has (--goals, --segments_per_env, ...) must go with --bodies of that body alone: the other scorecard would
 take them for Hydra overrides and stop.
 """

@@ -1,33 +1,34 @@
 """The hardware-perturbation stress test in MuJoCo: an exported policy (GOLEM lmg_deploy's legs.pt / arms.pt,
 TorchScript, LSTM state carried) on CL_Assets' H1-2 MJCF, the model GOLEM's RoboCasa sim uses, at 500 Hz.
 
-Builds on evals.mujoco.sim.MarlMujoco (the env's action bounds, PD, IK, command filter, gait clock and
-observations, all from the export's settings) and adds the perturbations (CONDITIONS):
+Builds on evals.mujoco.sim.MarlMujoco (the env's action bounds, PD, arm controller, command filter, gait clock and
+observations, all from the export's settings; no arm goals; each actor's reward-share lambda 0.5, or the nearest its
+run trained with) and adds the perturbations (CONDITIONS):
   plant          robocasa: the MJCF's joint dynamics (damping 10, frictionloss 0.2, armature 0.1, as RoboCasa);
                  isaac: the training plant's (none, armature 0.01)
   strength       the motors' torque x s (kp, kd and the effort limit together); gain: kp and kd x g
   dq_lowpass_hz  the observed hip yaw, pitch, roll, knee and torso velocity through the motor drivers' 2nd-order
-                 low-pass at this cutoff (sim.ROBOT_JOINT_VEL_LOWPASS; the robot's, 2026-11-24 bags); 0: the export's
+                 low-pass at this cutoff (sim.ROBOT_JOINT_VEL_LOWPASS, the robot's); 0: the export's
                  own (joint_vel_lowpass, what its run trained with), if any
   delay_ms       the joint targets this late; torso_kg: added to the torso; enc: encoder offsets on the legs (rad)
   hang_s         held on the gantry (feet 8 cm up) this long, then lowered onto the feet over LOWER_S
   prepose        the engage from lmg_deploy's pre-pose (pp_* conditions; GOLEM's marl_deploy_node._prepose and
-                 controller.reset, the sequence of sagged_engage.py of 2026-11-20): on the gantry, lowered onto the
+                 controller.reset): on the gantry, lowered onto the
                  feet with a rope carrying `rope` of the weight, the pre-pose easing to the start pose, then the
                  policy engaged with the deploy's reset; the rope kept or released (`release`) at the engage. Starts:
                    hung     engaged on the gantry, feet 8 cm up; lowered PP_HUNG_HOLD_S later
                    settled  the default pose on the feet
-                   bag      the robot's measured pre-pose at its 2026-11-20 11:57 engage (data/bag_engage_q.npy)
-                   bag1449  the one at its 14:49 engage (data/bag_engage_q_1449.npy: unsettled, 0.16 rad off)
+                   bag      the robot's measured pre-pose at an engage (data/bag_engage_q.npy)
+                   bag1449  the one at another (data/bag_engage_q_1449.npy: unsettled, 0.16 rad off)
                    random   a draw from the training's pre-pose range (PREPOSE_JOINT_RANGES; per seed)
                  Run for PP_AFTER_S with a zero command; scored on the first 0.5 s, 0.5-1 s and the stance after (pp
                  table). The sag comes from the pre-pose commanding the start pose (this MJCF's ankles are stiffer
                  than the robot's, which sags under the default pose's command): the jumps count from the measured
                  pose, the robot's from the default
-  imu_pitch, vib_k   for an export on the torso IMU (export imu.source lowstate): the quaternion's pitch bias as the
-                 policy reads it ("lo" / "hi": the trained range's ends; default its centre): for imu.orientation
-                 calibrated the error lmg_deploy's calibration leaves, for raw the offset itself; and its gyro's
-                 vibration tied to leg motion, x TORSO_GYRO_PER_DQ (a 20-21 Hz wave)
+  imu_pitch, vib_k   the torso IMU's quaternion's pitch bias as the policy reads it ("lo" / "hi": the trained range's
+                 ends; default its centre): for imu.orientation calibrated the error lmg_deploy's calibration leaves,
+                 for raw the offset itself; and its gyro's vibration tied to leg motion, x TORSO_GYRO_PER_DQ (a
+                 20-21 Hz wave)
 Per job (one condition, profile, plant and seed) one robot for --seconds; jobs run in parallel processes. --video COND
 renders one job of COND (seed 0) to an mp4 instead.
 
@@ -90,8 +91,8 @@ CONDITIONS = {
     "lstm_reset_arms": {"lstm_reset_s": 10.0, "lstm_reset_which": "arms"},
 }
 # the pre-pose grid: each start with the rope kept and released, with the hardware effects and the torso IMU's
-# vibration at x4 (sagged_engage.py's --head-res 4 matched the bag's input); the bag's pose and the settled one also at
-# the ends of the quaternion bias range the export trained on (pitch_lo, pitch_hi)
+# vibration at x4 (which matched the robot's recorded gyro); the bag's pose and the settled one also at the ends of the
+# quaternion bias range the export trained on (pitch_lo, pitch_hi)
 PP_STARTS = ("hung", "settled", "bag", "bag1449", "random")
 for _start in PP_STARTS:
     for _rope in ("keep", "release"):
@@ -100,8 +101,8 @@ for _start in ("settled", "bag"):
     for _end in ("lo", "hi"):
         CONDITIONS[f"pp_{_start}_release_pitch_{_end}"] = dict(_HW, prepose=_start, release=True, vib_k=4.0,
                                                                imu_pitch=_end)
-# delay_ms: the robot's /lowstate to command 1.1 ms (p99 2.1) plus the safety relay's up to 2 ms (2026-11-23 bags; the
-# motors' own latency unmeasured): 4 ms nominal, 20 in the hardware bundle (_HW). 10 until 2026-11-23
+# delay_ms: the robot's /lowstate to command 1.1 ms (p99 2.1) plus the safety relay's up to 2 ms (the motors' own
+# latency unmeasured): 4 ms nominal, 20 in the hardware bundle (_HW)
 NOMINAL = {"strength": 1.0, "gain": 1.0, "dq_lowpass_hz": 0.0, "delay_ms": 4.0, "torso_kg": 0.0, "enc": 0.0,
            "hang_s": 0.0, "lstm_reset_s": 0.0, "lstm_reset_which": "both", "prepose": "", "rope": 0.4,
            "release": False, "imu_pitch": None, "vib_k": 0.0}
@@ -111,29 +112,27 @@ KNEE_IDX = [ALL_NAMES.index(n) for n in ("left_knee_joint", "right_knee_joint")]
 FALL_TILT, FALL_HEIGHT = 0.8, 0.55
 FLOOR_MARGIN, FLOOR_HOLD_S = 0.1, 0.5
 STAND_WINDOW = (2.0, 10.0)
-# the pre-pose engage (sagged_engage.py's sequence): s on the gantry, s lowering, s easing to the start pose, the
+# the pre-pose engage: s on the gantry, s lowering, s easing to the start pose, the
 # engage's time, s run after it; the hung start stays on the gantry this long after its engage
 PP_HANG_S, PP_LOWER_S, PP_EASE_S, PP_ENGAGE_S, PP_AFTER_S, PP_HUNG_HOLD_S = 1.5, 1.0, 2.0, 8.0, 8.0, 2.0
 PP_TETHER_K, PP_TETHER_D = 1500.0, 300.0  # N/m, N s/m: the rope's horizontal pull back to where it took over
-# 27 joint angles, policy order (rad), at the robot's engages of 2026-11-20 (lmg_legsenergy200k_s43_2026-11-20_1157 and
-# _1449, the last 20 ms before each)
+# 27 joint angles, policy order (rad), measured on the robot over the last 20 ms before two of its engages
 BAG_ENGAGE_Q = {"bag": REPO / "evals" / "deploy" / "data" / "bag_engage_q.npy",
                 "bag1449": REPO / "evals" / "deploy" / "data" / "bag_engage_q_1449.npy"}
 # the training's pre-pose joint offsets (locomanip_marl_env_cfg.PREPOSE_JOINT_RANGES; rad from the default pose)
 PREPOSE_JOINT_RANGES = {"ankle_pitch": (-0.3, 0.15), "ankle_roll": (-0.1, 0.1), "knee": (-0.1, 0.2), "hip": (-0.1, 0.1),
                         "torso": (-0.05, 0.05), "shoulder": (-0.15, 0.15), "elbow": (-0.15, 0.15), "wrist": (-0.15, 0.15)}
 # the torso IMU's gyro vibration: rad/s rms per rad/s rms of leg joint speed at vib_k 1 (on the robot 0.4-0.8 rad/s
-# while the legs thrashed at a few rad/s); and the lowstate model's noise and lag (lowstate_imu.LowstateImuCfg). The
-# noise is the robot's of 2026-11-23 (the quaternion's per-step noise 0.001 deg standing, 0.025-0.046 walking; the
-# gyro's 0.009-0.011 rad/s standing): until then 0.1 deg and 0.02 rad/s
+# while the legs thrashed at a few rad/s); and the lowstate model's noise and lag (lowstate_imu.LowstateImuCfg), the
+# robot's (the quaternion's per-step noise 0.001 deg standing, 0.025-0.046 walking; the gyro's 0.009-0.011 rad/s
+# standing)
 TORSO_GYRO_PER_DQ = 0.2
 TORSO_GYRO_AXES = np.array([0.6, 1.0, 0.4])
 LOWSTATE_QUAT_NOISE_DEG, LOWSTATE_LAG_MS, LOWSTATE_GYRO_NOISE = 0.05, 10.0, 0.01
 # the pp table's pass marks
 PP_MAX_MEAN_JUMP, PP_MAX_TORQUE_SHARE, PP_MAX_KNEE_OFFSET, PP_MAX_AT_LIMIT = 0.03, 0.85, 0.15, 0.05
-# the stance's pitch from 2 s on (deg, the pelvis against gravity): the 2026-11-23 bags of LegsFastEnv60k_s42 stood
-# at -0.5 deg after one engage and leaned back to -3.4 and -5.8 after two others (the ankles pulling, the weight
-# behind them), and those two tipped back to -10 deg when they stopped walking
+# the stance's pitch from 2 s on (deg, the pelvis against gravity): a robot that stands leaning back past this tips
+# over when it stops walking
 PP_MAX_STANCE_PITCH_DEG = 2.0
 
 
@@ -158,23 +157,20 @@ class StressMujoco(MarlMujoco):
         self.res_phase = 2 * math.pi * rng.uniform()
         self.torso_body = torso
         # the torso IMU as /lowstate reports it: the quaternion lagged and biased, the gyro biased, noisy and shaken
-        imu = deploy.get("imu") or {}
-        self.lowstate = imu.get("source") == "lowstate"
-        if self.lowstate:
-            ranges = imu_bias_ranges(imu)
-            bias = {k: 0.5 * (lo + hi) for k, (lo, hi) in ranges.items()}
-            if f["imu_pitch"] is not None:
-                bias["pitch"] = ranges["pitch"][0 if f["imu_pitch"] == "lo" else 1]
-            self.imu_bias_deg = bias
-            r, pt, y = (math.radians(bias[k]) for k in ("roll", "pitch", "yaw"))
-            rx = np.array([[1, 0, 0], [0, math.cos(r), -math.sin(r)], [0, math.sin(r), math.cos(r)]])
-            ry = np.array([[math.cos(pt), 0, math.sin(pt)], [0, 1, 0], [-math.sin(pt), 0, math.cos(pt)]])
-            rz = np.array([[math.cos(y), -math.sin(y), 0], [math.sin(y), math.cos(y), 0], [0, 0, 1]])
-            self.R_bias = rz @ ry @ rx
-            # training's draw (lowstate_imu.LowstateImuCfg: the robot's measured bias +- the range, since 2026-11-26)
-            self.gyro_bias = np.array([-0.0006, 0.0044, 0.0050]) + rng.uniform(-1, 1, 3) * np.array([0.003, 0.003, 0.005])
-            self.NOISE = {**self.NOISE, "ang_vel": 0.0, "grav": 0.0}  # the model's own noise instead
-            self.R_hist = deque(maxlen=int(round(LOWSTATE_LAG_MS / 1000 / m.opt.timestep)) + 1)
+        ranges = imu_bias_ranges(deploy["imu"])
+        bias = {k: 0.5 * (lo + hi) for k, (lo, hi) in ranges.items()}
+        if f["imu_pitch"] is not None:
+            bias["pitch"] = ranges["pitch"][0 if f["imu_pitch"] == "lo" else 1]
+        self.imu_bias_deg = bias
+        r, pt, y = (math.radians(bias[k]) for k in ("roll", "pitch", "yaw"))
+        rx = np.array([[1, 0, 0], [0, math.cos(r), -math.sin(r)], [0, math.sin(r), math.cos(r)]])
+        ry = np.array([[math.cos(pt), 0, math.sin(pt)], [0, 1, 0], [-math.sin(pt), 0, math.cos(pt)]])
+        rz = np.array([[math.cos(y), -math.sin(y), 0], [math.sin(y), math.cos(y), 0], [0, 0, 1]])
+        self.R_bias = rz @ ry @ rx
+        # training's draw (lowstate_imu.LowstateImuCfg: the robot's measured bias +- the range)
+        self.gyro_bias = np.array([-0.0006, 0.0044, 0.0050]) + rng.uniform(-1, 1, 3) * np.array([0.003, 0.003, 0.005])
+        self.NOISE = {**self.NOISE, "ang_vel": 0.0, "grav": 0.0}  # the model's own noise instead
+        self.R_hist = deque(maxlen=int(round(LOWSTATE_LAG_MS / 1000 / m.opt.timestep)) + 1)
         self.weight = float(m.body_mass.sum() * -m.opt.gravity[2])
         self.rope_share, self.rope_anchor = 0.0, None
         self.pp_held = None  # the pre-pose's gantry: callable t -> pelvis height or None
@@ -201,19 +197,15 @@ class StressMujoco(MarlMujoco):
         if self.f["hang_s"] > 0:
             self.d.qpos[2] += HANG_LIFT
             mujoco.mj_forward(self.m, self.d)
-        if self.lowstate:
-            self.R_hist.clear()
-            self.R_hist.append(self.d.site_xmat[self.imu_site].reshape(3, 3).copy())
+        self.R_hist.clear()
+        self.R_hist.append(self.d.site_xmat[self.imu_site].reshape(3, 3).copy())
 
     def imu(self):
-        if not self.lowstate:
-            return super().imu()
         R = self.R_hist[0] @ self.R_bias  # lag substeps old once the deque is full
         n = np.radians(LOWSTATE_QUAT_NOISE_DEG) * self.rng.standard_normal(2)
         cr, sr, cp, sp = math.cos(n[0]), math.sin(n[0]), math.cos(n[1]), math.sin(n[1])
         R = R @ (np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]]) @ np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]]))
-        gyro = self._gyro.copy() if self.gyro_lowpass is not None else self._raw_gyro()
-        return np.zeros(3), gyro, R.T @ np.array([0.0, 0.0, -1.0])
+        return self._gyro.copy(), R.T @ np.array([0.0, 0.0, -1.0])
 
     def rope(self):
         """The pre-pose's rope on the pelvis: rope_share of the weight up and a soft horizontal tether."""
@@ -256,14 +248,10 @@ class StressMujoco(MarlMujoco):
             # the legs' motion, rad/s rms over 0.1 s: what drives the structure-borne shake
             self.leg_rms += m.opt.timestep / 0.1 * (math.sqrt(np.mean(qd[:12] ** 2)) - self.leg_rms)
             wave = math.sin(2 * math.pi * self.res_freq * self.sub * m.opt.timestep + self.res_phase)
-            if self.lowstate:
-                self.R_hist.append(d.site_xmat[self.imu_site].reshape(3, 3).copy())
-            if self.gyro_lowpass is not None:
-                u = self._raw_gyro()
-                if self.lowstate:
-                    u += self.gyro_bias + LOWSTATE_GYRO_NOISE * self.rng.standard_normal(3)
-                    u += self.f["vib_k"] * TORSO_GYRO_PER_DQ * math.sqrt(2) * self.leg_rms * wave * TORSO_GYRO_AXES
-                self._gyro = self.gyro_lowpass(u, m.opt.timestep)
+            self.R_hist.append(d.site_xmat[self.imu_site].reshape(3, 3).copy())
+            u = self._raw_gyro() + self.gyro_bias + LOWSTATE_GYRO_NOISE * self.rng.standard_normal(3)
+            u += self.f["vib_k"] * TORSO_GYRO_PER_DQ * math.sqrt(2) * self.leg_rms * wave * TORSO_GYRO_AXES
+            self._gyro = self.gyro_lowpass(u, m.opt.timestep)
         self.last_tau = self.pd_torque(self.applied)
 
     def torso_roll(self):
@@ -328,9 +316,8 @@ def run_prepose_job(job, video: str | None = None):
                              sim.hold_pose[2] + HANG_LIFT * (1 - (t - lowered) / PP_LOWER_S) if t < lowered + PP_LOWER_S
                              else None)
     pose = prepose_pose(sim, start, rng)
-    if sim.lowstate:
-        sim.R_hist.clear()
-        sim.R_hist.append(d.site_xmat[sim.imu_site].reshape(3, 3).copy())
+    sim.R_hist.clear()
+    sim.R_hist.append(d.site_xmat[sim.imu_site].reshape(3, 3).copy())
     writer = renderer = None
     if video:
         import imageio
@@ -355,16 +342,10 @@ def run_prepose_job(job, video: str | None = None):
                 sim.rope_share = 0.0
             if not engaged and t >= PP_ENGAGE_S:
                 # lmg_deploy's controller.reset: LSTM zeroed, the previous actions the measured offsets, the arms'
-                # residual zero and their IK from the measured angles, a zero command at the gait clock's start
+                # residual zero and their trajectory from the measured angles, a zero command at the gait clock's start
                 for a in actors.values():
                     a.reset_state()
-                q = sim.measured_q()
-                sim.applied[:] = q
-                sim.residual[:] = 0.0
-                sim.ik_q = q[sim.arm_idx].copy()
-                sim.traj_v[:] = 0.0
-                sim.integral[:] = 0.0
-                sim.steps, sim.cmd_filtered[:], sim.vel_cmd = 0, 0.0, np.zeros(3)
+                sim.start_episode()
                 engaged = True
                 obs = sim.observations()
                 w0 = np.linalg.norm(sim.wrist_poses_b()[:, :3] - sim.believed[:, :3], axis=1).mean()
@@ -451,7 +432,8 @@ def run_job(job):
     obs = sim.observations()
     for a, net in actors.items():
         if net.net.mean.numel() != len(obs[a]):
-            raise SystemExit(f"{a}: the network takes {net.net.mean.numel()} inputs, the sim gives {len(obs[a])}")
+            # not SystemExit: in a pool worker it would end the worker and leave the pool waiting
+            raise ValueError(f"{a}: the network takes {net.net.mean.numel()} inputs, the sim gives {len(obs[a])}")
     steps = int(seconds / DT)
     lower = sim.lower[ANKLE_IDX]
     rec = {k: [] for k in ("target", "dq", "q_knee", "tau_knee", "fz", "roll", "z", "tilt", "lstm")}

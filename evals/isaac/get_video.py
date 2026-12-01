@@ -3,17 +3,17 @@ following the robot.
 
     python -m evals.isaac.get_video --legs <run>/checkpoints/agent_<N>.pt [--arms <ckpt>|same]
     python -m evals.isaac.get_video --arms <ckpt>                                  (the pelvis pinned)
-        [--every 2] [--out <mp4>] [env.<field>=... overrides]
+        [--every 2] [--squat_offset -0.4] [--out <mp4>] [env.<field>=... overrides]
 
 Legs active: the env's own hoist (the pre-pose reset event, mdp/prepose.py) on the program's fixed schedule: hung with
 the feet HANG_LIFT off the ground, lowered onto its feet, the rope released; then the moves, each followed by a stop
-(the velocity command's arrows: commanded and actual). Without --arms every arm joint is held at 0 rad. Arms active: a
-goal every GOAL_EVERY_S (the arm command's frame markers: the goal, and the wrist's current frame). Arms alone:
-LocoManip-ArmsOnly-v0, the pelvis pinned, goals only. Both: LocoManip-Marl-Direct-v0 (evals/isaac/env.py checks the
-two runs fit). The env is the main run's (the legs' when given), its overrides replayed, nominal motors, mean actions.
-On the paper task (LocoManip-Marl-Paper-v0: hidden world-flagged goals) with legs and arms the program ends with a squat
-goal: standing still, a world-fixed goal at --squat_height (m above the ground, below the standing arms' reach, so the
-legs must lower the pelvis) held SQUAT_S; the screen says each goal's frame and when it needs the legs.
+(the velocity command's arrows: commanded and actual). Without --arms every arm joint is held at 0 rad, the rest pose.
+Arms active: a goal every GOAL_EVERY_S, drawn as the task draws them (the arm command's frame markers: the goal, and
+the wrist's current frame). Arms alone: LocoManip-ArmsOnly-v0, the pelvis pinned, goals only. Both:
+LocoManip-Marl-Paper-v0 (evals/isaac/env.py checks the two runs fit), and the program ends with a squat goal: standing
+still, a world-fixed goal lowered by --squat_offset (m; past the standing arms' reach, so the legs must lower the
+pelvis) held SQUAT_S. The screen says each goal's frame and when it needs the legs. The env is the main run's (the
+legs' when given), its overrides replayed, nominal motors, mean actions.
 
 Writes logs/evals/<run>/isaac/<legs|arms>/video_<N>[_with_<arms run>_<M>].mp4 and a _small.mp4 (960 px) if ffmpeg is
 there. Needs --enable_cameras (set here).
@@ -29,15 +29,15 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 from evals.common import conditions as C  # noqa: E402
 from evals.common import outputs, program, runs  # noqa: E402
 
-SQUAT_S = 8.0  # s: the closing squat goal (paper task)
+SQUAT_S = 8.0  # s: the closing squat goal
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--legs")
 parser.add_argument("--arms", help="An arms checkpoint, or `same` (the legs checkpoint's own arms).")
 parser.add_argument("--every", type=int, default=2)
 parser.add_argument("--out")
-parser.add_argument("--squat_height", type=float, default=0.7,
-                    help="Paper task: the closing squat goal's height (m above the ground); 0 = no squat goal.")
+parser.add_argument("--squat_offset", type=float, default=-0.4,
+                    help="Legs and arms: the closing squat goal's height offset (m); 0 = no squat goal.")
 from isaaclab.app import AppLauncher  # noqa: E402
 
 AppLauncher.add_app_launcher_args(parser)
@@ -68,7 +68,7 @@ ARMS = args_cli.arms is not None
 legs_ckpt = os.path.abspath(args_cli.legs) if LEGS else None
 arms_ckpt = (legs_ckpt if args_cli.arms == "same" else os.path.abspath(args_cli.arms)) if ARMS else None
 main_ckpt = legs_ckpt or arms_ckpt
-task = E.coupled_task(legs_ckpt) if (LEGS and ARMS) else (None if LEGS else "LocoManip-ArmsOnly-v0")
+task = E.COUPLED_TASK if (LEGS and ARMS) else (None if LEGS else E.PINNED_TASK)
 extra = list(C.NOMINAL_MOTORS) + hydra_args
 checkpoint, run_dir, task, replayed = replay_run(main_ckpt, task, extra)
 if LEGS and ARMS:
@@ -106,24 +106,23 @@ def main(env_cfg, agent_cfg: dict):
                                                        "arms", os.path.dirname(OUT))
     if LEGS and not ARMS:
         env_cfg.actions.arm_pos.hold_zero = True
-    prepose = getattr(env_cfg.events, "prepose", None)
-    if prepose is not None:
-        if LEGS:
-            prepose.params = hoist_params(prepose.params)
-        else:
-            prepose.params["prob"] = 0.0
+    prepose = env_cfg.events.prepose
+    if LEGS:
+        prepose.params = hoist_params(prepose.params)
+    else:
+        prepose.params["prob"] = 0.0
     env_cfg.episode_length_s = 1.0e4
     env_cfg.episode_length_range_s = None
     arm_cfg, vel_cfg = env_cfg.commands.arm_targets, env_cfg.commands.base_velocity
-    arm_cfg.arm_goal_prob = 1.0 if ARMS else 0.0
-    arm_cfg.resampling_time_range, arm_cfg.nav_time_range = (1.0e6, 1.0e6), (1.0e6, 1.0e6)
+    # the program draws the goals: every command an arm goal (none without --arms), held until the next
+    arm_cfg.arm_goal_prob, arm_cfg.rest_goal_prob = (1.0 if ARMS else 0.0), 0.0
+    arm_cfg.resampling_time_range, arm_cfg.rest_time_range = (1.0e6, 1.0e6), (1.0e6, 1.0e6)
     arm_cfg.debug_vis, vel_cfg.debug_vis = ARMS, LEGS
     vel_cfg.resampling_time_range, vel_cfg.rel_standing_envs = (1.0e6, 1.0e6), 0.0
     env_cfg.viewer.origin_type, env_cfg.viewer.asset_name, env_cfg.viewer.env_index = "asset_root", "robot", 0
     # the robot starts facing +x (no drawn yaw), the camera front-left of it at hip height, the whole body in view
-    reset_base = getattr(env_cfg.events, "reset_base", None)
-    if reset_base is not None and "pose_range" in reset_base.params:
-        reset_base.params["pose_range"] = {**reset_base.params["pose_range"], "yaw": (0.0, 0.0)}
+    reset_base = env_cfg.events.reset_base
+    reset_base.params["pose_range"] = {**reset_base.params["pose_range"], "yaw": (0.0, 0.0)}
     env_cfg.viewer.eye, env_cfg.viewer.lookat = (2.2, 2.6, 0.5), (0.0, 0.0, -0.2)
     env_cfg.viewer.resolution = (1280, 720)
 
@@ -139,18 +138,15 @@ def main(env_cfg, agent_cfg: dict):
     runner.agent.enable_training_mode(False, apply_to_models=True)
     robot, vel = base.scene["robot"], base.command_manager.get_term("base_velocity")
     arm = base.command_manager.get_term("arm_targets")
-    if ARMS:
-        arm.goals_enabled, arm.goals_enabled_at = True, None
-        arm.cfg.rest_goal_prob = 0.0
     r = vel_cfg.ranges
     full = tuple(float(max(abs(x[0]), abs(x[1]))) for x in (r.lin_vel_x, r.lin_vel_y, r.ang_vel_z))
     segs = program.segments(LEGS, full)
     dt = base.step_dt
     goal_at = set(int(round(t / dt)) for t in program.goal_times(segs, LEGS)) if ARMS else set()
-    squat_at = None  # the paper task's closing squat goal (a world-fixed goal below standing reach)
-    if LEGS and ARMS and hasattr(arm, "world_flag") and args_cli.squat_height > 0:
+    squat_at = None  # the closing squat goal: world-fixed, lowered past the standing reach
+    if LEGS and ARMS and args_cli.squat_offset != 0:
         start = program.duration(segs)
-        segs.append(program.Segment(f"squat goal: {args_cli.squat_height:.2f} m, standing still", "squat", start,
+        segs.append(program.Segment(f"squat goal: {args_cli.squat_offset:+.2f} m, standing still", "squat", start,
                                     SQUAT_S))
         squat_at = int(round(start / dt))
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
@@ -174,17 +170,18 @@ def main(env_cfg, agent_cfg: dict):
             if k in goal_at:
                 arm._resample(ids)
                 goal_n += 1
-            if k == squat_at:  # a flagged goal drawn still, its height range pinned at squat_height
+            if k == squat_at:
+                # a world-flagged goal drawn while the command is still (the program's last stop), the goal
+                # curriculum's offset range pinned at squat_offset at its last level: the command places it, solves
+                # it and holds it fixed in the world
                 c = arm.cfg
-                saved = (c.world_frame_prob, c.offtable_prob, c.curriculum_z_range, arm.level)
-                c.world_frame_prob, c.offtable_prob = 1.0, 0.0
-                c.curriculum_z_range = (args_cli.squat_height, args_cli.squat_height)
-                arm.level = c.curriculum_levels  # the full widening, whatever level the run reached
+                saved = (c.world_frame_prob, c.curriculum_z_offset, arm.level)
+                c.world_frame_prob, c.curriculum_z_offset = 1.0, (args_cli.squat_offset, args_cli.squat_offset)
+                arm.level = c.curriculum_levels
                 arm._resample(ids)
-                c.world_frame_prob, c.offtable_prob, c.curriculum_z_range, arm.level = saved
-                # the draw is relative to the pelvis as it is (a crouched robot's goal lands lower): put the wrists'
-                # mean at squat_height above the ground (the command re-expresses and re-solves it every step)
-                arm.goal_w[0, :, 2] += args_cli.squat_height - arm.goal_w[0, :, 2].mean()
+                c.world_frame_prob, c.curriculum_z_offset, arm.level = saved
+                print(f"[evals] squat goal: world-fixed {bool(arm.world_fixed[0])}, height offset"
+                      f" {float(arm.z_offset[0]):+.2f} m, goal height {float(arm.goal_w[0, :, 2].mean()):.2f} m")
                 goal_n += 1
             outputs_ = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
             actions = {a: outputs_[-1][a].get("mean_actions", outputs_[0][a]) for a in base.possible_agents}
@@ -210,8 +207,7 @@ def main(env_cfg, agent_cfg: dict):
             if LEGS:
                 lines += [f"cmd  vx {seg.cmd[0]:+.2f}  vy {seg.cmd[1]:+.2f}  wz {seg.cmd[2]:+.2f}",
                           f"meas vx {meas[0]:+.2f}  vy {meas[1]:+.2f}  wz {meas[2]:+.2f}   falls {falls}"]
-                hoist = getattr(base, "_prepose", None)
-                share = float(hoist.support_share(base.episode_length_buf * dt)[0]) if hoist is not None else 0.0
+                share = float(base.support_share()[0])
                 if share > 0:
                     lines.append(f"hoist carries {share:.0%} of the weight")
             if ARMS and bool(arm.arm_mode[0]):
@@ -219,14 +215,15 @@ def main(env_cfg, agent_cfg: dict):
                 lines.append(f"arm goal {goal_n}: wrist error L {1000 * float(pe[0, 0]):5.1f} mm"
                              f" {np.degrees(float(re_[0, 0])):4.1f} deg,  R {1000 * float(pe[0, 1]):5.1f} mm"
                              f" {np.degrees(float(re_[0, 1])):4.1f} deg")
-                if hasattr(arm, "world_flag"):  # the paper task's hidden world flag (mdp.ArmTargetsCommand)
-                    frame_of = ("WORLD goal: fixed in the world (standing still)" if bool(arm.world_fixed[0]) else
-                                "WORLD goal: riding the pelvis (walking)" if bool(arm.world_flag[0]) else
-                                "pelvis goal: rides the pelvis")
-                    legs_help = "   NEEDS THE LEGS (out of standing reach)" if bool(arm.needs_legs[0]) else ""
-                    z = arm.goal_w[0, :, 2] if bool(arm.world_fixed[0]) else None
-                    height = f"   goal height L {float(z[0]):.2f} m  R {float(z[1]):.2f} m" if z is not None else ""
-                    lines.append(frame_of + legs_help + height)
+                # the hidden world flag (mdp.ArmTargetsCommand)
+                frame_of = ("WORLD goal: fixed in the world (standing still)" if bool(arm.world_fixed[0]) else
+                            "WORLD goal: riding the pelvis (walking)" if bool(arm.world_flag[0]) else
+                            "pelvis goal: rides the pelvis")
+                legs_help = (f"   NEEDS THE LEGS (height offset {float(arm.z_offset[0]):+.2f} m)"
+                             if bool(arm.needs_legs[0]) else "")
+                z = arm.goal_w[0, :, 2] if bool(arm.world_fixed[0]) else None
+                height = f"   goal height L {float(z[0]):.2f} m  R {float(z[1]):.2f} m" if z is not None else ""
+                lines.append(frame_of + legs_help + height)
             legend = (["arrows: commanded and actual velocity (Isaac's command markers)"] if LEGS else []) + \
                      (["frames: the arm goal (large) and the wrist (its current pose)"] if ARMS else [])
             h = frame.shape[0]

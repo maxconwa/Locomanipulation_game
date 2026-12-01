@@ -1,6 +1,6 @@
 """The H1-2 Sport Mode Walking Report's metric code, copied here so the scorecards need nothing outside the repo.
 
-Copied from the report's analysis (~/Downloads/HumanoidBags_extracted/analysis, 2026-10-19): fit_resp, lagged_ref and
+Copied from the report's analysis: fit_resp, lagged_ref and
 tracking from metrics.py, stepping from gait.py, lpf from fit_cmd.py, unchanged except that the stride window (their
 fixed 70 samples, sport mode's 0.70 s stride) is a parameter, and that nothing runs or reads files at import.
 evals/deploy/test_sportmode_metrics.py checks that this copy still reproduces the report on the real bags.
@@ -29,8 +29,8 @@ TARGETS = [
     ("turn_ratio_median", "Turn rate achieved / commanded, median", 0.91, 0.90, "ge"),
 ]
 
-# Sport mode's gait and posture, from the report (results/metrics.json "sport") and the foot-lift analysis
-# (logs/analysis/foot_lift/results.md: feet_metrics.sport() on the same bags). Units as the scorecard prints them.
+# Sport mode's gait and posture, from the report (results/metrics.json "sport") and the foot-lift analysis of the
+# same bags. Units as the scorecard prints them.
 SPORT_REF = {
     "stride_T_median": 0.700,       # s
     "stride_T_iqr": 0.01,           # s

@@ -3,8 +3,8 @@ the settings of two exports run together (the legs of one, the arms of another).
 
 An export (scripts/skrl/export_marl.py) always holds both legs.pt and arms.pt; which actors run is the caller's
 choice. Two exports together: the legs' settings from the legs export, the arms' from the arms export (ARMS_KEYS;
-kp, kd and target limits per joint from the export that owns the joint); the settings both bodies live by
-(SHARED_KEYS) must be equal, or the combination is refused with the difference.
+kp, kd, target limits and the reward share's range from the export that owns the joint or the agent); the settings
+both bodies live by (SHARED_KEYS) must be equal, or the combination is refused with the difference.
 """
 
 from __future__ import annotations
@@ -19,11 +19,10 @@ import torch
 
 from . import common as C
 
-ARMS_KEYS = ("arms", "arm_goals", "arm_ik", "arm_residual_scales", "arm_seed_table", "arms_obs_terms", "ik_damping",
-             "max_ik_step", "residual_cutoff_hz", "rest_pose")
-SHARED_KEYS = ("control_dt", "imu", "gait_period", "gait_phase_cos", "default_joint_pos", "command_filter_tau",
-               "zero_cmd_eps", "clip_actions")
-LEG_JOINTS, ARM_JOINTS = range(12), range(13, 27)
+ARMS_KEYS = ("arms", "arm_goals", "arm_goal_sampler", "arm_ik", "arm_residual_scales", "arms_obs_terms", "rest_pose")
+SHARED_KEYS = ("control_dt", "imu", "gait_period", "default_joint_pos", "command_filter_tau", "zero_cmd_eps",
+               "clip_actions", "target_margin", "torque_headroom")
+ARM_JOINTS = range(13, 27)
 
 
 class Recurrent:
@@ -51,7 +50,7 @@ def actor(export_dir: str | Path, agent: str) -> Recurrent:
 
 
 def export_for(checkpoint: str | Path, cache_root: Path) -> Path:
-    """The checkpoint's export, made once (scripts/skrl/export_marl.py, torch and yaml only) into
+    """The checkpoint's export, made once (scripts/skrl/export_marl.py, no simulator) into
     <cache_root>/export_<step>."""
     from evals.common import runs
     out = cache_root / f"export_{runs.step_of(checkpoint)}"
@@ -73,19 +72,12 @@ def combined_settings(legs_export: str | Path | None, arms_export: str | Path | 
     if diff:
         raise SystemExit(f"[evals] the legs export {legs_export} and the arms export {arms_export} disagree on settings"
                          " both bodies live by:\n  " + "\n  ".join(diff))
-    out = dict(legs)
-    for k in ARMS_KEYS:
-        if k in arms:
-            out[k] = arms[k]
-        else:
-            out.pop(k, None)
+    out = dict(legs, **{k: arms[k] for k in ARMS_KEYS})
+    out["reward_share"] = {"legs": legs["reward_share"]["legs"], "arms": arms["reward_share"]["arms"]}
     for k in ("kp", "kd"):
         v = np.array(legs[k], float)
         v[list(ARM_JOINTS)] = np.array(arms[k], float)[list(ARM_JOINTS)]
         out[k] = v.tolist()
-    limits = dict(legs.get("target_limits") or {})
-    for name, rng in (arms.get("target_limits") or {}).items():
-        if any(s in name for s in ("shoulder", "elbow", "wrist")):
-            limits[name] = rng
-    out["target_limits"] = limits
+    out["target_limits"] = dict(legs["target_limits"], **{name: rng for name, rng in arms["target_limits"].items()
+                                                          if any(s in name for s in ("shoulder", "elbow", "wrist"))})
     return out

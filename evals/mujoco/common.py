@@ -1,5 +1,5 @@
 """What the MuJoCo tools and the export share: the assets' path, and a training run's settings read from its
-params/env.yaml (the IMU, the target clip, and what lmg_deploy takes over its policy template). Imports only the
+params/env.yaml (the IMU, the target clip, and what lmg_deploy takes over its deploy template). Imports only the
 standard library (yaml lazily), so the Isaac tools can import it before AppLauncher.
 """
 
@@ -35,176 +35,146 @@ def _yaml_load_any(text: str):
 
 
 def read_imu(run_dir: Path) -> dict:
-    """The IMU a run trained with: {"frame": the robot frame it sits on, "offset": [x, y, z] in it (m)}, plus
-    "gyro_lowpass_hz" when the policy read its gyro through the low-pass (imu_filter.GyroLowpass; lmg_deploy applies
-    it only when the key is present). Runs on the torso IMU as /lowstate reports it (env cfg lowstate_imu,
-    lowstate_imu.py) add "source": "lowstate", "orientation" and its bias ranges (roll / pitch / yaw: [lo, hi]), and
-    "acc" ("dropped" when no actor reads the accelerometer). "orientation": "calibrated" (since 2026-11-21): lmg_deploy
-    applies the robot's IMU calibration before the policy reads the quaternion, and "residual_deg" is the calibration
-    error trained; "raw" (the runs before, whose env.yaml has no orientation): the deploy reads the quaternion as
-    reported, and "quat_bias_deg" is the offset trained."""
+    """The torso IMU a run trained with, as /lowstate reports it (env cfg lowstate_imu, lowstate_imu.py): {"source":
+    "lowstate", "frame": the robot frame it sits on, "offset": [x, y, z] in it (m), "orientation", its trained bias
+    ranges (roll / pitch / yaw: [lo, hi] deg), "gyro_lowpass_hz", "acc": "dropped" (no actor reads the
+    accelerometer)}. "orientation": "calibrated": lmg_deploy applies the robot's IMU calibration before the policy
+    reads the quaternion, and "residual_deg" is the calibration error trained; "raw": the deploy reads the quaternion
+    as reported, and "quat_bias_deg" is the offset trained."""
     env = _yaml_load_any((Path(run_dir) / "params" / "env.yaml").read_text())
-    imu = (env.get("scene") or {}).get("imu") or {}
-    frame = str(imu.get("prim_path", "/imu_link")).rsplit("/", 1)[-1]
-    pos = ((imu.get("offset") or {}).get("pos")) or [0.0, 0.0, 0.0]
-    out = {"frame": frame, "offset": [round(float(v), 6) for v in pos]}
-    lowstate = env.get("lowstate_imu")
-    if lowstate:
-        orientation = lowstate.get("orientation", "raw")
-        ranges = {k: [float(v) for v in lowstate["quat_bias_deg"][k]] for k in ("roll", "pitch", "yaw")}
-        out = {"source": "lowstate", **out, "orientation": orientation,
-               ("residual_deg" if orientation == "calibrated" else "quat_bias_deg"): ranges}
-    if env.get("gyro_lowpass_hz"):
-        out["gyro_lowpass_hz"] = float(env["gyro_lowpass_hz"])
-    if lowstate:
-        actors = [(env.get("observations") or {}).get(agent) or {} for agent in ("legs", "arms")]
-        out["acc"] = "raw" if any(group.get("base_lin_acc") for group in actors) else "dropped"
-    return out
+    imu = env["scene"]["imu"]
+    lowstate = env["lowstate_imu"]
+    orientation = lowstate["orientation"]
+    ranges = {k: [float(v) for v in lowstate["quat_bias_deg"][k]] for k in ("roll", "pitch", "yaw")}
+    return {"source": "lowstate", "frame": str(imu["prim_path"]).rsplit("/", 1)[-1],
+            "offset": [round(float(v), 6) for v in imu["offset"]["pos"]], "orientation": orientation,
+            ("residual_deg" if orientation == "calibrated" else "quat_bias_deg"): ranges,
+            "gyro_lowpass_hz": float(env["gyro_lowpass_hz"]), "acc": "dropped"}
 
 
-def read_target_limits(run_dir: Path) -> dict[str, tuple[float, float]] | None:
+def read_target_limits(run_dir: Path) -> dict[str, tuple[float, float]]:
     """joint name -> (low, high) a run's action terms clipped every target into (GOLEM's position e-stop range,
-    actions.*.joint_limits in params/env.yaml); None for runs without it, whose targets only kept to the URDF clip."""
-    path = Path(run_dir) / "params" / "env.yaml"
-    if not path.is_file():
-        return None
-    actions = _yaml_load_any(path.read_text()).get("actions", {})
+    actions.*.joint_limits in params/env.yaml)."""
+    actions = _yaml_load_any((Path(run_dir) / "params" / "env.yaml").read_text())["actions"]
     limits = {}
     for term in ("joint_pos", "arm_pos"):
-        for name, bounds in ((actions.get(term) or {}).get("joint_limits") or {}).items():
+        for name, bounds in actions[term]["joint_limits"].items():
             limits[name] = (float(bounds[0]), float(bounds[1]))
-    return limits or None
+    return limits
 
 
 def read_deploy_settings(run_dir: Path) -> dict:
-    """What a run trained with that GOLEM's lmg_deploy reads from its policy yaml, under the template's keys
-    (config/policy_template.yaml; marl_deploy_node.py lets export.yaml override them), from params/env.yaml:
-    control_dt (decimation x sim dt), kp and kd per joint in the policies' joint order (the actuators' stiffness and
-    damping), gait_period, zero_cmd_eps, command_ranges and command_filter_tau (the first-order low-pass on the
-    velocity command, s; 0: none), the default pose and each action term's scale per joint, and arm_goals (whether the
-    run trained arm goals at all, arm_goal_prob > 0), and arm_ik (mdp.IKPostureArmAction's settings, when the run used it)."""
+    """What a run trained with, from its params/env.yaml, for GOLEM's lmg_deploy and the MuJoCo evals (export.yaml):
+      control_dt, kp, kd          decimation x sim dt; the actuators' stiffness and damping per joint, the policies'
+                                  joint order
+      default_joint_pos           the default pose (the legs' action offset)
+      leg_action_scales           rad per action unit, per leg joint
+      arm_residual_scales         the same per arm joint, the arms' residual_gain folded in
+      clip_actions, target_margin, torque_headroom   the action clamp and the joint targets' bounds
+      joint_vel_lowpass           the motor drivers' low-pass on the reported joint velocities (the robot does it
+                                  itself: the MuJoCo evals apply it, lmg_deploy reads nothing of it)
+      arm_ik                      mdp.IKPostureArmAction's settings and mdp.ArmTargetsCommand's joint solve (the solve's
+                                  joint limits are export_marl.py's, from the goal pool)
+      gait_period, zero_cmd_eps, command_ranges, command_filter_tau   the gait clock and the velocity command
+      command_sampler             mdp.ModalVelocityCommand's draw (evals.common.legs_scorecard.sampled_program)
+      arm_goals                   whether the run trained arm goals at all (arm_goal_prob > 0)
+      arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, world_frame_prob and the curriculum's
+                                  levels and height offsets (the pool file is export_marl.py's)
+      reward_share                per agent, the [low, high] its lambda was drawn from
+      legs_obs_terms, arms_obs_terms   each actor's observation terms in order"""
     import re
 
     env = _yaml_load_any((Path(run_dir) / "params" / "env.yaml").read_text())
     names = env["observations"]["legs"]["joint_pos"]["params"]["asset_cfg"]["joint_names"]
-    gains = {"kp": [], "kd": []}
-    actuators = env["scene"]["robot"]["actuators"]
-    for joint in names:
-        group = [a for a in actuators.values() if any(re.fullmatch(e, joint) for e in a["joint_names_expr"])]
-        if len(group) != 1:
-            raise ValueError(f"{joint}: in {len(group)} actuator groups")
-        for key, field in (("kp", "stiffness"), ("kd", "damping")):
-            value = group[0][field]
-            if isinstance(value, dict):
-                value = [v for e, v in value.items() if re.fullmatch(e, joint)]
-                if len(value) != 1:
-                    raise ValueError(f"{joint}: {len(value)} {field} entries")
-                value = value[0]
-            gains[key].append(float(value))
-    velocity = env["commands"]["base_velocity"]
+    robot, actions, commands = env["scene"]["robot"], env["actions"], env["commands"]
 
     def matching(table, joint):
+        """The value of the one pattern of table the joint's name matches."""
         hits = [v for e, v in table.items() if re.fullmatch(e, joint)]
         if len(hits) != 1:
             raise ValueError(f"{joint}: {len(hits)} entries in {list(table)}")
         return float(hits[0])
 
-    # the default pose (the legs' action offset) and each action term's scale per joint (lmg_deploy reads them over the
-    # template's legs.action_scale and arms.residual_scale). A single number too: dropped, the template's would apply
-    # (an arms residual trained at scale 0 would deploy at the template's 0.2)
-    pose = {"default_joint_pos": [matching(env["scene"]["robot"]["init_state"]["joint_pos"], j) for j in names]}
-    actions = env.get("actions", {})
-    for term, key in (("joint_pos", "leg_action_scales"), ("arm_pos", "arm_residual_scales")):
-        scale = (actions.get(term) or {}).get("scale")
-        if isinstance(scale, dict):
-            pose[key] = [matching(scale, j) for j in actions[term]["joint_names"]]
-        elif isinstance(scale, (int, float)):
-            pose[key] = [float(scale)] * len(actions[term]["joint_names"])
-    # the arms' residual gain (IKResidualArmActionCfg.residual_gain) folded into their scales
-    gain = (actions.get("arm_pos") or {}).get("residual_gain")
-    if gain is not None and "arm_residual_scales" in pose:
-        pose["arm_residual_scales"] = [float(gain) * s for s in pose["arm_residual_scales"]]
-    if (actions.get("arm_pos") or {}).get("max_ik_step") is not None:
-        pose["max_ik_step"] = float(actions["arm_pos"]["max_ik_step"])
-    # the drivers' low-pass on the reported joint velocities the run trained with (LocoManipMarlEnvCfg
-    # joint_vel_lowpass_hz): the robot does it itself, so lmg_deploy reads nothing of it; the MuJoCo evals apply it
-    if env.get("joint_vel_lowpass_hz"):
-        pose["joint_vel_lowpass"] = {"cutoff_hz": float(env["joint_vel_lowpass_hz"]),
-                                     "joints": list(env.get("joint_vel_lowpass_joints") or [])}
-    # the run's own, where the deploy template has one value for every run
-    for key in ("residual_cutoff_hz", "ik_damping"):
-        if (actions.get("arm_pos") or {}).get(key) is not None:
-            pose[key] = float(actions["arm_pos"][key])
-    if env.get("clip_actions") is not None:
-        pose["clip_actions"] = float(env["clip_actions"])
-    # mdp.IKPostureArmAction's arms (LocoManip-ArmsOnly-v0, -Marl-Direct-v0): the trajectory to the posture, the
-    # integrated residual. trajectory and posture_actions are what lmg_deploy checks the format by (_check_format), the
-    # posture_scale / posture_gain pair what older lmg_deploys index (inert without posture actions)
-    arm_pos = actions.get("arm_pos") or {}
-    if "rot_weight" in arm_pos:
-        pose["arm_ik"] = {"rot_weight": float(arm_pos["rot_weight"]), "posture_scale": 0.5, "posture_gain": 1.0,
-                          "limit_margin": float(arm_pos["limit_margin"]), "ik_damping": float(arm_pos["ik_damping"]),
-                          "posture_from_command": bool(arm_pos.get("posture_from_command", False)), "trajectory": True,
-                          "seed_rot_weight": float(env["commands"]["arm_targets"].get("seed_rot_weight", 0.3)),
-                          "posture_actions": False,
-                          **{key: float(arm_pos[key]) for key in ("trajectory_max_vel", "trajectory_max_acc")}}
-        # IKPostureArmActionCfg.gravity_offset: the arm joints' gravity torque at the target over kp, on the target
-        pose["arm_ik"]["gravity_offset"] = bool(arm_pos.get("gravity_offset", False))
-        # the residual integrated (gain, leak, clamp)
-        pose["arm_ik"]["residual_integrate"] = {"gain": float(arm_pos["residual_integrate_gain"]),
-                                                "leak_s": float(arm_pos["residual_leak_s"]),
-                                                "clamp": float(arm_pos["residual_clamp"])}
-        # integral_gain: the measured wrists' pose error integrated onto the target once it has stopped
-        if float(arm_pos.get("integral_gain") or 0.0) > 0.0:
-            pose["arm_ik"]["integral"] = {"gain": float(arm_pos["integral_gain"]),
-                                          "leak_s": float(arm_pos["integral_leak_s"]),
-                                          "clamp": float(arm_pos["integral_clamp"])}
-        # IKPostureArmActionCfg.freeze_residual_on_goal: the residual latched on the goal
-        if arm_pos.get("freeze_residual_on_goal"):
-            pose["arm_ik"]["freeze"] = {key: float(arm_pos[f"freeze_{key}"]) for key in ("pos_tol", "rot_tol", "settle_s")}
-        # ArmTargetsCommandCfg.seed_solve: the seed solved for the command from the nearest row (mdp.arm_kinematics)
-        arm_cmd = env["commands"]["arm_targets"]
-        if arm_cmd.get("seed_solve"):
-            pose["arm_ik"]["seed_solve"] = {"iters": int(arm_cmd["seed_solve_iters"]),
-                                            "damping": float(arm_cmd["seed_solve_damping"]),
-                                            "rot_weight": float(arm_cmd["seed_solve_rot_weight"]),
-                                            "joint_range_margin": float(arm_cmd.get("joint_range_margin") or 0.0)}
+    def per_joint(value, joints):
+        return [matching(value, j) if isinstance(value, dict) else float(value) for j in joints]
+
+    gains = {"kp": [], "kd": []}
+    for joint in names:
+        group = [a for a in robot["actuators"].values() if any(re.fullmatch(e, joint) for e in a["joint_names_expr"])]
+        if len(group) != 1:
+            raise ValueError(f"{joint}: in {len(group)} actuator groups")
+        for key, field in (("kp", "stiffness"), ("kd", "damping")):
+            gains[key] += per_joint(group[0][field], [joint])
+    legs, arms = actions["joint_pos"], actions["arm_pos"]
+    velocity, arm_cmd, share = commands["base_velocity"], commands["arm_targets"], commands["reward_share"]
+    arm_ik = {
+        "limit_margin": float(arms["limit_margin"]),
+        "trajectory_max_vel": float(arms["trajectory_max_vel"]),
+        "trajectory_max_acc": float(arms["trajectory_max_acc"]),
+        "arrived_tol": float(arms["arrived_tol"]),
+        "arrived_reach_tol": float(arms["arrived_reach_tol"]),
+        "integral": {"gain": float(arms["integral_gain"]), "leak_s": float(arms["integral_leak_s"]),
+                     "clamp": float(arms["integral_clamp"]), "damping": float(arms["integral_damping"]),
+                     "rot_weight": float(arms["rot_weight"])},
+        "residual_integrate": {"gain": float(arms["residual_integrate_gain"]),
+                               "leak_s": float(arms["residual_leak_s"]), "clamp": float(arms["residual_clamp"])},
+        "freeze": {key: float(arms[f"freeze_{key}"]) for key in ("pos_tol", "rot_tol", "settle_s")},
+        "solve": {"draw_iters": int(arm_cmd["draw_solve_iters"]), "step_iters": int(arm_cmd["step_solve_iters"]),
+                  "damping": float(arm_cmd["solve_damping"]), "rot_weight": float(arm_cmd["solve_rot_weight"]),
+                  "joint_range_margin": float(arm_cmd["joint_range_margin"]),
+                  "random_starts": int(arm_cmd["reach_random_starts"])},
+    }
+    sampler_keys = ("rel_standing_envs", "pure_longitudinal_prob", "pure_longitudinal_speed", "pure_lateral_prob",
+                    "pure_lateral_speed", "pure_turn_prob", "pure_turn_speed", "resampling_time_range",
+                    "stop_after_walk_prob", "stop_after_walk_speed", "stop_time_range")
+
+    def ranges():
+        return {axis: [float(v) for v in velocity["ranges"][axis]] for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_z")}
+
+    plain = lambda v: [float(x) for x in v] if isinstance(v, (list, tuple)) else float(v)  # noqa: E731
     return {
         "control_dt": round(float(env["decimation"]) * float(env["sim"]["dt"]), 6),
         **gains,
-        **pose,
-        "gait_period": float(env.get("gait_period", 0.8)),
-        "zero_cmd_eps": float(env.get("zero_cmd_eps", 0.1)),
-        "command_ranges": {axis: [float(v) for v in velocity["ranges"][axis]]
-                           for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_z")},
-        "command_filter_tau": float(velocity.get("command_filter_tau", 0.0)),
-        "arm_goals": float(env["commands"]["arm_targets"]["arm_goal_prob"]) > 0.0,
-        # the arm goals (ArmTargetsCommand): riding on the pelvis (written for a run that trained them), and the
-        # velocity command live through them (ArmTargetsCommandCfg.independent_of_legs; written only when set)
-        **({"arm_goal_frame": "pelvis"} if float(env["commands"]["arm_targets"]["arm_goal_prob"]) > 0.0 else {}),
-        **({"arm_goal_keeps_walking": True} if env["commands"]["arm_targets"].get("independent_of_legs") else {}),
-        # each actor's observation terms in order (MarlMujoco builds the vectors from them)
+        "default_joint_pos": per_joint(robot["init_state"]["joint_pos"], names),
+        "leg_action_scales": per_joint(legs["scale"], legs["joint_names"]),
+        "arm_residual_scales": [float(arms["residual_gain"]) * s for s in per_joint(arms["scale"], arms["joint_names"])],
+        "clip_actions": float(env["clip_actions"]),
+        "target_margin": float(legs["target_margin"]),
+        "torque_headroom": float(legs["torque_headroom"]),
+        **({"joint_vel_lowpass": {"cutoff_hz": float(env["joint_vel_lowpass_hz"]),
+                                  "joints": list(env["joint_vel_lowpass_joints"])}}
+           if env["joint_vel_lowpass_hz"] else {}),
+        "arm_ik": arm_ik,
+        "gait_period": float(env["gait_period"]),
+        "zero_cmd_eps": float(env["zero_cmd_eps"]),
+        "command_ranges": ranges(),
+        "command_filter_tau": float(velocity["command_filter_tau"]),
+        "command_sampler": {"ranges": ranges(), **{key: plain(velocity[key]) for key in sampler_keys}},
+        "arm_goals": float(arm_cmd["arm_goal_prob"]) > 0.0,
+        "arm_goal_sampler": {"pair_retries": int(arm_cmd["pair_retries"]),
+                             "world_frame_prob": float(arm_cmd["world_frame_prob"]),
+                             "curriculum_levels": int(arm_cmd["curriculum_levels"]),
+                             "curriculum_z_offset": [float(v) for v in arm_cmd["curriculum_z_offset"]]},
+        "reward_share": {agent: [float(v) for v in share[f"lambda_{agent}_range"]] for agent in share["agents"]},
         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
                                   if isinstance(term, dict) and "func" in term] for agent in ("legs", "arms")},
     }
 
 
-def load_deploy_cfg(export_dir: str, config: str | None = None, template: str | None = None) -> dict:
+def load_deploy_cfg(export_dir: str, config: str | None = None) -> dict:
     """An export folder's deploy cfg, as lmg_deploy reads it: `config`, else the folder's yaml that isn't export.yaml
-    (the copy of the policy template that export_marl.py leaves there), else `template`; with export.yaml's keys over
-    it and the policies' file names filled in."""
+    (the copy of the deploy template that export_marl.py leaves there), with export.yaml's keys over it; the goal
+    pool's path made absolute."""
     import glob
 
     import yaml
 
     yamls = sorted(p for p in glob.glob(os.path.join(export_dir, "*.yaml")) if os.path.basename(p) != "export.yaml")
-    path = config or (yamls[0] if yamls else template)
+    path = config or (yamls[0] if yamls else None)
     if path is None:
         raise FileNotFoundError(f"{export_dir}: no deploy yaml beside export.yaml")
     cfg = yaml.safe_load(open(path))
-    cfg.update(yaml.safe_load(open(os.path.join(export_dir, "export.yaml"))) or {})
-    if cfg.get("arm_seed_table") and not os.path.isabs(cfg["arm_seed_table"]):  # the export's own copy
-        cfg["arm_seed_table"] = os.path.join(export_dir, cfg["arm_seed_table"])
-    cfg.setdefault("legs", {}).setdefault("policy", "legs.pt")
-    cfg.setdefault("arms", {}).setdefault("policy", "arms.pt")
+    cfg.update(yaml.safe_load(open(os.path.join(export_dir, "export.yaml"))))
+    sampler = cfg["arm_goal_sampler"]
+    sampler["pool"] = os.path.join(export_dir, sampler["pool"])
     return cfg

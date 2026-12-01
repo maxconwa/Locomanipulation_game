@@ -60,12 +60,15 @@ def hours_at(run_dir: str | Path, steps) -> dict[int, float]:
 
 
 def curve(run_dir: str | Path, tag: str, smooth: int = 25, hours: bool = False):
-    """(x, y) smoothed by a moving average over `smooth` points; x = env steps, or hours since the start."""
+    """(x, y) smoothed by a moving average over `smooth` points; x = env steps, or hours since the start. None
+    without the tag or without a finite value."""
     s = scalars(run_dir, tag)
     if s is None:
         return None
     x, y, w = s
     ok = np.isfinite(y)
+    if not ok.any():
+        return None
     x, y, w = x[ok], y[ok], w[ok]
     if hours:
         t0 = start_time(run_dir)

@@ -1,9 +1,7 @@
 """The MuJoCo scorecards' episodes: one robot per job (jobs in parallel processes), recorded at the policy rate in the
 arrays evals/common/legs_scorecard.py and arms_scorecard.py score.
 
-Arm goals: rows of the arms export's own goal table (arm_seed_table: training's table for that task, in the pelvis
-frame), else of the walking task's tables (data/arm_target_tables_v3.pt, the standing frame, taken as the pelvis
-frame: upright at the standing height they differ by millimetres), one row per wrist drawn at random.
+Arm goals come from the arms export's goal pool, drawn as training draws them (GoalPool).
 """
 
 from __future__ import annotations
@@ -13,38 +11,74 @@ import math
 import numpy as np
 import torch
 
-from . import common as C
 from .policy import actor
-from .sim import MarlMujoco, qconj, qmul
+from .sim import MarlMujoco, arm_kinematics, default_reward_share, pinned_model, qconj, qmul
 
-TABLE_FILE = C.REPO / "source" / "locomanipulation_game" / "locomanipulation_game" / "data" / "arm_target_tables_v3.pt"
 FALL_HEIGHT = 0.55                   # m: the episode ends below it, or tilted past 1 rad (sim.fell)
 CONTACT_N = 5.0                      # N: a foot counts as down (as the Isaac scorecard's contact sensor threshold)
 
 
-def goal_table(settings: dict) -> list[np.ndarray]:
-    """Per arm, (rows, 7) pelvis-frame goal poses (xyz + wxyz)."""
-    if settings.get("arm_seed_table"):
-        t = np.load(settings["arm_seed_table"])
-        return [t[f"poses_{i}"].astype(float) for i in range(2)]
-    return [t.numpy().astype(float) for t in torch.load(str(TABLE_FILE), map_location="cpu", weights_only=False)["tables"]]
+class GoalPool:
+    """An export's arm goals (arm_goal_pool.npz: per arm the wrist poses in the pelvis frame and a joint solution of
+    each) and mdp.ArmTargetsCommand's draw from them."""
+
+    def __init__(self, settings: dict):
+        if not settings["arm_goals"]:
+            raise ValueError("the arms' export never trained an arm goal (arm_goals: false)")
+        sampler = settings["arm_goal_sampler"]
+        data = np.load(sampler["pool"])
+        self.poses = [data[f"poses_{i}"].astype(float) for i in range(2)]
+        self.joints = [data[f"joints_{i}"].astype(float) for i in range(2)]
+        self.pair_retries = int(sampler["pair_retries"])
+        self.levels, self.z_offset = int(sampler["curriculum_levels"]), sampler["curriculum_z_offset"]
+        self._kin = arm_kinematics(torso_q=float(settings["default_joint_pos"][12]))
+
+    def draw(self, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+        """(poses (2, 7), joints (2, 7)): a pool row per arm, drawn again (pair_retries times) while the two arms'
+        stored solutions collide with each other; the last draw is kept."""
+        for _ in range(self.pair_retries + 1):
+            rows = [rng.integers(len(p)) for p in self.poses]
+            q = np.stack([j[r] for j, r in zip(self.joints, rows)])
+            if not bool(self._kin.collides(torch.tensor(q)[None])[0]):
+                break
+        return np.stack([p[r] for p, r in zip(self.poses, rows)]), q
+
+    def height_offset(self, rng: np.random.Generator, level: int) -> float:
+        """The goal curriculum's height offset (m) at a level, for a goal that is world-fixed when drawn: uniform
+        over (level - 1) / (levels - 1) of the last level's range."""
+        f = (level - 1) / max(self.levels - 1, 1)
+        return float(rng.uniform(f * self.z_offset[0], f * self.z_offset[1]))
 
 
-def draw_goal(tables, rng) -> np.ndarray:
-    return np.stack([t[rng.integers(len(t))] for t in tables])
+def reward_share(settings: dict, given: dict | None) -> dict:
+    """Each agent's reward-share lambda for an eval: --reward_share's ({agent: lambda}), else the default."""
+    return dict(given) if given is not None else default_reward_share(settings)
 
 
-def make_sim(settings, legs_export, arms_export, plant, pinned=False, hold_zero=False) -> MarlMujoco:
+def reward_share_condition(share: dict) -> dict:
+    """The conditions entry of the lambdas an eval ran with: one number when both are equal, else {agent: lambda}."""
+    if share["legs"] == share["arms"]:
+        return {"reward_share": float(share["legs"])}
+    return {"reward_share": {k: float(v) for k, v in share.items()}}
+
+
+def command_edges(settings: dict) -> tuple[float, float, float]:
+    """The run's velocity command range's edge per axis (vx, vy m/s, wz rad/s)."""
+    return tuple(float(max(abs(v) for v in settings["command_ranges"][axis]))
+                 for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_z"))
+
+
+def make_sim(settings, legs_export, arms_export, plant, pinned=False, hold_zero=False, share=None) -> MarlMujoco:
+    """The sim with the exports' actors (None: that body has no policy) and each agent's lambda (share)."""
     actors = {}
     if legs_export is not None:
         actors["legs"] = actor(legs_export, "legs")
     if arms_export is not None:
         actors["arms"] = actor(arms_export, "arms")
-    model = None
-    if pinned:
-        from .sim import pinned_model
-        model = pinned_model()
-    return MarlMujoco(actors, settings, physics=plant, model=model, pinned=pinned, arms_hold_zero=hold_zero)
+    sim = MarlMujoco(actors, settings, physics=plant, model=pinned_model() if pinned else None, pinned=pinned,
+                     arms_hold_zero=hold_zero)
+    sim.set_reward_share(**reward_share(settings, share))
+    return sim
 
 
 def reset_actors(sim):
@@ -78,8 +112,8 @@ def fell(sim) -> bool:
 
 
 def wrist_errors(sim) -> tuple[np.ndarray, np.ndarray]:
-    """Each wrist's position (m) and rotation (rad) error against the believed command (pelvis frame; with the
-    pelvis's own motion tracked, the true target)."""
+    """Each wrist's position (m) and rotation (rad) error against the arm command (the pelvis frame's, which the sim
+    keeps on a world-fixed goal as the pelvis moves: the true target)."""
     cur = sim.wrist_poses_b()
     pos = np.linalg.norm(sim.believed[:, :3] - cur[:, :3], axis=1)
     rot = np.array([2 * math.acos(min(1.0, abs(qmul(b[3:], qconj(c[3:]))[0]))) for b, c in zip(sim.believed, cur)])

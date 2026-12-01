@@ -1,7 +1,7 @@
 """Training runs: where they are, what they trained, their checkpoints, and the runs a plot compares against.
 
 A run is logs/skrl/locomanip_marl/<YYYY-MM-DD_HH-MM-SS>_<name>/ (scripts/skrl/train.py) with params/task.txt,
-params/env.yaml and checkpoints/agent_<env steps>.pt.
+params/env.yaml, its arm goal pool and curriculum states, and checkpoints/agent_<env steps>.pt.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def name(run_dir: Path) -> str:
 
 
 def short(run_dir: Path | str) -> str:
-    """The name without the timestamp: LegsDeploy200k_s42."""
+    """The name without the timestamp: <name>_s<seed>."""
     return _STAMP.sub("", Path(run_dir).name)
 
 

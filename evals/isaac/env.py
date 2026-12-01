@@ -1,12 +1,12 @@
 """What the Isaac scorecards share: one agent loaded from each of two checkpoints, the check that a checkpoint's agent
-fits the env it is put in, and the curriculum state merged from two runs.
+fits the env it is put in, the reward share's pin, and the curriculum state merged from two runs.
 
 The other body's policy (a legs eval given --arms_checkpoint, an arms eval given --legs_checkpoint) runs in
-LocoManip-Marl-Direct-v0: the legs and the arms side by side on a free pelvis. The env (its overrides, IMU model,
+LocoManip-Marl-Paper-v0: the legs and the arms side by side on a free pelvis. The env (its overrides, IMU model,
 domain randomization) is the main policy's run's; the other checkpoint gives only its agent's weights and that
 agent's curriculum entries. Before the weights load, each agent's observation terms in the env are compared with
 the ones its run trained on (params/env.yaml): a different term list or width stops the eval with the difference.
-Imports only the standard library, torch and yaml (call after the app is up).
+Call after the app is up.
 """
 
 from __future__ import annotations
@@ -15,25 +15,16 @@ import os
 from pathlib import Path
 
 import torch
+from locomanipulation_game.tasks.locomanip_marl.run_files import read_run_env
 
-MARL_DIRECT = "LocoManip-Marl-Direct-v0"
-
-
-def coupled_task(checkpoint: str) -> str:
-    """The two-agent task to rebuild a checkpoint's run in: the one it trained on when that is a Marl task (e.g.
-    LocoManip-Marl-Paper-v0), else LocoManip-Marl-Direct-v0 (an ArmsOnly or LegsOnly run coupled with another)."""
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(checkpoint))), "params", "task.txt")
-    recorded = open(path).read().strip() if os.path.isfile(path) else ""
-    return recorded if recorded.startswith("LocoManip-Marl-") else MARL_DIRECT
-# the curriculum entries (locomanip_marl_env.save_state) that belong to each agent's command
-AGENT_STATE_KEYS = {"legs": ("base_velocity.lin_kernel_stage", "base_velocity.ang_kernel_stage"),
-                    "arms": ("arm_goals_enabled",)}
+COUPLED_TASK = "LocoManip-Marl-Paper-v0"  # both agents on a free pelvis
+PINNED_TASK = "LocoManip-ArmsOnly-v0"     # the pelvis pinned, the legs held
+# the curriculum entries (LocoManipMarlEnv.save_state) that belong to each agent
+AGENT_STATE_KEYS = {"legs": ("base_velocity", "action_accel_started"), "arms": ("arm_goals_enabled", "arm_targets")}
 
 
 def read_env_yaml(run_dir: str | Path) -> dict:
-    from evals.mujoco.common import _yaml_load_any
-    path = Path(run_dir) / "params" / "env.yaml"
-    return _yaml_load_any(path.read_text()) if path.is_file() else {}
+    return read_run_env(str(run_dir)) or {}
 
 
 def run_obs_terms(run_dir: str | Path, agent: str) -> list[str] | None:
@@ -115,23 +106,20 @@ def load_agent(runner, checkpoint: str | Path, uid: str) -> None:
 
 
 def pin_reward_share(env_cfg, value: dict | None) -> None:
-    """Pin the reward-share lambdas (commands.reward_share, LocoManip-Marl-Direct-v0) at value ({agent: lambda},
-    evals.common.conditions.reward_share); None: leave the run's draws. Stops (SystemExit) when the env has no
-    reward share."""
+    """Pin the reward-share lambdas (commands.reward_share) at value ({agent: lambda},
+    evals.common.conditions.reward_share); None: leave the task's own (drawn per episode in the two-agent task, 0 in
+    the one-agent tasks)."""
     if value is None:
         return
-    share = getattr(env_cfg.commands, "reward_share", None)
-    if share is None:
-        raise SystemExit("[evals] --reward_share: this env has no reward share (commands.reward_share); a run of"
-                         " LocoManip-Marl-Direct-v0 with the share has")
+    share = env_cfg.commands.reward_share
     for agent in share.agents:
         setattr(share, f"lambda_{agent}_range", (float(value[agent]), float(value[agent])))
     print("[INFO] reward share pinned: " + ", ".join(f"lambda_{a} {value[a]:g}" for a in share.agents))
 
 
 def reward_share_condition(value: dict | None) -> dict:
-    """The conditions entry for a pinned reward share: none when unpinned, so earlier conditions hashes still join;
-    one number when both lambdas are equal (as before), else {agent: lambda}."""
+    """The conditions entry for a pinned reward share: none when unpinned; one number when both lambdas are equal,
+    else {agent: lambda}."""
     if value is None:
         return {}
     if value["legs"] == value["arms"]:
@@ -140,8 +128,8 @@ def reward_share_condition(value: dict | None) -> dict:
 
 
 def merged_state(main_state: str | None, other_state: str | None, other_agent: str, out_dir: str | Path) -> str | None:
-    """A curriculum state file: the main run's, with the other agent's entries from the other run's (so, e.g., an
-    arms policy runs with its goals on)."""
+    """A curriculum state file: the main run's, with the other agent's entries from the other run's (the legs'
+    velocity kernels, the arms' goal-curriculum level)."""
     if other_state is None:
         return main_state
     main = torch.load(main_state, map_location="cpu", weights_only=False)["env_state"] if main_state else {}
