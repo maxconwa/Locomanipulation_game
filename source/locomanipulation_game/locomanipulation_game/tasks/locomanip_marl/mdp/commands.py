@@ -724,8 +724,10 @@ class ArmTargetsCommand(CommandTerm):
         rest = torch.rand(m, device=self.device) < cfg.rest_goal_prob
         # the hidden world flag; a flagged goal drawn in a stand is world-fixed from the start
         flag = (torch.rand(m, device=self.device) < cfg.world_frame_prob) & ~rest
-        sampled_zero = self._velocity.vel_command_b[arm_ids].norm(dim=1) < self._env.cfg.zero_cmd_eps
-        fixed = flag & self.still()[arm_ids] & sampled_zero
+        # (a stand drawn at a reset is zeroed only at the command's next update: is_standing_env says it already)
+        velocity = self._velocity
+        sampled_zero = velocity.vel_command_b[arm_ids].norm(dim=1) < self._env.cfg.zero_cmd_eps
+        fixed = flag & self.still()[arm_ids] & (sampled_zero | velocity.is_standing_env[arm_ids])
         # a pool row per arm: pair_retries more candidates per env, the first whose arms don't collide with each other
         k = cfg.pair_retries + 1
         rows = [torch.randint(len(pool), (k, m), device=self.device) for pool in self._pool_poses]
