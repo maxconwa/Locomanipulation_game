@@ -26,7 +26,8 @@ package.
 - **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height term, and they see the wrist
   goals: they are free to crouch or rise for a goal.
 - **Reward sharing.** `r_i = max(own terms, 0) + lambda_i max(the other's task terms, 0) + fall and e-stop costs`,
-  lambda_i ~ U[0, 1] per episode; a two-head critic per agent (`recurrent.py`).
+  lambda_i ~ U[0, 1] per episode; a two-head critic per agent (`recurrent.py`). The legs' share of the arms' task
+  terms is 0 through the warm start and ramps in with the arm goals.
 - **Warm start.** Training starts with the arms at rest until the legs follow their commands (linear error <= 0.15
   m/s, angular error <= 0.15 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
   arm goals and the arms' residual ramp in over 20k steps. `<run>/warm_start_gate.yaml` changes the thresholds without

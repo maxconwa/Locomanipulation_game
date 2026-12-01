@@ -9,7 +9,8 @@ them onto the per-agent dicts:
     observations: agent -> its observation group; the env state is the `critic` group
     rewards:      agent -> its own RewardManager, floored at 0, plus termination_penalty on terminating steps and
                   golem_estop_penalty on the step a GOLEM e-stop trip starts, plus lambda_i x the other agent's task
-                  terms (cfg.reward_share_terms, floored at 0); the per-agent streams go to the learner in
+                  terms (cfg.reward_share_terms, floored at 0; the legs' share of the arms' starts with the arm
+                  goals, cfg.reward_share_after_warm_start); the per-agent streams go to the learner in
                   extras["reward_share"]
     dones:        one TerminationManager, shared (one body, one episode)
 
@@ -254,7 +255,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
             ids = self._share_terms[agent]
             track[agent] = (manager._step_reward[:, ids].sum(dim=1) * self.step_dt).clamp(min=0.0)
         # this episode's lambdas: read before the auto-reset, which draws the next episode's on a done step
-        lam = {agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
+        lam = {agent: self._share_weight(agent) for agent in self.cfg.possible_agents}
         rewards = {}
         for agent in self.cfg.possible_agents:
             other = self._share_other[agent]
@@ -275,7 +276,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         self.command_manager.compute(dt=self.step_dt)
         # the lambdas of the state observed now (after a reset: the new episode's), for the learner's last values
         self.extras.setdefault("reward_share", {})["lambda_next"] = {
-            agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
+            agent: self._share_weight(agent) for agent in self.cfg.possible_agents}
         groups = list(self.cfg.possible_agents) + ["critic"]
         self._obs_buf = {g: self.observation_manager.compute_group(g) for g in groups}
         self.extras.setdefault("log", {}).update(self._warm_start_log)
@@ -362,6 +363,15 @@ class LocoManipMarlEnv(DirectMARLEnv):
         self._share_sums.update({f"{a}/share_of_{self._share_other[a]}_tracking": zeros() for a in agents})
         print(f"[INFO] Reward share: {self.reward_share}; each agent gets lambda x the other's"
               f" {dict(self.cfg.reward_share_terms)}")
+
+    def _share_weight(self, agent: str) -> torch.Tensor:
+        """The weight on the other agent's task terms in this agent's reward now: its lambda, for the agents in
+        cfg.reward_share_after_warm_start times the arm command's goal_ramp (0 through the warm start, then 0 -> 1
+        with the arm goals; 1 outside training). The agent observes its lambda itself."""
+        weight = self.reward_share.lambda_of(agent).clone()
+        if agent in self.cfg.reward_share_after_warm_start:
+            weight *= self._arm_command.goal_ramp
+        return weight
 
     def _hand_over(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
         """At the pre-pose resets (mdp.prepose_reset), what lmg_deploy's reset hands the policies besides what every

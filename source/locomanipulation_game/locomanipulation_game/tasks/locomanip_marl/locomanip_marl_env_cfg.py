@@ -579,6 +579,10 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     reward_share_terms: dict[str, list[str]] = {"legs": LEG_TRACKING_TERMS, "arms": ARM_TRACKING_TERMS}
     """Per agent, its task terms in its own reward manager: their sum (floored at 0) is what the other agent gets its
     share lambda of."""
+    reward_share_after_warm_start: tuple[str, ...] = ("legs",)
+    """Agents whose share of the other's task terms is 0 through the warm start and ramps in with the arm goals (the
+    arm command's goal_ramp): with the arms at rest their task terms pay for any quiet stand, which the legs would be
+    paid lambda of before they walk."""
 
     # -- training
     training: bool = True
