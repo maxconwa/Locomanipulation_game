@@ -261,37 +261,51 @@ class ArmKinematics:
     def sample_reachable(self, count: int, box, cone_deg: float, q_rest: torch.Tensor, low: torch.Tensor,
                          high: torch.Tensor, generator: torch.Generator, random_starts: int = 3, iters: int = 60,
                          pos_tol: float = 0.01, rot_tol: float = math.radians(5.0), damping: float = 0.05,
-                         rot_weight: float = 0.5, batch: int = 4096, max_batches: int = 2000
-                         ) -> tuple[list[torch.Tensor], list[torch.Tensor], float]:
-        """Rejection sampling of each arm's reachable wrist poses: per arm (count, 7) poses and (count, 7) joint
-        angles that reach them, and the share of proposals kept. A proposal (propose) is kept when damped least
-        squares from q_rest (2, 7) or one of random_starts random configurations in [low, high] (2, 7) ends within
-        pos_tol and rot_tol of it, inside [low, high], with no self-collision (the other arm at q_rest). The kept
-        poses are uniform over the reachable part of the proposal."""
+                         rot_weight: float = 0.5, batch: int = 4096, max_batches: int = 2000,
+                         drops: tuple[float, ...] = (0.0,)
+                         ) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], float]:
+        """Rejection sampling of each arm's reachable wrist poses, the pelvis lowered by one of drops (m, upright):
+        per arm (count, 7) poses (in the frame of the pelvis not lowered), (count, 7) joint angles that reach each
+        with the pelvis at its smallest drop, (count,) int64 masks of the drops (bit i: drops[i]) it is reached at,
+        and the share of proposals kept. A proposal (propose) is reached at drop d when damped least squares from
+        q_rest (2, 7) or one of random_starts random configurations in [low, high] (2, 7) ends within pos_tol and
+        rot_tol of it raised by d, inside [low, high], with no self-collision (the other arm at q_rest); it is kept
+        when reached at some drop. The kept poses are uniform over the reachable part of the proposal."""
         q_rest = q_rest.to(self.device, self.dtype)
         if bool(self.collides(q_rest.unsqueeze(0))[0]):
             raise RuntimeError("the rest pose reads as a self-collision: the collision spheres are wrong")
         starts = 1 + random_starts
-        poses, joints, kept, tried = [[], []], [[], []], [0, 0], 0
+        poses, joints, masks, kept, tried = [[], []], [[], []], [[], []], [0, 0], 0
         for _ in range(max_batches):
             goal = self.propose(batch, box, cone_deg, generator)
             q0 = low + (high - low) * torch.rand(starts, batch, 2, 7, generator=generator, device=self.device,
                                                  dtype=self.dtype)
             q0[0] = q_rest
-            q = self.solve(goal.repeat(starts, 1, 1), q0.view(-1, 2, 7), low, high, iters=iters, damping=damping,
-                           rot_weight=rot_weight)
-            p, R = self._arm_links(q)
-            Rg = matrix_from_quat(goal[..., 3:]).repeat(starts, 1, 1, 1)
-            ok = (p[:, :, 6] - goal[..., :3].repeat(starts, 1, 1)).norm(dim=-1) < pos_tol
-            ok &= rotation_error(Rg, R[:, :, 6]).norm(dim=-1) < rot_tol
+            mask = torch.zeros(batch, 2, dtype=torch.long, device=self.device)
+            sol = torch.zeros(batch, 2, 7, dtype=self.dtype, device=self.device)
+            for i, d in enumerate(drops):
+                raised = goal.clone()
+                raised[..., 2] += d
+                q = self.solve(raised.repeat(starts, 1, 1), q0.view(-1, 2, 7), low, high, iters=iters,
+                               damping=damping, rot_weight=rot_weight)
+                p, R = self._arm_links(q)
+                Rg = matrix_from_quat(raised[..., 3:]).repeat(starts, 1, 1, 1)
+                ok = (p[:, :, 6] - raised[..., :3].repeat(starts, 1, 1)).norm(dim=-1) < pos_tol
+                ok &= rotation_error(Rg, R[:, :, 6]).norm(dim=-1) < rot_tol
+                for arm in range(2):
+                    alone = q_rest.expand(len(q), 2, 7).clone()
+                    alone[:, arm] = q[:, arm]
+                    good = (ok[:, arm] & ~self.collides(alone)).view(starts, batch)
+                    first = good.float().argmax(dim=0)  # the first start that reached it
+                    hit = good.any(dim=0)
+                    new = hit & (mask[:, arm] == 0)  # the smallest drop that reaches it: its stored solution
+                    sol[new, arm] = q.view(starts, batch, 2, 7)[first[new], torch.nonzero(new).flatten(), arm]
+                    mask[hit, arm] |= 1 << i
             for arm in range(2):
-                alone = q_rest.expand(len(q), 2, 7).clone()
-                alone[:, arm] = q[:, arm]
-                good = (ok[:, arm] & ~self.collides(alone)).view(starts, batch)
-                first = good.float().argmax(dim=0)  # the first start that reached it
-                rows = torch.nonzero(good.any(dim=0)).flatten()
+                rows = torch.nonzero(mask[:, arm] > 0).flatten()
                 poses[arm].append(goal[rows, arm])
-                joints[arm].append(q.view(starts, batch, 2, 7)[first[rows], rows, arm])
+                joints[arm].append(sol[rows, arm])
+                masks[arm].append(mask[rows, arm])
                 kept[arm] += len(rows)
             tried += batch
             if min(kept) >= count:
@@ -299,7 +313,7 @@ class ArmKinematics:
         if min(kept) < count:
             raise RuntimeError(f"only {kept} of {count} reachable wrist poses in {tried} proposals")
         return ([torch.cat(p)[:count] for p in poses], [torch.cat(j)[:count] for j in joints],
-                min(kept) / tried)
+                [torch.cat(m)[:count] for m in masks], min(kept) / tried)
 
     def solve_from_starts(self, goal: torch.Tensor, q_rest: torch.Tensor, low: torch.Tensor, high: torch.Tensor,
                           generator: torch.Generator, random_starts: int = 3, iters: int = 60, damping: float = 0.05,

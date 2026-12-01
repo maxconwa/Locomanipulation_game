@@ -9,17 +9,17 @@ scorecard (evals/common/arms_scorecard.py), against the base controller alone un
 Every goal is drawn from the export's goal pool as training draws it (evals/mujoco/runner.py GoalPool) and held
 GOAL_S.
 
-Pinned (no --legs_checkpoint): the pelvis held by a weld and the legs at their default pose; the goals ride on the
-pelvis, without a height offset.
+Pinned (no --legs_checkpoint): the pelvis held by a weld at the stance height and the legs at their default pose; the
+goals ride on the pelvis, from the standing reach (level 1).
 
 Coupled (--legs_checkpoint, `same`: this checkpoint's own legs): the pelvis free and the legs policy running. Two
 phases of --goals goals each, each from a reset:
-  standing  the paper's workspace evaluation: zero velocity command, every goal world-fixed with the goal
-            curriculum's height offset at --level (10: uniform over its full range, -0.5 to 0.1 m, so most are out of
-            the standing reach and the legs must lower or raise the pelvis);
+  standing  the paper's workspace evaluation: zero velocity command, every goal world-fixed, drawn from the goal
+            curriculum's rows at --level (10: the whole pool, the box opened 0.3 m down, so about half need the legs
+            to lower the pelvis);
   walking   the paper's loco-manipulation evaluation: per goal a new velocity command, a moving command drawn as
             training draws them (evals/common/legs_scorecard.py walking_commands), held WALK_LEAD_S before the goal is
-            drawn and through it; the goals ride on the pelvis, without a height offset.
+            drawn and through it; the goals ride on the stance frame, drawn at --level too.
 Both phases also report the legs' velocity errors over the goals (arms_scorecard.legs_tracking).
 
 --ik_only: no arms actor (the base controller alone): the reference, under the same conditions as the scorecard it is
@@ -98,9 +98,8 @@ def job(spec):
                 for _ in range(lead):
                     step()
             workspace = coupled and cmds is None
-            poses, joints = pool.draw(goal_rng)
-            sim.set_arm_goal(poses, joints, world_fixed=workspace,
-                             z_offset=pool.height_offset(goal_rng, level) if workspace else 0.0)
+            poses, joints = pool.draw(goal_rng, level if coupled else 1)  # pinned: no crouch
+            sim.set_arm_goal(poses, joints, world_fixed=workspace, drop=pool.drop)
             obs = sim.observations()
             # the goal as drawn: both wrists' goal heights above the ground, averaged (the offset included)
             rec["height"][g], rec["offset"][g], rec["fixed"][g] = sim.goal_w[:, 2].mean(), sim.z_offset, sim.world_fixed
@@ -188,7 +187,7 @@ def score_one(a, checkpoint: str):
                    for name, flags in out.pop("per_goal_reached").items()}
         out["per_goal"] = {"height_m": rec["height"].ravel().round(4).tolist(),
                            "z_offset": rec["offset"].ravel().round(4).tolist(),
-                           "needs_legs": (rec["fixed"] & (np.abs(rec["offset"]) > 1e-6)).ravel().tolist(),
+                           "needs_legs": (np.abs(rec["offset"]) > 1e-6).ravel().tolist(),
                            "world_fixed": rec["fixed"].ravel().tolist(), **reached, "fell": rec["fell"].ravel().tolist()}
         return out
     res = phase(0)

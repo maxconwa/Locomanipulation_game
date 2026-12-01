@@ -154,7 +154,9 @@ def read_deploy_settings(run_dir: Path) -> dict:
         "arm_goal_sampler": {"pair_retries": int(arm_cmd["pair_retries"]),
                              "world_frame_prob": float(arm_cmd["world_frame_prob"]),
                              "curriculum_levels": int(arm_cmd["curriculum_levels"]),
-                             "curriculum_z_offset": [float(v) for v in arm_cmd["curriculum_z_offset"]]},
+                             "curriculum_drop": float(arm_cmd["curriculum_drop"]),
+                             "goal_box_z_low": float(arm_cmd["goal_box"][2][0]),
+                             "stance_height": float(arm_cmd["stance_height"])},
         "reward_share": {agent: [float(v) for v in share[f"lambda_{agent}_range"]] for agent in share["agents"]},
         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
                                   if isinstance(term, dict) and "func" in term] for agent in ("legs", "arms")},

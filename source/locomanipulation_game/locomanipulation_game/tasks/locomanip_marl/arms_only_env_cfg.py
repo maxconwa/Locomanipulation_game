@@ -36,6 +36,7 @@ class ArmsOnlyEnvCfg(LocoManipMarlEnvCfg):
         arm = self.commands.arm_targets
         arm.arm_goal_ramp_steps = 0
         arm.curriculum = False
+        arm.curriculum_drop = 0.0  # the pool: the standing reach only
         arm.world_frame_prob = 0.0
         arm.wait_for_release = False
         # no reward share

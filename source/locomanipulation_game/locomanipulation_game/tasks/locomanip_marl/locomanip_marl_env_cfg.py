@@ -94,8 +94,8 @@ SPORT_GAIT_REFERENCE = os.path.normpath(os.path.join(os.path.dirname(os.path.abs
                                                      "sport_gait_reference.npz"))
 CLIP_ACTIONS = 10.0       # the env clamps every raw policy action to +-this
 TORQUE_HEADROOM = 0.85    # targets ask for at most this share of a joint's effort limit (the e-stop trips at 0.9)
-# The velocity command's box, the limits of the navigation stack that drives the robot: vx, vy (m/s), yaw rate (rad/s)
-COMMAND_LIMITS = (0.3, 0.2, 0.5)
+# The velocity command's box: vx, vy (m/s), yaw rate (rad/s)
+COMMAND_LIMITS = (0.5, 0.5, 1.0)
 KNEE_VALGUS_MARGIN = 0.02  # m: each knee may sit this far inside its hip-ankle line before knee_valgus charges
 # knee_distance's band (m): from the stance's distance less both knees' valgus margin to 5 cm wider
 KNEE_DISTANCE_RANGE = (STANCE_KNEE_DISTANCE - 2.0 * KNEE_VALGUS_MARGIN, STANCE_KNEE_DISTANCE + 0.05)
@@ -139,7 +139,8 @@ ACTUATOR_SCALES = {"joint_gain_ranges": {".*_ankle_.*_joint": (0.5, 1.2)}, "gain
 # each agent's task terms (its own reward manager's), which the other agent gets its lambda of
 LEG_TRACKING_TERMS = ["track_lin_vel_xy", "track_ang_vel_z"]
 ARM_TRACKING_TERMS = [f"{side}_ee_{kind}" for side in ("left", "right") for kind in (
-    "pos", "pos_k20", "pos_k5", "pos_k2", "quat_k200", "quat_k50", "pos_linear")] + ["goal_reached"]
+    "pos", "pos_k100", "pos_k50", "pos_k20", "pos_k5", "pos_k2", "quat_k200", "quat_k50", "pos_linear")] + [
+    "goal_reached"]
 # the arms' exploration: its start and its floor, and their fresh actor's last layer's scale (the residual starts
 # near 0, the arms as their base controller alone)
 ARMS_INITIAL_STD = 0.1
@@ -350,8 +351,9 @@ class LegsRewardsCfg:
     knee_distance = RewTerm(func=mdp.body_pair_offset_band, weight=0.5, params={
         "asset_cfg": SceneEntityCfg("robot", body_names=KNEE_LINK_NAMES, preserve_order=True), "axis": 1,
         "min_dist": KNEE_DISTANCE_RANGE[0], "max_dist": KNEE_DISTANCE_RANGE[1]})
-    # standing, the knees within KNEE_STANDING_OFFSET of the default pose
-    knee_standing = RewTerm(func=mdp.joint_offset_band, weight=1.0, params={
+    # standing, the knees within KNEE_STANDING_OFFSET of the default pose: off (0), so the legs may crouch for a low
+    # arm goal
+    knee_standing = RewTerm(func=mdp.joint_offset_band, weight=0.0, params={
         "asset_cfg": SceneEntityCfg("robot", joint_names=".*_knee_joint"), "max_offset": KNEE_STANDING_OFFSET,
         "command_name": "base_velocity"})
     # standing, the feet side by side
@@ -415,6 +417,8 @@ class ArmsRewardsCfg:
     # --- task, per wrist: position kernels from coarse (a slope from afar) to 2 mm, rotation kernels, and a capped
     # linear position term
     left_ee_pos = _tracking(mdp.arm_target_pos_exp, 0, std=0.25)
+    left_ee_pos_k100 = _tracking(mdp.arm_target_pos_exp, 0, std=0.1)
+    left_ee_pos_k50 = _tracking(mdp.arm_target_pos_exp, 0, std=0.05)
     left_ee_pos_k20 = _tracking(mdp.arm_target_pos_exp, 0, std=0.02)
     left_ee_pos_k5 = _tracking(mdp.arm_target_pos_exp, 0, std=0.005)
     left_ee_pos_k2 = _tracking(mdp.arm_target_pos_exp, 0, std=0.002)
@@ -422,6 +426,8 @@ class ArmsRewardsCfg:
     left_ee_quat_k50 = _tracking(mdp.arm_target_quat_exp, 0, std=0.05)
     left_ee_pos_linear = _tracking(mdp.arm_target_pos_capped, 0, -20.0, cap=0.02)
     right_ee_pos = _tracking(mdp.arm_target_pos_exp, 1, std=0.25)
+    right_ee_pos_k100 = _tracking(mdp.arm_target_pos_exp, 1, std=0.1)
+    right_ee_pos_k50 = _tracking(mdp.arm_target_pos_exp, 1, std=0.05)
     right_ee_pos_k20 = _tracking(mdp.arm_target_pos_exp, 1, std=0.02)
     right_ee_pos_k5 = _tracking(mdp.arm_target_pos_exp, 1, std=0.005)
     right_ee_pos_k2 = _tracking(mdp.arm_target_pos_exp, 1, std=0.002)
@@ -579,6 +585,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     reward_share_terms: dict[str, list[str]] = {"legs": LEG_TRACKING_TERMS, "arms": ARM_TRACKING_TERMS}
     """Per agent, its task terms in its own reward manager: their sum (floored at 0) is what the other agent gets its
     share lambda of."""
+    reward_share_ramp_agents: list[str] = ["legs"]
+    """Agents whose share is 0 through the warm start and ramps in with the arm goals (ArmTargetsCommand.goal_ramp):
+    the legs learn to walk on their own reward first. They observe the lambda drawn."""
 
     # -- training
     training: bool = True

@@ -1,8 +1,9 @@
 """Commands for the two-agent task: the legs' velocity command, the arms' wrist-pose goals and the reward-share weights.
 
 The three run side by side on their own timers: the velocity command (ModalVelocityCommand) never waits for an arm
-goal, and an arm goal (ArmTargetsCommand) rides on the pelvis whatever the legs do, or stays fixed in the world while
-the velocity command is still. Every arm command is a pose in the pelvis frame: what the policies see.
+goal, and an arm goal (ArmTargetsCommand) rides along with the pelvis at its height over the ground whatever the legs
+do, or stays fixed in the world while the velocity command is still. Every arm command is a pose in the pelvis frame:
+what the policies see.
 """
 
 from __future__ import annotations
@@ -25,7 +26,10 @@ from isaaclab.utils.math import (
     quat_error_magnitude,
     quat_unique,
     subtract_frame_transforms,
+    yaw_quat,
 )
+
+from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
 
 from ..terrain import ground_height
 from .arm_kinematics import ArmKinematics
@@ -389,20 +393,28 @@ class ArmTargetsCommand(CommandTerm):
     timer: the robot may be asked to reach while it walks.
 
     **Goals.** Each arm's goal is drawn by rejection sampling (ArmKinematics.sample_reachable): the wrist position
-    uniform in goal_box (pelvis frame, y mirrored for the right arm), the gripper's approach axis uniform within
-    approach_cone_deg of forward and a uniform roll about it, kept when damped least squares from the rest pose or
-    one of reach_random_starts random configurations reaches it within reach_check_pos_tol / reach_check_rot_tol
-    inside the joint limits (the soft limits less joint_range_margin) without self-collision. The kept poses are a
-    pool of pool_size per arm, built once per run and saved to <log_dir>/<pool_file>; a goal is one pool row per arm,
-    drawn again (pair_retries times) while the two arms' solutions collide with each other. With rest_goal_prob, that
-    share of arm goals is the rest pose.
+    uniform in goal_box (the standing pelvis's frame, y mirrored for the right arm) with its lower z bound
+    curriculum_drop lower, the gripper's approach axis uniform within approach_cone_deg of forward and a uniform roll
+    about it, kept when damped least squares from the rest pose or one of reach_random_starts random configurations
+    reaches it, with the pelvis lowered by one of the drops 0, drop_step, ... curriculum_drop, within
+    reach_check_pos_tol / reach_check_rot_tol inside the joint limits (the soft limits less joint_range_margin)
+    without self-collision; each row keeps the mask of the drops it is reached at. The kept poses are a pool of
+    pool_size per arm, built once per run and saved to <log_dir>/<pool_file>; a goal is one pool row per arm among
+    the level's (the goal curriculum), drawn again (pair_retries times) while the two arms' solutions collide with
+    each other or the two share no drop the level allows. The pair's smallest common drop is the crouch it needs
+    (needs_legs, z_offset = minus it). With rest_goal_prob, that share of arm goals is the rest pose.
+
+    **Goal heights.** An arm goal holds its height over the ground: it is placed on the stance frame, the pelvis's
+    position with its height set to the stance's (stance_height over the ground), so the legs lowering the
+    pelvis bring a low goal within reach. A riding goal (goal_v) follows the stance frame with the pelvis's
+    orientation; a goal world-fixed when drawn is placed upright, on the pelvis's heading only. Rest poses ride on the
+    pelvis itself.
 
     **World-fixed goals.** With world_frame_prob, that share of arm goals (not the rest goals) carries a hidden world
     flag (no policy or critic observes it). While the velocity command is still (its norm under the env's stand/walk
-    gate, zero_cmd_eps) a flagged goal is held fixed in the world (world_fixed, goal_w): each step believed_b is that
-    world pose re-expressed on the pelvis where it is now. While the command walks, the goal rides on the pelvis from
-    wherever it is. Each switch re-anchors: the command never jumps. Unflagged goals and rest poses always ride on
-    the pelvis.
+    gate, zero_cmd_eps) a flagged goal is held fixed in the world (world_fixed, goal_w). While the command walks, the
+    goal rides on the stance frame from wherever it is. Each switch re-anchors: the command never jumps. Unflagged
+    goals always ride. Each step believed_b is the goal re-expressed on the pelvis where it is now.
 
     **Joint solution.** seed_q holds, per env and arm, the joint angles the arms' base controller steers to
     (mdp.IKPostureArmAction): damped least squares on the URDF's kinematics toward the command in the current pelvis
@@ -419,9 +431,9 @@ class ArmTargetsCommand(CommandTerm):
     then, with its full duration.
 
     **Goal curriculum.** With curriculum, a global level from 1 to curriculum_levels, f = (level - 1) / (levels - 1):
-    a goal that is world-fixed when drawn (flagged, the command still) gets a height offset drawn uniformly from
-    f x curriculum_z_offset, added to both wrists' goal in the world: past the standing reach, only the legs changing
-    the pelvis height reach it (needs_legs). The level moves on the share of finished non-rest goals reached at the
+    goals are drawn from the pool rows with z at least goal_box's lower bound less f x curriculum_drop, reached with a
+    pelvis drop of at most f x curriculum_drop: level 1 is the standing reach, and each level opens the box further
+    down to goals only a crouch reaches (needs_legs), standing or walking. The level moves on the share of finished non-rest goals reached at the
     curriculum's own tolerance (curriculum_reach_pos_tol / _rot_tol held reach_hold_s), every curriculum_window
     goals: up at curriculum_up or more, down under curriculum_down. curriculum_fixed_level pins it (evals).
     """
@@ -445,13 +457,14 @@ class ArmTargetsCommand(CommandTerm):
         self.believed_b = torch.zeros(shape, device=self.device)  # the command, pelvis frame
         self.believed_b[..., 3] = 1.0
         self.goal_w = self.believed_b.clone()  # the world-fixed goal in world
+        self.goal_v = self.believed_b.clone()  # a riding goal, in the stance frame (_stance_frame)
         self.world_flag = flags()  # this goal is world-fixed while the velocity command is still (hidden)
         self.world_fixed = flags()  # this env's command is goal_w now
         self.seed_error = zeros()  # the joint solution's wrist position error (m, the worse arm)
         self.held = flags()  # wait_for_release: the rest pose held until the gantry lets go
         self.rest_goal = flags()  # this arm goal is the rest pose
-        self.needs_legs = flags()  # this goal carries a curriculum height offset
-        self.z_offset = zeros()  # that offset (m)
+        self.needs_legs = flags()  # this goal needs the pelvis lowered (a crouch)
+        self.z_offset = zeros()  # minus that drop (m): the goal's height relative to a standing reach
         self.hold5 = zeros()  # the curriculum's own reach: time held within its tolerance, and reached once
         self.reached5 = flags()
         self.hold_time = zeros()
@@ -476,6 +489,8 @@ class ArmTargetsCommand(CommandTerm):
         self._rest_steps, self._rest_pos_err = zeros(), zeros()
         self._legs_n, self._legs_height = zeros(), zeros()
         self._best_err_sum, self._best_err_n = zeros(), zeros()
+        self._crouch_n, self._crouch_height, self._crouch_target = zeros(), zeros(), zeros()
+        self._stand_n, self._stand_height = zeros(), zeros()
 
         # -- the URDF's arms from the pelvis, the torso at its default
         for arm, names in zip(ArmKinematics.ARMS, cfg.joint_names):
@@ -494,6 +509,9 @@ class ArmTargetsCommand(CommandTerm):
         self._pool_poses: list[torch.Tensor] = pool["poses"]  # per arm (pool_size, 7), pelvis frame
         self._pool_joints: list[torch.Tensor] = pool["joints"]  # per arm (pool_size, 7): a solution of each row
         self.rest_pose_b: torch.Tensor = pool["rest_pose"]  # (num_arms, 7): the wrists at the default joint angles
+        self._pool_masks: list[torch.Tensor] = pool["masks"]  # per arm (pool_size,): bit i, reached at drops[i]
+        self._drops = torch.as_tensor(pool["drops"], dtype=torch.float32, device=self.device)
+        self._eligible: tuple[int, list[torch.Tensor], int] | None = None  # (level, rows per arm, allowed drop bits)
 
     def __str__(self) -> str:
         cfg = self.cfg
@@ -501,7 +519,8 @@ class ArmTargetsCommand(CommandTerm):
         msg += f"\tBodies: {cfg.body_names}\n"
         msg += f"\tArm goal probability once enabled: {cfg.arm_goal_prob}, rest poses {cfg.rest_time_range} s\n"
         msg += f"\tGoal box (pelvis frame): {cfg.goal_box} m, approach within {cfg.approach_cone_deg} deg of forward\n"
-        msg += f"\tPool: {[len(p) for p in self._pool_poses]} reachable poses per arm\n"
+        msg += f"\tPool: {[len(p) for p in self._pool_poses]} reachable poses per arm, pelvis drops"
+        msg += f" {[round(d, 3) for d in self._drops.tolist()]} m\n"
         return msg
 
     @property
@@ -514,10 +533,19 @@ class ArmTargetsCommand(CommandTerm):
     """
 
     def targets_w(self) -> torch.Tensor:
-        """The targets in world, (num_envs, num_arms, 7): the command on the pelvis; a world-fixed goal's world
-        pose."""
-        on_pelvis = _apply(self.robot.data.root_pos_w, self.robot.data.root_quat_w, self.believed_b)
-        return torch.where(self.world_fixed.view(-1, 1, 1), self.goal_w, on_pelvis)
+        """The targets in world, (num_envs, num_arms, 7): a world-fixed goal's world pose; a riding arm goal on the
+        stance frame; rest poses on the pelvis."""
+        root_pos, root_quat = self.robot.data.root_pos_w, self.robot.data.root_quat_w
+        on_pelvis = _apply(root_pos, root_quat, self.believed_b)
+        riding = _apply(self._stance_frame(), root_quat, self.goal_v)
+        pinned = (self.arm_mode & ~self.rest_goal).view(-1, 1, 1)
+        return torch.where(self.world_fixed.view(-1, 1, 1), self.goal_w, torch.where(pinned, riding, on_pelvis))
+
+    def _stance_frame(self, ids: torch.Tensor | slice = slice(None)) -> torch.Tensor:
+        """(n, 3): the pelvis's position with its height at the stance's over the ground (STANCE_PELVIS_HEIGHT)."""
+        pos = self.robot.data.root_pos_w[ids].clone()
+        pos[:, 2] = ground_height(self._env)[ids] + self.cfg.stance_height
+        return pos
 
     def still(self) -> torch.Tensor:
         """(num_envs,): the velocity command is still (its norm over vx, vy, wz under the env's stand/walk gate)."""
@@ -568,8 +596,12 @@ class ArmTargetsCommand(CommandTerm):
         _add_weighted_mean(extras, "rest_position_error", self._rest_pos_err[ids], self._rest_steps[ids])
         _add_weighted_mean(extras, "needs_legs_pelvis_height", self._legs_height[ids], self._legs_n[ids])
         _add_weighted_mean(extras, "goal_best_error", self._best_err_sum[ids], self._best_err_n[ids])
+        _add_weighted_mean(extras, "crouch_goal_pelvis_height", self._crouch_height[ids], self._crouch_n[ids])
+        _add_weighted_mean(extras, "crouch_goal_target_height", self._crouch_target[ids], self._crouch_n[ids])
+        _add_weighted_mean(extras, "stance_goal_pelvis_height", self._stand_height[ids], self._stand_n[ids])
         for buffer in (self._goal_steps, self._goal_pos_err, self._goal_rot_err, self._rest_steps, self._rest_pos_err,
-                       self._legs_n, self._legs_height, self._best_err_sum, self._best_err_n):
+                       self._legs_n, self._legs_height, self._best_err_sum, self._best_err_n, self._crouch_n,
+                       self._crouch_height, self._crouch_target, self._stand_n, self._stand_height):
             buffer[ids] = 0.0
         self.invalidate_errors()
         extras.update(super().reset(env_ids))
@@ -586,11 +618,15 @@ class ArmTargetsCommand(CommandTerm):
                 "approach_cone_deg": cfg.approach_cone_deg, "pool_size": cfg.pool_size,
                 "joint_range_margin": cfg.joint_range_margin, "reach_random_starts": cfg.reach_random_starts,
                 "reach_check_pos_tol": cfg.reach_check_pos_tol, "reach_check_rot_tol": cfg.reach_check_rot_tol,
+                "curriculum_drop": cfg.curriculum_drop, "drop_step": cfg.drop_step,
                 "low": [round(v, 6) for v in self._solve_low.flatten().tolist()],
                 "high": [round(v, 6) for v in self._solve_high.flatten().tolist()]}
 
     def _load_or_build_pool(self, env: ManagerBasedEnv) -> dict:
-        """{"poses", "joints", "rest_pose"}: loaded from <log_dir>/<pool_file> if built with the same settings."""
+        """{"poses", "joints", "masks", "drops", "rest_pose"}: loaded from <log_dir>/<pool_file> if built with the
+        same settings. The proposals' box is goal_box with its lower z bound curriculum_drop lower; a row is kept when
+        reached with the pelvis lowered by one of drops (0 to curriculum_drop, drop_step apart), masks marking
+        which."""
         cfg = self.cfg
         log_dir = getattr(env.cfg, "log_dir", None)
         path = os.path.join(log_dir, cfg.pool_file) if log_dir else None
@@ -602,14 +638,23 @@ class ArmTargetsCommand(CommandTerm):
                 return saved
             print(f"[INFO] ArmTargetsCommand: {path} was built with other settings; rebuilding.")
         generator = torch.Generator(device=self.device).manual_seed(0)
-        poses, joints, share = self._kin.sample_reachable(
-            cfg.pool_size, cfg.goal_box, cfg.approach_cone_deg, self._default_arm_q, self._solve_low,
+        steps = int(round(cfg.curriculum_drop / cfg.drop_step)) if cfg.curriculum_drop > 0 else 0
+        drops = [round(i * cfg.drop_step, 6) for i in range(steps + 1)]
+        if len(drops) > 62:
+            raise ValueError(f"{len(drops)} pelvis drops: the masks hold 62")
+        (x, y, (z0, z1)) = cfg.goal_box
+        box = (x, y, (z0 - cfg.curriculum_drop, z1))
+        poses, joints, masks, share = self._kin.sample_reachable(
+            cfg.pool_size, box, cfg.approach_cone_deg, self._default_arm_q, self._solve_low,
             self._solve_high, generator, random_starts=cfg.reach_random_starts, pos_tol=cfg.reach_check_pos_tol,
-            rot_tol=cfg.reach_check_rot_tol, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight)
+            rot_tol=cfg.reach_check_rot_tol, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight, drops=drops)
         print(f"[INFO] ArmTargetsCommand: {cfg.pool_size} reachable goals per arm, {100.0 * share:.1f}% of the"
-              f" proposals kept")
+              f" proposals kept; rows per smallest drop {drops}:")
+        for arm, m in enumerate(masks):
+            low = torch.stack([(m >> i) & 1 for i in range(len(drops))]).float().argmax(dim=0)
+            print(f"\t\tarm {arm}: {torch.bincount(low, minlength=len(drops)).tolist()}")
         data = {"settings": settings, "body_names": list(cfg.body_names), "poses": poses, "joints": joints,
-                "rest_pose": self._kin.rest_pose(self._default_arm_q)}
+                "masks": masks, "drops": drops, "rest_pose": self._kin.rest_pose(self._default_arm_q)}
         if path:
             os.makedirs(log_dir, exist_ok=True)
             torch.save(data, path)
@@ -628,10 +673,19 @@ class ArmTargetsCommand(CommandTerm):
         rest = 1.0 - arm
         self._rest_steps += rest
         self._rest_pos_err += pos_error.mean(dim=1) * rest
-        # the pelvis height during the goals that carry a height offset
+        # the pelvis height during the goals that need a crouch; and, the command still, split by need, with the
+        # height they need
         legs = (self.needs_legs & self.arm_mode).float()
+        height = self.robot.data.root_pos_w[:, 2] - ground_height(self._env)
         self._legs_n += legs
-        self._legs_height += (self.robot.data.root_pos_w[:, 2] - ground_height(self._env)) * legs
+        self._legs_height += height * legs
+        still_goal = self.arm_mode & ~self.rest_goal & self.still()
+        crouch, stand = (still_goal & self.needs_legs).float(), (still_goal & ~self.needs_legs).float()
+        self._crouch_n += crouch
+        self._crouch_height += height * crouch
+        self._crouch_target += (self.cfg.stance_height + self.z_offset) * crouch
+        self._stand_n += stand
+        self._stand_height += height * stand
 
         within = (pos_error < self.cfg.reach_pos_tol).all(dim=1) & (rot_error < self.cfg.reach_rot_tol).all(dim=1)
         step_dt = self._env.step_dt
@@ -682,6 +736,7 @@ class ArmTargetsCommand(CommandTerm):
             hold_ids = env_ids[hung]
             self.held[hold_ids] = True
             self.believed_b[hold_ids] = self.rest_pose_b
+            self.goal_v[hold_ids] = self.rest_pose_b
             self.seed_q[hold_ids] = self._default_arm_q
             self.time_left[hold_ids] = 1.0e6
             env_ids, arm_goal = env_ids[~hung], arm_goal[~hung]
@@ -690,6 +745,7 @@ class ArmTargetsCommand(CommandTerm):
         rest_ids = env_ids[~arm_goal]
         if len(rest_ids) > 0:
             self.believed_b[rest_ids] = self.rest_pose_b
+            self.goal_v[rest_ids] = self.rest_pose_b
             self.seed_q[rest_ids] = self._default_arm_q
             self.time_left[rest_ids] = torch.empty(len(rest_ids), device=self.device).uniform_(*self.cfg.rest_time_range)
 
@@ -699,42 +755,74 @@ class ArmTargetsCommand(CommandTerm):
                 getattr(self, key)[arm_ids] = value
 
     def _draw_arm_goals(self, arm_ids: torch.Tensor) -> dict[str, torch.Tensor]:
-        """Arm goals for arm_ids, not yet set: a pool row per arm placed on the pelvis, the curriculum's height offset
-        on the goals that are world-fixed from the start, the rest pose for the rest goals, and each goal's joint
-        solution. {attribute: its values for arm_ids}."""
+        """Arm goals for arm_ids, not yet set: a pool row per arm open at the curriculum's level, placed on the
+        stance frame, the rest pose for the rest goals, and each goal's joint solution. {attribute: its values for
+        arm_ids}."""
         m = len(arm_ids)
         cfg = self.cfg
         rest = torch.rand(m, device=self.device) < cfg.rest_goal_prob
         # the hidden world flag; a flagged goal drawn while the command is still is world-fixed from the start
         flag = (torch.rand(m, device=self.device) < cfg.world_frame_prob) & ~rest
         fixed = flag & self.still()[arm_ids]
-        # a pool row per arm: pair_retries more candidates per env, the first whose arms don't collide with each other
+        # a pool row per arm among the level's: pair_retries more candidates per env, the first whose arms don't
+        # collide with each other and share a pelvis drop the level allows
+        eligible, allowed = self._eligible_rows()
         k = cfg.pair_retries + 1
-        rows = [torch.randint(len(pool), (k, m), device=self.device) for pool in self._pool_poses]
+        rows = [rows_a[torch.randint(len(rows_a), (k, m), device=self.device)] for rows_a in eligible]
         q_pair = torch.stack([joints[r] for joints, r in zip(self._pool_joints, rows)], dim=2)  # (k, m, arms, 7)
-        bad = self._kin.collides(q_pair.view(k * m, self.num_arms, 7).to(self._kin.dtype)).view(k, m)
+        common = self._pool_masks[0][rows[0]] & self._pool_masks[1][rows[1]] & allowed  # (k, m)
+        bad = self._kin.collides(q_pair.view(k * m, self.num_arms, 7).to(self._kin.dtype)).view(k, m) | (common == 0)
         pick = torch.where(bad.all(dim=0), k - 1, (~bad).float().argmax(dim=0))
         cols = torch.arange(m, device=self.device)
         targets_b = torch.stack([pool[r[pick, cols]] for pool, r in zip(self._pool_poses, rows)], dim=1)
         start_q = torch.stack([joints[r[pick, cols]] for joints, r in zip(self._pool_joints, rows)], dim=1)
+        # the pair's pelvis drop: the smallest both arms reach at (no common one: the larger of the two smallest)
+        picked = [self._pool_masks[a][rows[a][pick, cols]] for a in range(self.num_arms)]
+        both = common[pick, cols]
+        drop = torch.where(both > 0, self._lowest_drop(both),
+                           torch.maximum(self._lowest_drop(picked[0]), self._lowest_drop(picked[1])))
+        drop = torch.where(rest, torch.zeros_like(drop), drop)
 
-        # placed on the pelvis as it is, in world for the height offset, then back in the pelvis frame (believed_b)
+        # placed on the stance frame (the pelvis's position at the stance height over the ground): a world-fixed goal
+        # with the pelvis's heading only (upright), a riding goal with its full orientation (targets_w); then in the
+        # pelvis frame (believed_b)
         root_pos, root_quat = self.robot.data.root_pos_w[arm_ids], self.robot.data.root_quat_w[arm_ids]
-        anchor = _apply(root_pos, root_quat, targets_b.to(self.believed_b.dtype))
-        offset = torch.zeros(m, device=self.device)
-        if cfg.curriculum or cfg.curriculum_fixed_level:
-            low, high = (self.level_frac * z for z in cfg.curriculum_z_offset)
-            offset = torch.where(fixed, low + torch.rand(m, device=self.device) * (high - low), offset)
-            anchor[..., 2] += offset.unsqueeze(1)
+        stance = self._stance_frame(arm_ids)
+        targets_b = targets_b.to(self.believed_b.dtype)
+        anchor = torch.where(fixed.view(-1, 1, 1), _apply(stance, yaw_quat(root_quat), targets_b),
+                             _apply(stance, root_quat, targets_b))
+        goal_v = targets_b.clone()
         if rest.any():
-            anchor[rest] = _apply(root_pos[rest], root_quat[rest], self.rest_pose_b.expand(int(rest.sum()), -1, -1))
+            goal_v[rest] = self.rest_pose_b
+            anchor[rest] = _apply(root_pos[rest], root_quat[rest], goal_v[rest])
         believed = _relative(root_pos, root_quat, anchor)
         # from the solution the rejection sampling found for the pool row (damped least squares from the last
         # goal's solution stalls on a growing share of goals: 21% of the first, 63% of the fifth)
         seed = self._solve(believed, start_q, cfg.draw_solve_iters)
         seed[rest] = self._default_arm_q
-        return {"believed_b": believed, "goal_w": anchor, "world_flag": flag, "world_fixed": fixed, "rest_goal": rest,
-                "needs_legs": fixed & (offset.abs() > 1e-6), "z_offset": offset, "seed_q": seed}
+        return {"believed_b": believed, "goal_w": anchor, "goal_v": goal_v, "world_flag": flag, "world_fixed": fixed,
+                "rest_goal": rest, "needs_legs": drop > 1e-6, "z_offset": -drop, "seed_q": seed}
+
+    def _lowest_drop(self, masks: torch.Tensor) -> torch.Tensor:
+        """The smallest pelvis drop (m) set in each mask (0 where none is)."""
+        bits = torch.stack([(masks >> i) & 1 for i in range(len(self._drops))], dim=-1)
+        return torch.where(bits.any(dim=-1), self._drops[bits.float().argmax(dim=-1)], 0.0)
+
+    def _eligible_rows(self) -> tuple[list[torch.Tensor], int]:
+        """The level's pool rows per arm (goal_box's lower bound opened by f x curriculum_drop, and reached at a drop
+        no larger) and the mask of the drops it allows; f = level_frac with the curriculum or a fixed level, else 0."""
+        level = self.level if (self.cfg.curriculum or self.cfg.curriculum_fixed_level) else 1
+        if self._eligible is None or self._eligible[0] != level:
+            cfg = self.cfg
+            max_drop = (level - 1) / max(cfg.curriculum_levels - 1, 1) * cfg.curriculum_drop
+            allowed = sum(1 << i for i, d in enumerate(self._drops.tolist()) if d <= max_drop + 1e-6)
+            z_low = cfg.goal_box[2][0] - max_drop - 1e-6
+            rows = [torch.nonzero((poses[:, 2] >= z_low) & ((masks & allowed) != 0)).flatten()
+                    for poses, masks in zip(self._pool_poses, self._pool_masks)]
+            if min(len(r) for r in rows) == 0:
+                raise RuntimeError(f"no pool rows at level {level}")
+            self._eligible = (level, rows, allowed)
+        return self._eligible[1], self._eligible[2]
 
     def _solve(self, command_b: torch.Tensor, start_q: torch.Tensor, iters: int) -> torch.Tensor:
         """(n, num_arms, 7): iters damped-least-squares iterations from start_q toward command_b, inside the joint
@@ -765,25 +853,31 @@ class ArmTargetsCommand(CommandTerm):
 
     def _update_command(self):
         """The release of held envs (wait_for_release); the world flag's frame (world-fixed while the command is
-        still, riding on the pelvis while it walks, re-anchored at each switch); then every arm goal's joint solution
-        a few iterations on, toward the command in the pelvis frame as it is now."""
+        still, riding on the stance frame while it walks, re-anchored at each switch); every arm goal re-expressed in
+        the pelvis frame as it is now; then its joint solution a few iterations on, toward it."""
         if self.held.any():
             released = self.held & (self._env.support_share() <= 0.0)
             if released.any():
                 ids = released.nonzero(as_tuple=True)[0]
                 self.held[ids] = False
                 self._resample(ids)
+        root_pos, root_quat = self.robot.data.root_pos_w, self.robot.data.root_quat_w
         if self.world_flag.any() or self.world_fixed.any():
-            root_pos, root_quat = self.robot.data.root_pos_w, self.robot.data.root_quat_w
             want = self.world_flag & self.arm_mode & self.still()
             entering = want & ~self.world_fixed
-            if entering.any():  # anchored in the world where the pelvis-frame goal is now
+            if entering.any():  # anchored in the world where the riding goal is now
                 ids = entering.nonzero(as_tuple=True)[0]
-                self.goal_w[ids] = _apply(root_pos[ids], root_quat[ids], self.believed_b[ids])
+                self.goal_w[ids] = _apply(self._stance_frame(ids), root_quat[ids], self.goal_v[ids])
+            leaving = self.world_fixed & ~want
+            if leaving.any():  # riding on from where the world-fixed goal is now
+                ids = leaving.nonzero(as_tuple=True)[0]
+                self.goal_v[ids] = _relative(self._stance_frame(ids), root_quat[ids], self.goal_w[ids])
             self.world_fixed = want
-            ids = want.nonzero(as_tuple=True)[0]
-            if len(ids) > 0:
-                self.believed_b[ids] = _relative(root_pos[ids], root_quat[ids], self.goal_w[ids])
+        # every arm goal in the pelvis frame as it is now: world-fixed ones from the world, riding ones from the
+        # stance frame (rest poses stay on the pelvis)
+        ids = (self.arm_mode & ~self.rest_goal).nonzero(as_tuple=True)[0]
+        if len(ids) > 0:
+            self.believed_b[ids] = _relative(root_pos[ids], root_quat[ids], self.targets_w()[ids])
         self.seed_error.zero_()
         ids = (self.arm_mode & ~self.rest_goal).nonzero(as_tuple=True)[0]
         if len(ids) == 0:
@@ -915,17 +1009,21 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     wait_for_release: bool = True
     """No arm goal while a pre-pose gantry carries weight (env.support_share() > 0): the rest pose until it lets go."""
     curriculum: bool = True
-    """The goal curriculum (the class doc): levels 1 to curriculum_levels widen the height offset of the goals that
-    are world-fixed when drawn."""
+    """The goal curriculum (the class doc): levels 1 to curriculum_levels open goal_box's lower bound down by up to
+    curriculum_drop, to the goals only a crouch reaches."""
     curriculum_levels: int = 10
-    curriculum_z_offset: tuple[float, float] = (-0.5, 0.1)
-    """m: the last level's height offset range (0 at level 1)."""
+    curriculum_drop: float = 0.3
+    """m: the deepest pelvis drop a goal may need (the last level's), and how far below goal_box the pool reaches."""
+    drop_step: float = 0.05
+    """m: the pool's grid of pelvis drops, 0 to curriculum_drop."""
+    stance_height: float = STANCE_PELVIS_HEIGHT
+    """m: the pelvis's height over the ground in the stance: the stance frame's (the class doc's goal heights)."""
     curriculum_window: int = 2000
     """Finished non-rest goals per judgement."""
     curriculum_up: float = 0.8
     curriculum_down: float = 0.4
-    curriculum_reach_pos_tol: float = 0.005
-    curriculum_reach_rot_tol: float = math.radians(5.0)
+    curriculum_reach_pos_tol: float = 0.02
+    curriculum_reach_rot_tol: float = math.radians(10.0)
     """The curriculum's own reach test: both wrists held within these (m, rad) for reach_hold_s."""
     curriculum_fixed_level: int = 0
     """Pin the level (evals; 0: the curriculum's own, from the saved state)."""

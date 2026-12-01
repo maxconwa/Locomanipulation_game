@@ -19,8 +19,8 @@ CONTACT_N = 5.0                      # N: a foot counts as down (as the Isaac sc
 
 
 class GoalPool:
-    """An export's arm goals (arm_goal_pool.npz: per arm the wrist poses in the pelvis frame and a joint solution of
-    each) and mdp.ArmTargetsCommand's draw from them."""
+    """An export's arm goals (arm_goal_pool.npz: per arm the wrist poses in the stance frame, a joint solution of
+    each and the pelvis drops each is reached at) and mdp.ArmTargetsCommand's draw from them."""
 
     def __init__(self, settings: dict):
         if not settings["arm_goals"]:
@@ -29,25 +29,36 @@ class GoalPool:
         data = np.load(sampler["pool"])
         self.poses = [data[f"poses_{i}"].astype(float) for i in range(2)]
         self.joints = [data[f"joints_{i}"].astype(float) for i in range(2)]
+        self.masks = [data[f"masks_{i}"].astype(np.int64) for i in range(2)]
+        self.drops = data["drops"].astype(float)
         self.pair_retries = int(sampler["pair_retries"])
-        self.levels, self.z_offset = int(sampler["curriculum_levels"]), sampler["curriculum_z_offset"]
+        self.levels, self.max_drop = int(sampler["curriculum_levels"]), float(sampler["curriculum_drop"])
+        self.z_low = float(sampler["goal_box_z_low"])
+        self.drop = 0.0  # the last draw's pelvis drop (m)
         self._kin = arm_kinematics(torso_q=float(settings["default_joint_pos"][12]))
 
-    def draw(self, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-        """(poses (2, 7), joints (2, 7)): a pool row per arm, drawn again (pair_retries times) while the two arms'
-        stored solutions collide with each other; the last draw is kept."""
-        for _ in range(self.pair_retries + 1):
-            rows = [rng.integers(len(p)) for p in self.poses]
-            q = np.stack([j[r] for j, r in zip(self.joints, rows)])
-            if not bool(self._kin.collides(torch.tensor(q)[None])[0]):
-                break
-        return np.stack([p[r] for p, r in zip(self.poses, rows)]), q
+    def _lowest_drop(self, mask: int) -> float:
+        bits = [i for i in range(len(self.drops)) if (mask >> i) & 1]
+        return float(self.drops[bits[0]]) if bits else 0.0
 
-    def height_offset(self, rng: np.random.Generator, level: int) -> float:
-        """The goal curriculum's height offset (m) at a level, for a goal that is world-fixed when drawn: uniform
-        over (level - 1) / (levels - 1) of the last level's range."""
-        f = (level - 1) / max(self.levels - 1, 1)
-        return float(rng.uniform(f * self.z_offset[0], f * self.z_offset[1]))
+    def draw(self, rng: np.random.Generator, level: int = 1) -> tuple[np.ndarray, np.ndarray]:
+        """(poses (2, 7), joints (2, 7)): a pool row per arm among the level's (z at least goal_box's lower bound less
+        f x curriculum_drop, reached at a drop no larger; f = (level - 1) / (levels - 1)), drawn again (pair_retries
+        times) while the two arms' stored solutions collide with each other or share no drop the level allows; the
+        last draw is kept. self.drop: the pair's pelvis drop (the smallest common one)."""
+        max_drop = (level - 1) / max(self.levels - 1, 1) * self.max_drop
+        allowed = sum(1 << i for i, d in enumerate(self.drops) if d <= max_drop + 1e-6)
+        eligible = [np.flatnonzero((p[:, 2] >= self.z_low - max_drop - 1e-6) & ((m & allowed) != 0))
+                    for p, m in zip(self.poses, self.masks)]
+        for _ in range(self.pair_retries + 1):
+            rows = [int(e[rng.integers(len(e))]) for e in eligible]
+            q = np.stack([j[r] for j, r in zip(self.joints, rows)])
+            common = int(self.masks[0][rows[0]] & self.masks[1][rows[1]] & allowed)
+            if common and not bool(self._kin.collides(torch.tensor(q)[None])[0]):
+                break
+        self.drop = (self._lowest_drop(common) if common else
+                     max(self._lowest_drop(int(m[r])) for m, r in zip(self.masks, rows)))
+        return np.stack([p[r] for p, r in zip(self.poses, rows)]), q
 
 
 def reward_share(settings: dict, given: dict | None) -> dict:

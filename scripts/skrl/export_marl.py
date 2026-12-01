@@ -14,7 +14,8 @@ candidate folder under logs/):
                        everything evals.mujoco.common.read_deploy_settings reads from params/env.yaml, arm_ik.solve's
                        joint limits (low, high: 14 values, the arms' joint order) and the source files.
   arm_goal_pool.npz    the run's arm goals (mdp.ArmTargetsCommand's pool): per arm the wrist poses (poses_<arm>,
-                       pelvis frame, x y z qw qx qy qz) and a joint solution of each (joints_<arm>).
+                       stance frame, x y z qw qx qy qz), a joint solution of each (joints_<arm>), the pelvis
+                       drops each is reached at (masks_<arm>, bit i: drops[i]) and drops (m).
 Needs only torch, numpy and pyyaml; no simulator.
 
     python scripts/skrl/export_marl.py --checkpoint logs/skrl/locomanip_marl/<run>/checkpoints/agent_<step>.pt \
@@ -133,7 +134,9 @@ if not os.path.isfile(pool_path):
 pool = torch.load(pool_path, map_location="cpu", weights_only=False)
 np.savez_compressed(os.path.join(args.out, POOL_NPZ),
                     **{f"poses_{i}": p.numpy() for i, p in enumerate(pool["poses"])},
-                    **{f"joints_{i}": q.numpy() for i, q in enumerate(pool["joints"])})
+                    **{f"joints_{i}": q.numpy() for i, q in enumerate(pool["joints"])},
+                    **{f"masks_{i}": m.numpy() for i, m in enumerate(pool["masks"])},
+                    drops=np.asarray(pool["drops"], dtype=float))
 
 export = {
     "rest_pose": [[round(float(v), 6) for v in pose] for pose in pool["rest_pose"]],

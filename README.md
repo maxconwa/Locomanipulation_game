@@ -13,20 +13,24 @@ package.
 `train.py`:
 
 - **Commands.** The velocity command (vx, vy, yaw rate) and the wrist goals run on their own timers, 4-8 s each. The
-  velocity command stays inside the navigation stack's limits (0.3 m/s, 0.2 m/s, 0.5 rad/s): 25% stand, 30% uniform
+  velocity command stays inside 0.5 m/s, 0.5 m/s and 1.0 rad/s: 25% stand, 30% uniform
   over the box, 15% each a walk along x, along y and a turn in place; after a walk, a 5-10 s stop with probability
   0.3. It passes a 0.5 s low-pass before the policies and rewards see it.
-- **Wrist goals.** Drawn by rejection sampling in a box in the pelvis frame, the gripper's approach axis within 45
-  deg of forward, kept when damped least squares reaches them without self-collision; 10% are the rest pose. Half
-  carry a hidden world flag: fixed in the world while the robot stands, riding on the pelvis while it walks. A
-  curriculum of ten levels adds a height offset to the world-fixed goals, out to [-0.5, +0.1] m: past the standing
-  reach, only the legs changing the pelvis height reach them.
+- **Wrist goals.** Drawn by rejection sampling in a box in the standing pelvis's frame, the gripper's approach axis
+  within 45 deg of forward, kept when damped least squares reaches them without self-collision with the pelvis
+  lowered by 0 to 0.3 m (5 cm steps); 10% are the rest pose. A goal holds its height over the ground: it rides along
+  with the pelvis at the stance height (0.98 m), so only the legs lowering the pelvis reach a low one. Half carry a
+  hidden world flag: fixed in the world while the robot stands (placed upright), riding while it walks. A curriculum
+  of ten levels opens the box's lower bound by up to 0.3 m, to the goals only a crouch reaches, for every goal; the
+  level moves on the share of goals reached at 2 cm / 10 deg (held 1 s): up at 0.8, down under 0.4.
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory
   to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual.
-- **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height term, and they see the wrist
-  goals: they are free to crouch or rise for a goal.
+- **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height or standing-knee term, and they
+  see the wrist goals: they are free to crouch or rise for a goal.
 - **Reward sharing.** `r_i = max(own terms, 0) + lambda_i max(the other's task terms, 0) + fall and e-stop costs`,
-  lambda_i ~ U[0, 1] per episode; a two-head critic per agent (`recurrent.py`).
+  lambda_i ~ U[0, 1] per episode, observed; a two-head critic per agent (`recurrent.py`). The arms' task terms are
+  per-wrist position kernels (25, 10, 5, 2, 0.5 and 0.2 cm), two rotation kernels, a capped linear position term and
+  the goal bonus. The legs' share is 0 through the warm start and ramps in with the arm goals.
 - **Warm start.** Training starts with the arms at rest until the legs follow their commands (linear error <= 0.15
   m/s, angular error <= 0.15 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
   arm goals and the arms' residual ramp in over 20k steps. `<run>/warm_start_gate.yaml` changes the thresholds without
@@ -37,7 +41,7 @@ package.
   standing or hung from a gantry. GOLEM's e-stops are checked and charged.
 
 `LocoManip-LegsOnly-v0` and `LocoManip-ArmsOnly-v0` are the same task with one agent's side switched off: the legs
-with the arms at rest and no reward share; the arms on a pinned pelvis with no curriculum.
+with the arms at rest and no reward share; the arms on a pinned pelvis with no curriculum (the standing reach only).
 
 ## Layout
 

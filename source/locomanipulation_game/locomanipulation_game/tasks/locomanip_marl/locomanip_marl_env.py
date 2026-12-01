@@ -254,7 +254,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
             ids = self._share_terms[agent]
             track[agent] = (manager._step_reward[:, ids].sum(dim=1) * self.step_dt).clamp(min=0.0)
         # this episode's lambdas: read before the auto-reset, which draws the next episode's on a done step
-        lam = {agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
+        lam = {agent: self.effective_lambda(agent) for agent in self.cfg.possible_agents}
         rewards = {}
         for agent in self.cfg.possible_agents:
             other = self._share_other[agent]
@@ -275,7 +275,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         self.command_manager.compute(dt=self.step_dt)
         # the lambdas of the state observed now (after a reset: the new episode's), for the learner's last values
         self.extras.setdefault("reward_share", {})["lambda_next"] = {
-            agent: self.reward_share.lambda_of(agent).clone() for agent in self.cfg.possible_agents}
+            agent: self.effective_lambda(agent) for agent in self.cfg.possible_agents}
         groups = list(self.cfg.possible_agents) + ["critic"]
         self._obs_buf = {g: self.observation_manager.compute_group(g) for g in groups}
         self.extras.setdefault("log", {}).update(self._warm_start_log)
@@ -339,6 +339,15 @@ class LocoManipMarlEnv(DirectMARLEnv):
             key: value if isinstance(value, torch.Tensor) else torch.tensor(float(value), device=self.device)
             for key, value in log.items()
         }
+
+    def effective_lambda(self, agent: str) -> torch.Tensor:
+        """(num_envs,): the agent's lambda as its reward uses it: the drawn one (which it observes), times the arm
+        goals' ramp (0 through the warm start, then 0 -> 1; 1 outside training) for the agents in
+        cfg.reward_share_ramp_agents."""
+        lam = self.reward_share.lambda_of(agent).clone()
+        if agent in self.cfg.reward_share_ramp_agents:
+            lam *= self._arm_command.goal_ramp
+        return lam
 
     def _init_reward_share(self):
         """Each agent's reward adds its lambda (mdp.RewardShareCommand) times the other agent's task terms

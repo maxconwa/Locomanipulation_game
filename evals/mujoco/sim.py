@@ -15,7 +15,8 @@ export.yaml over it):
     PD                tau = kp (target - q) - kd qd, clipped to the effort limit (kp, kd from the export)
     velocity command  vel_cmd through the run's command_filter_tau low-pass; the gait clock stands under zero_cmd_eps
     arm command       mdp.ArmTargetsCommand for one robot: a wrist pose per arm in the pelvis frame, set by
-                      set_arm_goal (riding on the pelvis, or fixed in the world while the velocity command is still)
+                      set_arm_goal (riding on the stance frame, the pelvis at stance_height over the floor, or fixed
+                      in the world while the velocity command is still)
                       or clear_arm_goal (each wrist's rest pose), with its joint solution re-solved every step
     observations      each actor's terms in the export's order (legs_obs_terms, arms_obs_terms): the torso IMU with
                       its gyro low-pass sampled at every MuJoCo step, the gait phase's sin and cos, the agent's own
@@ -140,6 +141,13 @@ def apply(pos_a, quat_a, pose):
     return np.r_[pos_a + qrot(quat_a, pose[:3]), qmul(quat_a, pose[3:])]
 
 
+def yaw_only(q):
+    """The heading part of a w-first quaternion: the rotation about world z."""
+    w, x, y, z = q
+    yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+    return np.array([math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)])
+
+
 def xyzw(pose):
     return np.r_[pose[:3], pose[4:7], pose[3]]
 
@@ -249,6 +257,8 @@ class MarlMujoco:
         tau = float(settings["command_filter_tau"])
         self.cmd_alpha = 1.0 - math.exp(-self.policy_dt / tau) if tau > 0 else None
         self.gait_period, self.zero_cmd_eps = float(settings["gait_period"]), float(settings["zero_cmd_eps"])
+        # m: the stance frame's height over the floor (ArmTargetsCommandCfg.stance_height): where arm goals sit
+        self.stance_height = float(settings["arm_goal_sampler"]["stance_height"])
         # each actor's observation terms by name, in order
         self.obs_terms = {agent: list(settings[f"{agent}_obs_terms"]) for agent in ("legs", "arms")}
         self.reward_share = default_reward_share(settings)  # each agent's lambda, which its actor observes
@@ -368,27 +378,31 @@ class MarlMujoco:
         self.goal_w = self.rest_b.copy()    # a world-fixed goal's poses in the world
         self.world_flag = False             # this goal is fixed in the world while the velocity command is still
         self.world_fixed = False            # the command is goal_w now
-        self.z_offset = 0.0                 # the height offset this goal was drawn with (m)
+        self.goal_v = self.rest_b.copy()    # a riding goal's poses in the stance frame
+        self.z_offset = 0.0                 # minus the pelvis drop this goal needs (m)
         self.seed_q = self.default[self.arm_idx].reshape(2, 7).copy()  # the command's joint solution
         self.seed_error = 0.0               # its wrist position error (m, the worse arm)
 
     def set_arm_goal(self, poses_b: np.ndarray, start_q: np.ndarray | None = None, world_fixed: bool = False,
-                     z_offset: float = 0.0):
+                     drop: float = 0.0):
         """An arm goal, as mdp.ArmTargetsCommand draws one: poses_b (2, 7), a wrist pose per arm (x y z qw qx qy qz)
-        in the pelvis frame as it is now. world_fixed: the goal's world flag (it stays fixed in the world while the
-        velocity command is still and rides on the pelvis while it walks); a goal that is fixed from the start is
-        raised by z_offset (m) in the world. Its joint solution: draw_iters damped-least-squares iterations from
-        start_q (2, 7; the goal pool's solution of its rows), or without start_q from the best of the multi-start
-        solve (ArmKinematics.solve_from_starts: a pose that is not a pool row), then one step's update. The actors'
-        observations change with the command: take them again (observations) before the next step."""
+        in the stance frame (the pelvis's position at stance_height over the ground) — the pelvis frame as it is when
+        the robot stands. world_fixed: the goal's world flag (it stays fixed in the world while the velocity command
+        is still, placed upright on the pelvis's heading, and rides on the stance frame while it walks); drop: the
+        pelvis drop (m) the goal needs, recorded as z_offset = -drop. Its joint solution: draw_iters
+        damped-least-squares iterations from start_q (2, 7; the goal pool's solution of its rows), or without start_q
+        from the best of the multi-start solve (ArmKinematics.solve_from_starts: a pose that is not a pool row), then
+        one step's update. The actors' observations change with the command: take them again (observations) before
+        the next step."""
         c = self.arm_ik["solve"]
         poses_b = np.asarray(poses_b, float).reshape(2, 7)
         p, q = self.root()
         self.arm_mode, self.world_flag = True, bool(world_fixed)
         self.world_fixed = self.world_flag and self.still()
-        self.z_offset = float(z_offset) if self.world_fixed else 0.0
-        self.goal_w = np.stack([apply(p, q, np.r_[b[:3], b[3:] / np.linalg.norm(b[3:])]) for b in poses_b])
-        self.goal_w[:, 2] += self.z_offset
+        self.z_offset = -float(drop)
+        self.goal_v = np.stack([np.r_[b[:3], b[3:] / np.linalg.norm(b[3:])] for b in poses_b])
+        frame = yaw_only(q) if self.world_fixed else q
+        self.goal_w = np.stack([apply(self.stance_pos(), frame, b) for b in self.goal_v])
         self.believed = np.stack([relative(p, q, g) for g in self.goal_w])
         if start_q is None:
             start, _ = self._kin.solve_from_starts(
@@ -414,17 +428,20 @@ class MarlMujoco:
         """One policy step of the arm command (ArmTargetsCommand._update_command): a flagged goal fixed in the world
         while the velocity command is still, riding on the pelvis while it walks, re-anchored at each switch; then
         the goal's joint solution step_iters iterations on, toward the command in the pelvis frame as it is now."""
+        p, q = self.root()
         if self.world_flag:
-            p, q = self.root()
             want = self.arm_mode and self.still()
-            if want and not self.world_fixed:  # anchored in the world where the pelvis-frame goal is now
-                self.goal_w = np.stack([apply(p, q, b) for b in self.believed])
+            if want and not self.world_fixed:  # anchored in the world where the riding goal is now
+                self.goal_w = np.stack([apply(self.stance_pos(), q, b) for b in self.goal_v])
+            if self.world_fixed and not want:  # riding on from where the world-fixed goal is now
+                self.goal_v = np.stack([relative(self.stance_pos(), q, g) for g in self.goal_w])
             self.world_fixed = want
-            if want:
-                self.believed = np.stack([relative(p, q, g) for g in self.goal_w])
         self.seed_error = 0.0
         if not self.arm_mode:
             return
+        # the goal in the pelvis frame as it is now: world-fixed from the world, riding from the stance frame
+        targets = self.goal_w if self.world_fixed else np.stack([apply(self.stance_pos(), q, b) for b in self.goal_v])
+        self.believed = np.stack([relative(p, q, g) for g in targets])
         self.seed_q = self._solve(self.seed_q, self.arm_ik["solve"]["step_iters"])
         wrists, _ = self._kin._arm_links(torch.tensor(self.seed_q)[None])
         self.seed_error = float(np.linalg.norm(wrists[0, :, 6].numpy() - self.believed[:, :3], axis=1).max())
@@ -432,6 +449,11 @@ class MarlMujoco:
     # -- kinematics in the pelvis frame, sensors
     def root(self):
         return self.d.qpos[0:3].copy(), self.d.qpos[3:7].copy()
+
+    def stance_pos(self) -> np.ndarray:
+        """The stance frame's origin: the pelvis's position at stance_height over the floor (z = 0)."""
+        p, _ = self.root()
+        return np.r_[p[:2], self.stance_height]
 
     def wrist_poses_b(self) -> np.ndarray:
         p, q = self.root()

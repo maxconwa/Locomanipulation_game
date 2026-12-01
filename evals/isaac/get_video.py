@@ -3,7 +3,7 @@ following the robot.
 
     python -m evals.isaac.get_video --legs <run>/checkpoints/agent_<N>.pt [--arms <ckpt>|same]
     python -m evals.isaac.get_video --arms <ckpt>                                  (the pelvis pinned)
-        [--every 2] [--squat_offset -0.4] [--out <mp4>] [env.<field>=... overrides]
+        [--every 2] [--squat_offset -0.3] [--out <mp4>] [env.<field>=... overrides]
 
 Legs active: the env's own hoist (the pre-pose reset event, mdp/prepose.py) on the program's fixed schedule: hung with
 the feet HANG_LIFT off the ground, lowered onto its feet, the rope released; then the moves, each followed by a stop
@@ -11,8 +11,8 @@ the feet HANG_LIFT off the ground, lowered onto its feet, the rope released; the
 Arms active: a goal every GOAL_EVERY_S, drawn as the task draws them (the arm command's frame markers: the goal, and
 the wrist's current frame). Arms alone: LocoManip-ArmsOnly-v0, the pelvis pinned, goals only. Both:
 LocoManip-Marl-Paper-v0 (evals/isaac/env.py checks the two runs fit), and the program ends with a squat goal: standing
-still, a world-fixed goal lowered by --squat_offset (m; past the standing arms' reach, so the legs must lower the
-pelvis) held SQUAT_S. The screen says each goal's frame and when it needs the legs. The env is the main run's (the
+still, a world-fixed goal from the goal curriculum's last level that needs the pelvis lowered by at least
+|--squat_offset| (m; past the standing arms' reach) held SQUAT_S. The screen says each goal's frame and when it needs the legs. The env is the main run's (the
 legs' when given), its overrides replayed, nominal motors, mean actions.
 
 Writes logs/evals/<run>/isaac/<legs|arms>/video_<N>[_with_<arms run>_<M>].mp4 and a _small.mp4 (960 px) if ffmpeg is
@@ -36,8 +36,9 @@ parser.add_argument("--legs")
 parser.add_argument("--arms", help="An arms checkpoint, or `same` (the legs checkpoint's own arms).")
 parser.add_argument("--every", type=int, default=2)
 parser.add_argument("--out")
-parser.add_argument("--squat_offset", type=float, default=-0.4,
-                    help="Legs and arms: the closing squat goal's height offset (m); 0 = no squat goal.")
+parser.add_argument("--squat_offset", type=float, default=-0.3,
+                    help="Legs and arms: the pelvis drop (m, as a negative offset) the closing squat goal needs at"
+                         " least; 0 = no squat goal.")
 from isaaclab.app import AppLauncher  # noqa: E402
 
 AppLauncher.add_app_launcher_args(parser)
@@ -171,15 +172,18 @@ def main(env_cfg, agent_cfg: dict):
                 arm._resample(ids)
                 goal_n += 1
             if k == squat_at:
-                # a world-flagged goal drawn while the command is still (the program's last stop), the goal
-                # curriculum's offset range pinned at squat_offset at its last level: the command places it, solves
-                # it and holds it fixed in the world
+                # a world-flagged goal drawn while the command is still (the program's last stop) at the goal
+                # curriculum's last level, drawn again until it needs a pelvis drop of at least |squat_offset| (at
+                # most curriculum_drop; 100 tries): the command places it, solves it and holds it fixed in the world
                 c = arm.cfg
-                saved = (c.world_frame_prob, c.curriculum_z_offset, arm.level)
-                c.world_frame_prob, c.curriculum_z_offset = 1.0, (args_cli.squat_offset, args_cli.squat_offset)
-                arm.level = c.curriculum_levels
-                arm._resample(ids)
-                c.world_frame_prob, c.curriculum_z_offset, arm.level = saved
+                saved = (c.world_frame_prob, c.rest_goal_prob, arm.level)
+                c.world_frame_prob, c.rest_goal_prob, arm.level = 1.0, 0.0, c.curriculum_levels
+                need = min(abs(args_cli.squat_offset), c.curriculum_drop) - 1e-6
+                for _ in range(100):
+                    arm._resample(ids)
+                    if -float(arm.z_offset[0]) >= need:
+                        break
+                c.world_frame_prob, c.rest_goal_prob, arm.level = saved
                 print(f"[evals] squat goal: world-fixed {bool(arm.world_fixed[0])}, height offset"
                       f" {float(arm.z_offset[0]):+.2f} m, goal height {float(arm.goal_w[0, :, 2].mean()):.2f} m")
                 goal_n += 1
