@@ -119,6 +119,13 @@ def qunique(q):
     return -q if q[0] < 0 else q
 
 
+def qyaw(q):
+    """The rotation about z alone of q (isaaclab.utils.math.yaw_quat)."""
+    w, x, y, z = q
+    yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+    return np.array([math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)])
+
+
 def axis_angle(q):
     """Isaac Lab's axis_angle_from_quat: rotation vector of q (w first), shortest way round."""
     q = qunique(q / np.linalg.norm(q))
@@ -239,6 +246,9 @@ class MarlMujoco:
         self.arm_scale = np.asarray(settings["arm_residual_scales"], float)
         # mdp.IKPostureArmAction's settings and mdp.ArmTargetsCommand's joint solve (export.yaml arm_ik)
         self.arm_ik = c = settings["arm_ik"]
+        # the standing pelvis a goal that is world-fixed from the start is placed on (m above the ground; None: the
+        # pelvis as it is, a run from before it)
+        self.stand_height = (settings.get("arm_goal_sampler") or {}).get("stand_height")
         self._residual_leak = math.exp(-self.policy_dt / c["residual_integrate"]["leak_s"])
         self._integral_leak = math.exp(-self.policy_dt / c["integral"]["leak_s"])
         self._settle_steps = max(1, int(round(c["freeze"]["settle_s"] / self.policy_dt)))
@@ -377,6 +387,7 @@ class MarlMujoco:
         """An arm goal, as mdp.ArmTargetsCommand draws one: poses_b (2, 7), a wrist pose per arm (x y z qw qx qy qz)
         in the pelvis frame as it is now. world_fixed: the goal's world flag (it stays fixed in the world while the
         velocity command is still and rides on the pelvis while it walks); a goal that is fixed from the start is
+        placed on the standing pelvis (the pelvis' place and heading, upright, stand_height above the ground) and
         raised by z_offset (m) in the world. Its joint solution: draw_iters damped-least-squares iterations from
         start_q (2, 7; the goal pool's solution of its rows), or without start_q from the best of the multi-start
         solve (ArmKinematics.solve_from_starts: a pose that is not a pool row), then one step's update. The actors'
@@ -387,7 +398,10 @@ class MarlMujoco:
         self.arm_mode, self.world_flag = True, bool(world_fixed)
         self.world_fixed = self.world_flag and self.still()
         self.z_offset = float(z_offset) if self.world_fixed else 0.0
-        self.goal_w = np.stack([apply(p, q, np.r_[b[:3], b[3:] / np.linalg.norm(b[3:])]) for b in poses_b])
+        place_p, place_q = p, q
+        if self.world_fixed and self.stand_height is not None:
+            place_p, place_q = np.r_[p[:2], self.stand_height], qyaw(q)
+        self.goal_w = np.stack([apply(place_p, place_q, np.r_[b[:3], b[3:] / np.linalg.norm(b[3:])]) for b in poses_b])
         self.goal_w[:, 2] += self.z_offset
         self.believed = np.stack([relative(p, q, g) for g in self.goal_w])
         if start_q is None:

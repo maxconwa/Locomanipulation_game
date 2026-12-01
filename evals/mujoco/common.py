@@ -78,8 +78,9 @@ def read_deploy_settings(run_dir: Path) -> dict:
       gait_period, zero_cmd_eps, command_ranges, command_filter_tau   the gait clock and the velocity command
       command_sampler             mdp.ModalVelocityCommand's draw (evals.common.legs_scorecard.sampled_program)
       arm_goals                   whether the run trained arm goals at all (arm_goal_prob > 0)
-      arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, world_frame_prob and the curriculum's
-                                  levels and height offsets (the pool file is export_marl.py's)
+      arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, world_frame_prob, the curriculum's
+                                  levels and height offsets and stand_height (null: a run from before it; the
+                                  pool file is export_marl.py's)
       reward_share                per agent, the [low, high] its lambda was drawn from
       legs_obs_terms, arms_obs_terms   each actor's observation terms in order"""
     import re
@@ -154,7 +155,9 @@ def read_deploy_settings(run_dir: Path) -> dict:
         "arm_goal_sampler": {"pair_retries": int(arm_cmd["pair_retries"]),
                              "world_frame_prob": float(arm_cmd["world_frame_prob"]),
                              "curriculum_levels": int(arm_cmd["curriculum_levels"]),
-                             "curriculum_z_offset": [float(v) for v in arm_cmd["curriculum_z_offset"]]},
+                             "curriculum_z_offset": [float(v) for v in arm_cmd["curriculum_z_offset"]],
+                             "stand_height": (float(arm_cmd["stand_height"])
+                                              if arm_cmd.get("stand_height") is not None else None)},
         "reward_share": {agent: [float(v) for v in share[f"lambda_{agent}_range"]] for agent in share["agents"]},
         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
                                   if isinstance(term, dict) and "func" in term] for agent in ("legs", "arms")},

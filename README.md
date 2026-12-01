@@ -19,9 +19,10 @@ package.
 - **Wrist goals.** Drawn by rejection sampling in a box in the pelvis frame, the gripper's approach axis within 45
   deg of forward, kept when damped least squares reaches them without self-collision; 10% are the rest pose. The
   others are fixed in the world while the robot stands and ride on the pelvis while it walks (neither policy is told
-  which). A curriculum of ten levels adds a height offset to the goals drawn in a stand, out to [-0.35, +0.1] m: past
-  the standing reach, only the legs changing the pelvis height reach them, and the stand is held until such a goal
-  ends. The level moves on the share of these goals reached (2 cm / 10 deg held 1 s).
+  which). A goal drawn in a stand is placed on the standing pelvis (the robot's place and heading, upright, 0.98 m
+  above the ground), not on the pelvis as it is, and a curriculum of ten levels adds a height offset to it, out to
+  [-0.35, +0.1] m: past the standing reach, only the legs lowering or raising the pelvis reach it, and the stand is
+  held until such a goal ends. The level moves on the share of these goals reached (2 cm / 10 deg held 1 s).
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory
   to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual. Their
   task reward is, per wrist, position kernels of 25, 10, 5, 2, 0.5 and 0.2 cm, a linear term inside 2 cm and two

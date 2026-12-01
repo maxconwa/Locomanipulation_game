@@ -25,6 +25,7 @@ from isaaclab.utils.math import (
     quat_error_magnitude,
     quat_unique,
     subtract_frame_transforms,
+    yaw_quat,
 )
 
 from ..terrain import ground_height
@@ -402,7 +403,10 @@ class ArmTargetsCommand(CommandTerm):
     each step believed_b is that world pose re-expressed on the pelvis where it is now. While the command walks, the
     goal rides on the pelvis from wherever it is. Each switch re-anchors: the command never jumps. Unflagged goals
     and rest poses always ride on the pelvis. A flagged goal drawn in a stand (the command still and the sampled
-    command zero: not a walk that has just been drawn) is world-fixed from the start (drawn_fixed).
+    command zero: not a walk that has just been drawn) is world-fixed from the start (drawn_fixed). With stand_height,
+    such a goal is placed on the standing pelvis, not on the pelvis as it is: at the pelvis' place over the ground
+    and its heading, upright, stand_height above the ground. A robot that stands low or leans gets the goals a
+    standing one gets: it reaches a high one by rising again.
 
     **The stand's hold.** With stand_hold, a goal drawn with a height offset (needs_legs) keeps its stand: the
     velocity command's timer is put off to the goal's end, so no walk cuts the goal short.
@@ -738,9 +742,16 @@ class ArmTargetsCommand(CommandTerm):
         targets_b = torch.stack([pool[r[pick, cols]] for pool, r in zip(self._pool_poses, rows)], dim=1)
         start_q = torch.stack([joints[r[pick, cols]] for joints, r in zip(self._pool_joints, rows)], dim=1)
 
-        # placed on the pelvis as it is, in world for the height offset, then back in the pelvis frame (believed_b)
+        # placed on the pelvis as it is (a goal world-fixed from the start: on the standing pelvis), in world for the
+        # height offset, then back in the pelvis frame (believed_b)
         root_pos, root_quat = self.robot.data.root_pos_w[arm_ids], self.robot.data.root_quat_w[arm_ids]
-        anchor = _apply(root_pos, root_quat, targets_b.to(self.believed_b.dtype))
+        place_pos, place_quat = root_pos, root_quat
+        if cfg.stand_height is not None:
+            stand_pos = root_pos.clone()
+            stand_pos[:, 2] = ground_height(self._env)[arm_ids] + cfg.stand_height
+            place_pos = torch.where(fixed.unsqueeze(1), stand_pos, root_pos)
+            place_quat = torch.where(fixed.unsqueeze(1), yaw_quat(root_quat), root_quat)
+        anchor = _apply(place_pos, place_quat, targets_b.to(self.believed_b.dtype))
         offset = torch.zeros(m, device=self.device)
         if cfg.curriculum or cfg.curriculum_fixed_level:
             low, high = (self.level_frac * z for z in cfg.curriculum_z_offset)
@@ -925,6 +936,9 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """Share of arm goals with the hidden world flag: world-fixed while the command is still (the class doc)."""
     stand_hold: bool = True
     """A goal drawn with a height offset keeps its stand until it ends (the class doc)."""
+    stand_height: float | None = None
+    """m above the ground: the standing pelvis a goal that is world-fixed from the start is placed on (the class
+    doc). None: the pelvis as it is."""
     wait_for_release: bool = True
     """No arm goal while a pre-pose gantry carries weight (env.support_share() > 0): the rest pose until it lets go."""
     curriculum: bool = True

@@ -59,6 +59,7 @@ from locomanipulation_game.assets.h1_2 import (
     LOWER_LINK_NAMES,
     PELVIS_LINK_NAME,
     STANCE_KNEE_DISTANCE,
+    STANCE_PELVIS_HEIGHT,
 )
 
 from . import mdp
@@ -173,6 +174,7 @@ class MarlCommandsCfg:
     arm_targets = mdp.ArmTargetsCommandCfg(
         asset_name="robot",
         velocity_command_name="base_velocity",
+        stand_height=STANCE_PELVIS_HEIGHT,
         body_names=[LEFT_EE_BODY, RIGHT_EE_BODY],
         joint_names=[LEFT_ARM_JOINT_NAMES, RIGHT_ARM_JOINT_NAMES],
         kinematics_urdf=ARMS_KINEMATICS_URDF,
