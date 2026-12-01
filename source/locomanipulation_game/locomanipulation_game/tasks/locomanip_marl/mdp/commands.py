@@ -396,12 +396,16 @@ class ArmTargetsCommand(CommandTerm):
     drawn again (pair_retries times) while the two arms' solutions collide with each other. With rest_goal_prob, that
     share of arm goals is the rest pose.
 
-    **World-fixed goals.** With world_frame_prob, that share of arm goals (not the rest goals) carries a hidden world
-    flag (no policy or critic observes it). While the velocity command is still (its norm under the env's stand/walk
-    gate, zero_cmd_eps) a flagged goal is held fixed in the world (world_fixed, goal_w): each step believed_b is that
-    world pose re-expressed on the pelvis where it is now. While the command walks, the goal rides on the pelvis from
-    wherever it is. Each switch re-anchors: the command never jumps. Unflagged goals and rest poses always ride on
-    the pelvis.
+    **World-fixed goals.** With world_frame_prob (1: all of them), that share of arm goals (not the rest goals)
+    carries a hidden world flag (no policy or critic observes it). While the velocity command is still (its norm
+    under the env's stand/walk gate, zero_cmd_eps) a flagged goal is held fixed in the world (world_fixed, goal_w):
+    each step believed_b is that world pose re-expressed on the pelvis where it is now. While the command walks, the
+    goal rides on the pelvis from wherever it is. Each switch re-anchors: the command never jumps. Unflagged goals
+    and rest poses always ride on the pelvis. A flagged goal drawn in a stand (the command still and the sampled
+    command zero: not a walk that has just been drawn) is world-fixed from the start (drawn_fixed).
+
+    **The stand's hold.** With stand_hold, a goal drawn with a height offset (needs_legs) keeps its stand: the
+    velocity command's timer is put off to the goal's end, so no walk cuts the goal short.
 
     **Joint solution.** seed_q holds, per env and arm, the joint angles the arms' base controller steers to
     (mdp.IKPostureArmAction): damped least squares on the URDF's kinematics toward the command in the current pelvis
@@ -521,10 +525,13 @@ class ArmTargetsCommand(CommandTerm):
         on_pelvis = _apply(self.robot.data.root_pos_w, self.robot.data.root_quat_w, self.believed_b)
         return torch.where(self.world_fixed.view(-1, 1, 1), self.goal_w, on_pelvis)
 
+    @property
+    def _velocity(self) -> ModalVelocityCommand:
+        return self._env.command_manager.get_term(self.cfg.velocity_command_name)
+
     def still(self) -> torch.Tensor:
         """(num_envs,): the velocity command is still (its norm over vx, vy, wz under the env's stand/walk gate)."""
-        command = self._env.command_manager.get_term(self.cfg.velocity_command_name).command
-        return torch.norm(command[:, :3], dim=1) < self._env.cfg.zero_cmd_eps
+        return torch.norm(self._velocity.command[:, :3], dim=1) < self._env.cfg.zero_cmd_eps
 
     @property
     def level_frac(self) -> float:
@@ -701,6 +708,12 @@ class ArmTargetsCommand(CommandTerm):
         if len(arm_ids) > 0:
             for key, value in self._draw_arm_goals(arm_ids).items():
                 getattr(self, key)[arm_ids] = value
+            if self.cfg.stand_hold:
+                # the stand lasts as long as its offset goal; the command's timer ends a step earlier, so the next
+                # goal is not drawn in a stand that is over
+                hold = arm_ids[self.needs_legs[arm_ids]]
+                timer = self._velocity.time_left
+                timer[hold] = torch.maximum(timer[hold], self.time_left[hold] - self._env.step_dt)
 
     def _draw_arm_goals(self, arm_ids: torch.Tensor) -> dict[str, torch.Tensor]:
         """Arm goals for arm_ids, not yet set: a pool row per arm placed on the pelvis, the curriculum's height offset
@@ -709,9 +722,10 @@ class ArmTargetsCommand(CommandTerm):
         m = len(arm_ids)
         cfg = self.cfg
         rest = torch.rand(m, device=self.device) < cfg.rest_goal_prob
-        # the hidden world flag; a flagged goal drawn while the command is still is world-fixed from the start
+        # the hidden world flag; a flagged goal drawn in a stand is world-fixed from the start
         flag = (torch.rand(m, device=self.device) < cfg.world_frame_prob) & ~rest
-        fixed = flag & self.still()[arm_ids]
+        sampled_zero = self._velocity.vel_command_b[arm_ids].norm(dim=1) < self._env.cfg.zero_cmd_eps
+        fixed = flag & self.still()[arm_ids] & sampled_zero
         # a pool row per arm: pair_retries more candidates per env, the first whose arms don't collide with each other
         k = cfg.pair_retries + 1
         rows = [torch.randint(len(pool), (k, m), device=self.device) for pool in self._pool_poses]
@@ -905,8 +919,10 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """m per rad of rotation in the solve's pose error."""
 
     # -- world-fixed goals, the gantry, the curriculum
-    world_frame_prob: float = 0.5
+    world_frame_prob: float = 1.0
     """Share of arm goals with the hidden world flag: world-fixed while the command is still (the class doc)."""
+    stand_hold: bool = True
+    """A goal drawn with a height offset keeps its stand until it ends (the class doc)."""
     wait_for_release: bool = True
     """No arm goal while a pre-pose gantry carries weight (env.support_share() > 0): the rest pose until it lets go."""
     curriculum: bool = True

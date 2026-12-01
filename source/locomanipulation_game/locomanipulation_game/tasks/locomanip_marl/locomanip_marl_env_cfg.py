@@ -141,7 +141,8 @@ ACTUATOR_SCALES = {"joint_gain_ranges": {".*_ankle_.*_joint": (0.5, 1.2)}, "gain
 # each agent's task terms (its own reward manager's), which the other agent gets its lambda of
 LEG_TRACKING_TERMS = ["track_lin_vel_xy", "track_ang_vel_z"]
 ARM_TRACKING_TERMS = [f"{side}_ee_{kind}" for side in ("left", "right") for kind in (
-    "pos", "pos_k20", "pos_k5", "pos_k2", "quat_k200", "quat_k50", "pos_linear")] + ["goal_reached"]
+    "pos", "pos_k100", "pos_k50", "pos_k20", "pos_k5", "pos_k2", "quat_k200", "quat_k50", "pos_linear")] + [
+    "goal_reached"]
 # the arms' exploration: its start and its floor, and their fresh actor's last layer's scale (the residual starts
 # near 0, the arms as their base controller alone)
 ARMS_INITIAL_STD = 0.1
@@ -415,9 +416,12 @@ def _arm_joints(func, weight: float) -> RewTerm:
 class ArmsRewardsCfg:
     """The upper body's reward. Weights are per second (the manager multiplies by dt)."""
 
-    # --- task, per wrist: position kernels from coarse (a slope from afar) to 2 mm, rotation kernels, and a capped
-    # linear position term
+    # --- task, per wrist: position kernels from 25 cm to 2 mm (the 10 cm and 5 cm ones are the slope a wrist short
+    # of a low goal climbs as the legs lower the pelvis: the legs' share of these terms), rotation kernels, and a
+    # capped linear position term
     left_ee_pos = _tracking(mdp.arm_target_pos_exp, 0, std=0.25)
+    left_ee_pos_k100 = _tracking(mdp.arm_target_pos_exp, 0, std=0.1)
+    left_ee_pos_k50 = _tracking(mdp.arm_target_pos_exp, 0, std=0.05)
     left_ee_pos_k20 = _tracking(mdp.arm_target_pos_exp, 0, std=0.02)
     left_ee_pos_k5 = _tracking(mdp.arm_target_pos_exp, 0, std=0.005)
     left_ee_pos_k2 = _tracking(mdp.arm_target_pos_exp, 0, std=0.002)
@@ -425,6 +429,8 @@ class ArmsRewardsCfg:
     left_ee_quat_k50 = _tracking(mdp.arm_target_quat_exp, 0, std=0.05)
     left_ee_pos_linear = _tracking(mdp.arm_target_pos_capped, 0, -20.0, cap=0.02)
     right_ee_pos = _tracking(mdp.arm_target_pos_exp, 1, std=0.25)
+    right_ee_pos_k100 = _tracking(mdp.arm_target_pos_exp, 1, std=0.1)
+    right_ee_pos_k50 = _tracking(mdp.arm_target_pos_exp, 1, std=0.05)
     right_ee_pos_k20 = _tracking(mdp.arm_target_pos_exp, 1, std=0.02)
     right_ee_pos_k5 = _tracking(mdp.arm_target_pos_exp, 1, std=0.005)
     right_ee_pos_k2 = _tracking(mdp.arm_target_pos_exp, 1, std=0.002)
