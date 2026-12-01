@@ -15,7 +15,7 @@ pelvis, without a height offset.
 Coupled (--legs_checkpoint, `same`: this checkpoint's own legs): the pelvis free and the legs policy running. Two
 phases of --goals goals each, each from a reset:
   standing  the paper's workspace evaluation: zero velocity command, every goal world-fixed with the goal
-            curriculum's height offset at --level (10: uniform over its full range, -0.5 to 0.1 m, so most are out of
+            curriculum's height offset at --level (10: uniform over its full range, -0.35 to 0.1 m, so most are out of
             the standing reach and the legs must lower or raise the pelvis);
   walking   the paper's loco-manipulation evaluation: per goal a new velocity command, a moving command drawn as
             training draws them (evals/common/legs_scorecard.py walking_commands), held WALK_LEAD_S before the goal is

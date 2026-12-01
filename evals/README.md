@@ -61,7 +61,7 @@ scores it again.
   - Pinned (no `--legs_checkpoint`): the pelvis pinned, no goal curriculum, no world-fixed goals.
   - Coupled (`--legs_checkpoint`, `same` for the run's own): two phases, each from a reset. Standing, the paper's
     workspace evaluation: zero velocity command, every goal world-fixed, the goal curriculum pinned at `--level`
-    (10: height offsets uniform in -0.5 to 0.1 m). Walking, the paper's loco-manipulation evaluation: a moving
+    (10: height offsets uniform in -0.35 to 0.1 m). Walking, the paper's loco-manipulation evaluation: a moving
     velocity command per goal, drawn as training draws them and held 1 s before the goal is drawn; the goals ride on
     the pelvis, no offset. Both phases also give the legs' linear and angular velocity errors over the goals (as the
     legs scorecard's errors against the command the policy sees).
@@ -121,7 +121,7 @@ THE command program (`common/program.py`, also what the GOLEM run sends): legs a
 feet off the ground, lowered onto its feet, released, then forward, backward, side step left and right, angled both
 ways, turn in place both ways, walk and turn, each followed by a stop. Arms active: a goal every 5 s, drawn as a frame
 at the goal and one at the wrist. Isaac, legs and arms: the program ends with a squat goal, a world-fixed goal
-lowered by `--squat_offset` (-0.4 m) that the legs must lower the pelvis for. MuJoCo: a third-person and a side view,
+lowered by `--squat_offset` (-0.3 m) that the legs must lower the pelvis for. MuJoCo: a third-person and a side view,
 arrows and arcs for the commanded (green) and actual (orange) velocity, the rope. Writes `video_<N>.mp4` and
 `video_<N>_small.mp4`.
 

@@ -454,8 +454,8 @@ class ArmTargetsCommand(CommandTerm):
         self.drawn_fixed = flags()  # this goal was world-fixed when drawn (the curriculum judges these)
         self.needs_legs = flags()  # this goal carries a curriculum height offset
         self.z_offset = zeros()  # that offset (m)
-        self.hold5 = zeros()  # the curriculum's own reach: time held within its tolerance, and reached once
-        self.reached5 = flags()
+        self.test_hold = zeros()  # the curriculum's own reach: time held within its tolerance, and reached once
+        self.test_reached = flags()
         self.hold_time = zeros()
         self.just_reached = flags()
         self.goal_reached = flags()  # this goal, once
@@ -647,12 +647,13 @@ class ArmTargetsCommand(CommandTerm):
         self.metrics["goals_missed"] += timed_out.float()
         # the goal curriculum's own reach, judged as each finished non-rest goal ends, once the warm start is over
         cfg = self.cfg
-        within5 = (pos_error < cfg.curriculum_reach_pos_tol).all(dim=1) & (rot_error < cfg.curriculum_reach_rot_tol).all(dim=1)
-        self.hold5 = torch.where(within5 & self.arm_mode, self.hold5 + step_dt, torch.zeros_like(self.hold5))
-        self.reached5 |= (self.hold5 >= cfg.reach_hold_s) & self.arm_mode
+        within_test = (pos_error < cfg.curriculum_reach_pos_tol).all(dim=1) & (rot_error < cfg.curriculum_reach_rot_tol).all(dim=1)
+        self.test_hold = torch.where(within_test & self.arm_mode, self.test_hold + step_dt,
+                                     torch.zeros_like(self.test_hold))
+        self.test_reached |= (self.test_hold >= cfg.reach_hold_s) & self.arm_mode
         counted = ended & ~self.rest_goal
         if self.warm_start_over and counted.any():
-            hit = self.reached5 & counted
+            hit = self.test_reached & counted
             for i, sel in enumerate((counted & self.drawn_fixed, counted & self.needs_legs, counted & ~self.drawn_fixed)):
                 self._cur_n[i] += sel.sum()
                 self._cur_hit[i] += (hit & sel).sum()
@@ -672,9 +673,9 @@ class ArmTargetsCommand(CommandTerm):
         self.goal_reached[env_ids] = False
         self.hold_time[env_ids] = 0.0
         for flag in (self.world_flag, self.world_fixed, self.held, self.rest_goal, self.drawn_fixed, self.needs_legs,
-                     self.reached5):
+                     self.test_reached):
             flag[env_ids] = False
-        self.hold5[env_ids] = 0.0
+        self.test_hold[env_ids] = 0.0
         self.z_offset[env_ids] = 0.0
         self.seed_error[env_ids] = 0.0
         if self.cfg.wait_for_release and hasattr(self._env, "support_share"):
@@ -912,15 +913,17 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """The goal curriculum (the class doc): levels 1 to curriculum_levels widen the height offset of the goals that
     are world-fixed when drawn."""
     curriculum_levels: int = 10
-    curriculum_z_offset: tuple[float, float] = (-0.5, 0.1)
-    """m: the last level's height offset range (0 at level 1)."""
+    curriculum_z_offset: tuple[float, float] = (-0.35, 0.1)
+    """m: the last level's height offset range (0 at level 1). The legs lower the pelvis about 0.22 m upright and
+    0.36 m at the knee and ankle limits."""
     curriculum_window: int = 2000
     """Finished goals that were world-fixed when drawn, per judgement."""
     curriculum_up: float = 0.8
     curriculum_down: float = 0.4
-    curriculum_reach_pos_tol: float = 0.005
-    curriculum_reach_rot_tol: float = math.radians(5.0)
-    """The curriculum's own reach test: both wrists held within these (m, rad) for reach_hold_s."""
+    curriculum_reach_pos_tol: float = 0.02
+    curriculum_reach_rot_tol: float = math.radians(10.0)
+    """The curriculum's own reach test: both wrists held within these (m, rad) for reach_hold_s. Coarse: it asks
+    whether the pelvis came to the goal's height, not for the arms' last millimetres on a swaying pelvis."""
     curriculum_fixed_level: int = 0
     """Pin the level (evals; 0: the curriculum's own, from the saved state)."""
 

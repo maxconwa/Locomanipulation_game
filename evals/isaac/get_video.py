@@ -3,7 +3,7 @@ following the robot.
 
     python -m evals.isaac.get_video --legs <run>/checkpoints/agent_<N>.pt [--arms <ckpt>|same]
     python -m evals.isaac.get_video --arms <ckpt>                                  (the pelvis pinned)
-        [--every 2] [--squat_offset -0.4] [--out <mp4>] [env.<field>=... overrides]
+        [--every 2] [--squat_offset -0.3] [--out <mp4>] [env.<field>=... overrides]
 
 Legs active: the env's own hoist (the pre-pose reset event, mdp/prepose.py) on the program's fixed schedule: hung with
 the feet HANG_LIFT off the ground, lowered onto its feet, the rope released; then the moves, each followed by a stop
@@ -36,7 +36,7 @@ parser.add_argument("--legs")
 parser.add_argument("--arms", help="An arms checkpoint, or `same` (the legs checkpoint's own arms).")
 parser.add_argument("--every", type=int, default=2)
 parser.add_argument("--out")
-parser.add_argument("--squat_offset", type=float, default=-0.4,
+parser.add_argument("--squat_offset", type=float, default=-0.3,
                     help="Legs and arms: the closing squat goal's height offset (m); 0 = no squat goal.")
 from isaaclab.app import AppLauncher  # noqa: E402
 

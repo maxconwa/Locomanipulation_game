@@ -19,9 +19,9 @@ package.
 - **Wrist goals.** Drawn by rejection sampling in a box in the pelvis frame, the gripper's approach axis within 45
   deg of forward, kept when damped least squares reaches them without self-collision; 10% are the rest pose. Half
   carry a hidden world flag: fixed in the world while the robot stands, riding on the pelvis while it walks. A
-  curriculum of ten levels adds a height offset to the world-fixed goals, out to [-0.5, +0.1] m: past the standing
+  curriculum of ten levels adds a height offset to the world-fixed goals, out to [-0.35, +0.1] m: past the standing
   reach, only the legs changing the pelvis height reach them. The level moves on the share of world-fixed goals
-  reached (5 mm / 5 deg held 1 s).
+  reached (2 cm / 10 deg held 1 s).
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory
   to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual.
 - **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height term, its standing knee band is
