@@ -336,8 +336,8 @@ class LegsRewardsCfg:
     contact = RewTerm(func=mdp.contact_matches_phase, weight=0.5,
                       params={"sensor_cfg": _FEET_CONTACT, "command_name": "base_velocity"})
     # sport mode's joint swing (its bags' fit, less its cycle mean) at the gait phase and command; std narrows
-    # 0.3 -> 0.17 rad over the first 96k steps
-    sport_gait = RewTerm(func=mdp.sport_gait_exp, weight=1.5, params={
+    # 0.3 -> 0.17 rad over the first 96k steps. Off (0): it also charged leg motion while standing, crouching included
+    sport_gait = RewTerm(func=mdp.sport_gait_exp, weight=0.0, params={
         "asset_cfg": SceneEntityCfg("robot", joint_names=LOWER_JOINT_NAMES, preserve_order=True),
         "command_name": "base_velocity", "std": 0.3, "std_end": 0.17, "std_steps": 96000,
         "reference_file": SPORT_GAIT_REFERENCE})
@@ -363,7 +363,7 @@ class LegsRewardsCfg:
     # standing, the load split evenly between the feet (full up to 52/48)
     feet_load_balance_standing = RewTerm(func=mdp.feet_load_balance_band, weight=3.0, params={
         "sensor_cfg": _FEET_CONTACT_ORDERED, "max_imbalance": 0.02, "command_name": "base_velocity"})
-    orientation = RewTerm(func=mdp.flat_orientation_l2, weight=-30.0)
+    orientation = RewTerm(func=mdp.flat_orientation_l2, weight=-10.0)
     lin_vel_z = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
     ang_vel_xy = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.2)
     ang_vel_xy_standing = RewTerm(func=mdp.ang_vel_xy_standing_l2, weight=-5.0,

@@ -394,13 +394,13 @@ class ArmTargetsCommand(CommandTerm):
 
     **Goals.** Each arm's goal is drawn by rejection sampling (ArmKinematics.sample_reachable): the wrist position
     uniform in goal_box (the standing pelvis's frame, y mirrored for the right arm) with its lower z bound
-    curriculum_drop lower, the gripper's approach axis uniform within approach_cone_deg of forward and a uniform roll
-    about it, kept when damped least squares from the rest pose or one of reach_random_starts random configurations
-    reaches it, with the pelvis lowered by one of the drops 0, drop_step, ... curriculum_drop, within
-    reach_check_pos_tol / reach_check_rot_tol inside the joint limits (the soft limits less joint_range_margin)
-    without self-collision; each row keeps the mask of the drops it is reached at. The kept poses are a pool of
-    pool_size per arm, built once per run and saved to <log_dir>/<pool_file>; a goal is one pool row per arm among
-    the level's (the goal curriculum), drawn again (pair_retries times) while the two arms' solutions collide with
+    curriculum_drop lower, the gripper's approach axis uniform within approach_cone_deg of forward and a roll about
+    it uniform over those keeping the wrist's z axis within wrist_up_cone_deg of up, kept when damped least squares
+    from the rest pose or one of reach_random_starts random configurations reaches it, with the pelvis lowered by
+    one of the drops 0, drop_step, ... curriculum_drop, within reach_check_pos_tol / reach_check_rot_tol inside the
+    joint limits (the soft limits less joint_range_margin) without self-collision; each row keeps the mask of the
+    drops it is reached at. The kept poses are a pool of pool_size per arm, built once per run and saved to
+    <log_dir>/<pool_file>; a goal is one pool row per arm among the level's (the goal curriculum), drawn again (pair_retries times) while the two arms' solutions collide with
     each other or the two share no drop the level allows. The pair's smallest common drop is the crouch it needs
     (needs_legs, z_offset = minus it). With rest_goal_prob, that share of arm goals is the rest pose.
 
@@ -518,7 +518,8 @@ class ArmTargetsCommand(CommandTerm):
         msg = "ArmTargetsCommand:\n"
         msg += f"\tBodies: {cfg.body_names}\n"
         msg += f"\tArm goal probability once enabled: {cfg.arm_goal_prob}, rest poses {cfg.rest_time_range} s\n"
-        msg += f"\tGoal box (pelvis frame): {cfg.goal_box} m, approach within {cfg.approach_cone_deg} deg of forward\n"
+        msg += f"\tGoal box (pelvis frame): {cfg.goal_box} m, approach within {cfg.approach_cone_deg} deg of forward,"
+        msg += f" wrist z within {cfg.wrist_up_cone_deg} deg of up\n"
         msg += f"\tPool: {[len(p) for p in self._pool_poses]} reachable poses per arm, pelvis drops"
         msg += f" {[round(d, 3) for d in self._drops.tolist()]} m\n"
         return msg
@@ -615,7 +616,8 @@ class ArmTargetsCommand(CommandTerm):
         """The cfg fields a saved pool depends on; a file saved with others is rebuilt, not loaded."""
         cfg = self.cfg
         return {"body_names": list(cfg.body_names), "goal_box": [list(b) for b in cfg.goal_box],
-                "approach_cone_deg": cfg.approach_cone_deg, "pool_size": cfg.pool_size,
+                "approach_cone_deg": cfg.approach_cone_deg, "wrist_up_cone_deg": cfg.wrist_up_cone_deg,
+                "pool_size": cfg.pool_size,
                 "joint_range_margin": cfg.joint_range_margin, "reach_random_starts": cfg.reach_random_starts,
                 "reach_check_pos_tol": cfg.reach_check_pos_tol, "reach_check_rot_tol": cfg.reach_check_rot_tol,
                 "curriculum_drop": cfg.curriculum_drop, "drop_step": cfg.drop_step,
@@ -647,7 +649,8 @@ class ArmTargetsCommand(CommandTerm):
         poses, joints, masks, share = self._kin.sample_reachable(
             cfg.pool_size, box, cfg.approach_cone_deg, self._default_arm_q, self._solve_low,
             self._solve_high, generator, random_starts=cfg.reach_random_starts, pos_tol=cfg.reach_check_pos_tol,
-            rot_tol=cfg.reach_check_rot_tol, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight, drops=drops)
+            rot_tol=cfg.reach_check_rot_tol, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight, drops=drops,
+            up_cone_deg=cfg.wrist_up_cone_deg)
         print(f"[INFO] ArmTargetsCommand: {cfg.pool_size} reachable goals per arm, {100.0 * share:.1f}% of the"
               f" proposals kept; rows per smallest drop {drops}:")
         for arm, m in enumerate(masks):
@@ -979,6 +982,8 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """m, pelvis frame: the left wrist position's (x, y, z) ranges; the right arm's y is mirrored."""
     approach_cone_deg: float = 45.0
     """The gripper's approach axis (the wrist's x) is drawn within this of forward."""
+    wrist_up_cone_deg: float = 45.0
+    """The roll about it keeps the wrist's z axis within this of up (pelvis frame; 180: any roll)."""
     joint_range_margin: float = 0.1
     """rad: a goal's joint solutions stay this far inside each soft joint limit."""
     reach_random_starts: int = 3

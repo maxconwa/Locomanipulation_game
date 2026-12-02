@@ -236,11 +236,15 @@ class ArmKinematics:
         p, R = self._arm_links(q_rest.to(self.device, self.dtype).unsqueeze(0))
         return torch.cat([p[0, :, 6], quat_from_matrix(R[0, :, 6])], dim=-1)
 
-    def propose(self, n: int, box, cone_deg: float, generator: torch.Generator) -> torch.Tensor:
+    def propose(self, n: int, box, cone_deg: float, generator: torch.Generator,
+                up_cone_deg: float = 180.0) -> torch.Tensor:
         """(n, 2, 7) wrist poses (position, quaternion), pelvis frame, one per arm: the position uniform in box
         ((x0, x1), (y0, y1), (z0, z1)), y mirrored for the right arm; the wrist's x axis (the gripper's approach axis)
         uniform over the directions within cone_deg of forward, a = (c, s cos b, s sin b) with c ~ U[cos cone, 1],
-        s = sqrt(1 - c^2), b ~ U[0, 2 pi); and a roll about it uniform in [-pi, pi]."""
+        s = sqrt(1 - c^2), b ~ U[0, 2 pi); and a roll about it uniform over the rolls that keep the wrist's z axis
+        within up_cone_deg of up (180: any roll). Roll 0 puts z as near up as a allows, at cos(z, up) = sqrt(1 - a_z^2),
+        and roll r at cos(r) times that, so the rolls kept are |r| <= arccos(cos(up_cone) / sqrt(1 - a_z^2)) (0 when
+        no roll reaches the cone: z as near up as it gets)."""
         u = torch.rand(n, 2, 6, generator=generator, device=self.device, dtype=self.dtype)
         lo = torch.tensor([b[0] for b in box], device=self.device, dtype=self.dtype)
         hi = torch.tensor([b[1] for b in box], device=self.device, dtype=self.dtype)
@@ -253,7 +257,9 @@ class ArmKinematics:
         up = torch.tensor([0.0, 0.0, 1.0], device=self.device, dtype=self.dtype).expand_as(a)
         y0 = torch.nn.functional.normalize(torch.cross(up, a, dim=-1), dim=-1)
         z0 = torch.cross(a, y0, dim=-1)
-        roll = (2.0 * u[..., 5] - 1.0) * math.pi
+        level = torch.sqrt((1.0 - a[..., 2] ** 2).clamp(min=1.0e-12))
+        max_roll = torch.acos((math.cos(math.radians(up_cone_deg)) / level).clamp(-1.0, 1.0))
+        roll = (2.0 * u[..., 5] - 1.0) * max_roll
         y = torch.cos(roll).unsqueeze(-1) * y0 + torch.sin(roll).unsqueeze(-1) * z0
         R = torch.stack([a, y, torch.cross(a, y, dim=-1)], dim=-1)
         return torch.cat([pos, quat_from_matrix(R)], dim=-1)
@@ -262,14 +268,14 @@ class ArmKinematics:
                          high: torch.Tensor, generator: torch.Generator, random_starts: int = 3, iters: int = 60,
                          pos_tol: float = 0.01, rot_tol: float = math.radians(5.0), damping: float = 0.05,
                          rot_weight: float = 0.5, batch: int = 4096, max_batches: int = 2000,
-                         drops: tuple[float, ...] = (0.0,)
+                         drops: tuple[float, ...] = (0.0,), up_cone_deg: float = 180.0
                          ) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], float]:
         """Rejection sampling of each arm's reachable wrist poses, the pelvis lowered by one of drops (m, upright):
         per arm (count, 7) poses (in the frame of the pelvis not lowered), (count, 7) joint angles that reach each
         with the pelvis at its smallest drop, (count,) int64 masks of the drops (bit i: drops[i]) it is reached at,
-        and the share of proposals kept. A proposal (propose) is reached at drop d when damped least squares from
-        q_rest (2, 7) or one of random_starts random configurations in [low, high] (2, 7) ends within pos_tol and
-        rot_tol of it raised by d, inside [low, high], with no self-collision (the other arm at q_rest); it is kept
+        and the share of proposals kept. A proposal (propose, the wrist's z within up_cone_deg of up) is reached at
+        drop d when damped least squares from q_rest (2, 7) or one of random_starts random configurations in
+        [low, high] (2, 7) ends within pos_tol and rot_tol of it raised by d, inside [low, high], with no self-collision (the other arm at q_rest); it is kept
         when reached at some drop. The kept poses are uniform over the reachable part of the proposal."""
         q_rest = q_rest.to(self.device, self.dtype)
         if bool(self.collides(q_rest.unsqueeze(0))[0]):
@@ -277,7 +283,7 @@ class ArmKinematics:
         starts = 1 + random_starts
         poses, joints, masks, kept, tried = [[], []], [[], []], [[], []], [0, 0], 0
         for _ in range(max_batches):
-            goal = self.propose(batch, box, cone_deg, generator)
+            goal = self.propose(batch, box, cone_deg, generator, up_cone_deg)
             q0 = low + (high - low) * torch.rand(starts, batch, 2, 7, generator=generator, device=self.device,
                                                  dtype=self.dtype)
             q0[0] = q_rest

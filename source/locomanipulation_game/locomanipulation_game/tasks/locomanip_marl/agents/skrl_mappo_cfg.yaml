@@ -5,7 +5,7 @@
 seed: 42
 
 # Instantiated per agent with that agent's spaces. The actors are an LSTM (rnn below) then a
-# [256, 128, 64] MLP on the LSTM's output concatenated with the raw observations, the critics a [128, 64, 32] MLP;
+# [256, 128, 64] MLP on the LSTM's output concatenated with the raw observations, the critics a [256, 128, 64] MLP;
 # built by recurrent.MarlRunner (the reward share's critics have two outputs:
 # recurrent.MultiHeadValue on the value network's layers).
 models:
@@ -36,7 +36,7 @@ models:
     network:
       - name: net
         input: STATES
-        layers: [128, 64, 32]
+        layers: [256, 128, 64]
         activations: elu
     output: ONE
 

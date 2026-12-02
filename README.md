@@ -17,7 +17,7 @@ package.
   over the box, 15% each a walk along x, along y and a turn in place; after a walk, a 5-10 s stop with probability
   0.3. It passes a 0.5 s low-pass before the policies and rewards see it.
 - **Wrist goals.** Drawn by rejection sampling in a box in the standing pelvis's frame, the gripper's approach axis
-  within 45 deg of forward, kept when damped least squares reaches them without self-collision with the pelvis
+  within 45 deg of forward and the wrist's z axis within 45 deg of up, kept when damped least squares reaches them without self-collision with the pelvis
   lowered by 0 to 0.3 m (5 cm steps); 10% are the rest pose. A goal holds its height over the ground: it rides along
   with the pelvis at the stance height (0.98 m), so only the legs lowering the pelvis reach a low one. Half carry a
   hidden world flag: fixed in the world while the robot stands (placed upright), riding while it walks. A curriculum
@@ -25,8 +25,9 @@ package.
   level moves on the share of goals reached at 2 cm / 10 deg (held 1 s): up at 0.8, down under 0.4.
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory
   to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual.
-- **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height or standing-knee term, and they
-  see the wrist goals: they are free to crouch or rise for a goal.
+- **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height, standing-knee or gait-template
+  (sport_gait) term and a light pelvis-tilt cost, and they see the wrist goals: they are free to crouch or rise for a
+  goal.
 - **Reward sharing.** `r_i = max(own terms, 0) + lambda_i max(the other's task terms, 0) + fall and e-stop costs`,
   lambda_i ~ U[0, 1] per episode, observed; a two-head critic per agent (`recurrent.py`). The arms' task terms are
   per-wrist position kernels (25, 10, 5, 2, 0.5 and 0.2 cm), two rotation kernels, a capped linear position term and
@@ -47,8 +48,8 @@ with the arms at rest and no reward share; the arms on a pinned pelvis with no c
 
 - `source/locomanipulation_game/locomanipulation_game/`
   - `assets/h1_2.py`: the robot: names, stance, PD actuators and their matched action scales.
-  - `data/sport_gait_reference.npz`: the built-in controller's leg swing by gait phase and command (the legs' gait
-    reward).
+  - `data/sport_gait_reference.npz`: the built-in controller's leg swing by gait phase and command (the legs'
+    sport_gait term, off in the paper task).
   - `tasks/locomanip_marl/`: the three tasks, on one env.
     - `locomanip_marl_env_cfg.py`: the paper task, everything configurable; `legs_only_env_cfg.py`,
       `arms_only_env_cfg.py`: its two halves; `scene_cfg.py`: the scene.

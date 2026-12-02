@@ -78,8 +78,8 @@ def read_deploy_settings(run_dir: Path) -> dict:
       gait_period, zero_cmd_eps, command_ranges, command_filter_tau   the gait clock and the velocity command
       command_sampler             mdp.ModalVelocityCommand's draw (evals.common.legs_scorecard.sampled_program)
       arm_goals                   whether the run trained arm goals at all (arm_goal_prob > 0)
-      arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, world_frame_prob and the curriculum's
-                                  levels and height offsets (the pool file is export_marl.py's)
+      arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, world_frame_prob, the curriculum's
+                                  levels and height offsets and the wrist's up cone (the pool file is export_marl.py's)
       reward_share                per agent, the [low, high] its lambda was drawn from
       legs_obs_terms, arms_obs_terms   each actor's observation terms in order"""
     import re
@@ -156,7 +156,9 @@ def read_deploy_settings(run_dir: Path) -> dict:
                              "curriculum_levels": int(arm_cmd["curriculum_levels"]),
                              "curriculum_drop": float(arm_cmd["curriculum_drop"]),
                              "goal_box_z_low": float(arm_cmd["goal_box"][2][0]),
-                             "stance_height": float(arm_cmd["stance_height"])},
+                             "stance_height": float(arm_cmd["stance_height"]),
+                             **({"wrist_up_cone_deg": float(arm_cmd["wrist_up_cone_deg"])}
+                                if "wrist_up_cone_deg" in arm_cmd else {})},
         "reward_share": {agent: [float(v) for v in share[f"lambda_{agent}_range"]] for agent in share["agents"]},
         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
                                   if isinstance(term, dict) and "func" in term] for agent in ("legs", "arms")},

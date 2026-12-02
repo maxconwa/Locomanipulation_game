@@ -16,11 +16,20 @@ from .sim import MarlMujoco, arm_kinematics, default_reward_share, pinned_model,
 
 FALL_HEIGHT = 0.55                   # m: the episode ends below it, or tilted past 1 rad (sim.fell)
 CONTACT_N = 5.0                      # N: a foot counts as down (as the Isaac scorecard's contact sensor threshold)
+# deg: the paper recipe's wrist_up_cone_deg (mdp.ArmTargetsCommandCfg), for an export from before the run's cfg had it
+WRIST_UP_CONE_DEG = 45.0
+
+
+def wrist_up_cone(settings: dict) -> float:
+    """deg: how far from up a goal's wrist z axis may point: the run's wrist_up_cone_deg, else WRIST_UP_CONE_DEG."""
+    return float(settings["arm_goal_sampler"].get("wrist_up_cone_deg", WRIST_UP_CONE_DEG))
 
 
 class GoalPool:
     """An export's arm goals (arm_goal_pool.npz: per arm the wrist poses in the stance frame, a joint solution of
-    each and the pelvis drops each is reached at) and mdp.ArmTargetsCommand's draw from them."""
+    each and the pelvis drops each is reached at) and mdp.ArmTargetsCommand's draw from them. Only the rows training
+    can draw are kept: the wrist's z axis within wrist_up_cone (deg) of up, so a pool built before the cone (a run
+    from before it) is cut to the rows the recipe draws now."""
 
     def __init__(self, settings: dict):
         if not settings["arm_goals"]:
@@ -30,6 +39,11 @@ class GoalPool:
         self.poses = [data[f"poses_{i}"].astype(float) for i in range(2)]
         self.joints = [data[f"joints_{i}"].astype(float) for i in range(2)]
         self.masks = [data[f"masks_{i}"].astype(np.int64) for i in range(2)]
+        self.up_cone = wrist_up_cone(settings)
+        for i in range(2):  # the wrist's z axis (x y z qw qx qy qz): its world-z part is 1 - 2 (qx^2 + qy^2)
+            qx, qy = self.poses[i][:, 4], self.poses[i][:, 5]
+            keep = 1.0 - 2.0 * (qx * qx + qy * qy) >= math.cos(math.radians(self.up_cone)) - 1e-9
+            self.poses[i], self.joints[i], self.masks[i] = self.poses[i][keep], self.joints[i][keep], self.masks[i][keep]
         self.drops = data["drops"].astype(float)
         self.pair_retries = int(sampler["pair_retries"])
         self.levels, self.max_drop = int(sampler["curriculum_levels"]), float(sampler["curriculum_drop"])
@@ -41,15 +55,27 @@ class GoalPool:
         bits = [i for i in range(len(self.drops)) if (mask >> i) & 1]
         return float(self.drops[bits[0]]) if bits else 0.0
 
-    def draw(self, rng: np.random.Generator, level: int = 1) -> tuple[np.ndarray, np.ndarray]:
+    def lowest_drops(self, arm: int) -> np.ndarray:
+        """(rows,) each of the arm's rows' smallest pelvis drop (m)."""
+        m = self.masks[arm]
+        bits = np.stack([(m >> i) & 1 for i in range(len(self.drops))])
+        return self.drops[bits.argmax(axis=0)]
+
+    def draw(self, rng: np.random.Generator, level: int = 1,
+             where: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
         """(poses (2, 7), joints (2, 7)): a pool row per arm among the level's (z at least goal_box's lower bound less
         f x curriculum_drop, reached at a drop no larger; f = (level - 1) / (levels - 1)), drawn again (pair_retries
         times) while the two arms' stored solutions collide with each other or share no drop the level allows; the
-        last draw is kept. self.drop: the pair's pelvis drop (the smallest common one)."""
+        last draw is kept. self.drop: the pair's pelvis drop (the smallest common one). where: per arm a (rows,) bool
+        mask further limiting the rows (the videos' low and high goals; training has none)."""
         max_drop = (level - 1) / max(self.levels - 1, 1) * self.max_drop
         allowed = sum(1 << i for i, d in enumerate(self.drops) if d <= max_drop + 1e-6)
         eligible = [np.flatnonzero((p[:, 2] >= self.z_low - max_drop - 1e-6) & ((m & allowed) != 0))
                     for p, m in zip(self.poses, self.masks)]
+        if where is not None:
+            eligible = [e[w[e]] for e, w in zip(eligible, where)]
+            if not all(len(e) for e in eligible):
+                raise ValueError("no pool row is both the level's and where's")
         for _ in range(self.pair_retries + 1):
             rows = [int(e[rng.integers(len(e))]) for e in eligible]
             q = np.stack([j[r] for j, r in zip(self.joints, rows)])

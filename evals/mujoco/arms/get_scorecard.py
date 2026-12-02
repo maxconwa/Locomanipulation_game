@@ -200,7 +200,7 @@ def score_one(a, checkpoint: str):
                **C.stamp("mujoco", "arms", num_envs=a.num_envs, goals=a.goals, seed=a.seed, plant=a.plant,
                          actions="zero" if a.ik_only else "mean", legs="policy" if coupled else "pinned",
                          **({"level": a.level, "walk": "training"} if coupled else {}),
-                         **R.reward_share_condition(share)))
+                         wrist_up_cone_deg=R.wrist_up_cone(settings), **R.reward_share_condition(share)))
     ref_path = out_base(checkpoint, argparse.Namespace(**{**vars(a), "ik_only": True})) + ".json"
     ref = reference_for(res, ref_path)
     res["reference"] = ref_path if ref else None

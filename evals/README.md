@@ -53,7 +53,8 @@ scores it again.
     settle, each env up to its fall; and the fall rate, the share of envs that fell (`fall_rate`, beside `falls`).
   - stride, foot clearance and lift, knee swing, steps/s, air time; torso sway, falls per minute, e-stops; the
     tracking numbers per segment kind.
-- **Arms.** Goals from the run's pool, 4 s each, `--goals` per env. Reported: fall rate; reached shares (5 cm /
+- **Arms.** Goals from the run's pool (MuJoCo: only the rows training draws, the wrist's z within the run's
+  up cone, 45 deg for a run from before it), 4 s each, `--goals` per env. Reported: fall rate; reached shares (5 cm /
   20 deg, 5 mm / 5 deg, 1 mm / 5 deg, the env's own tolerance, each held 1 s); end position and rotation error (mean
   and median), time to reach, vibration, wobble, variance. A goal during which the env reset (a fall) counts as not
   reached in every share (shares are of all goals) and is left out of the error statistics. The rows are in mm and
@@ -120,8 +121,10 @@ python -m evals.isaac.get_video --legs <ckpt> [--arms <ckpt>|same]
 THE command program (`common/program.py`, also what the GOLEM run sends): legs active: hung on the hoist with the
 feet off the ground, lowered onto its feet, released, then forward, backward, side step left and right, angled both
 ways, turn in place both ways, walk and turn, each followed by a stop. Arms active: a goal every 5 s, drawn as a frame
-at the goal and one at the wrist. Isaac, legs and arms: the program ends with a squat goal, a world-fixed goal
-lowered by `--squat_offset` (-0.4 m) that the legs must lower the pelvis for. MuJoCo: a third-person and a side view,
+at the goal and one at the wrist. Legs and arms (Isaac and MuJoCo): the program ends with a squat goal, a
+world-fixed goal from the goal curriculum's last level that needs the pelvis lowered by at least `--squat_offset`
+(-0.3 m), the legs' part. MuJoCo, legs and arms: right after the rope's release, standing still, four world-fixed goals
+of 5 s, low (needing that drop), high (both wrists in the top third of the box's heights), low, high. MuJoCo: a third-person and a side view,
 arrows and arcs for the commanded (green) and actual (orange) velocity, the rope. Writes `video_<N>.mp4` and
 `video_<N>_small.mp4`.
 

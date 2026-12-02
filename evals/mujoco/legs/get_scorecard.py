@@ -166,6 +166,7 @@ def score_one(a, checkpoint: str | None):
                **C.stamp("mujoco", "legs", num_envs=N, segments_per_env=a.segments_per_env, seed=a.seed, plant=a.plant,
                          actions="mean", arms="policy" if arms_export else "zero",
                          **({"commands": "training"} if a.training_commands else {}),
+                         **({"wrist_up_cone_deg": R.wrist_up_cone(settings)} if arms_export else {}),
                          **R.reward_share_condition(share)))
     scorecard.write(base, out, L.rows(out), L.header(out), L.footer(out))
     print(open(base + ".md").read())
