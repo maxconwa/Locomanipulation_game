@@ -351,11 +351,11 @@ class LegsRewardsCfg:
     knee_distance = RewTerm(func=mdp.body_pair_offset_band, weight=0.5, params={
         "asset_cfg": SceneEntityCfg("robot", body_names=KNEE_LINK_NAMES, preserve_order=True), "axis": 1,
         "min_dist": KNEE_DISTANCE_RANGE[0], "max_dist": KNEE_DISTANCE_RANGE[1]})
-    # standing, the knees within KNEE_STANDING_OFFSET of the default pose: off (0), so the legs may crouch for a low
-    # arm goal
-    knee_standing = RewTerm(func=mdp.joint_offset_band, weight=0.0, params={
+    # standing, the knees within KNEE_STANDING_OFFSET of the default pose, for goals within the standing reach; paid
+    # whatever their angle while the arm goal needs the pelvis lowered (needs_legs), so the legs may crouch for it
+    knee_standing = RewTerm(func=mdp.joint_offset_band, weight=1.0, params={
         "asset_cfg": SceneEntityCfg("robot", joint_names=".*_knee_joint"), "max_offset": KNEE_STANDING_OFFSET,
-        "command_name": "base_velocity"})
+        "command_name": "base_velocity", "arm_command_name": ARM_COMMAND})
     # standing, the feet side by side
     feet_stagger_standing = RewTerm(func=mdp.body_pair_offset_band, weight=1.0, params={
         "asset_cfg": _FEET, "axis": 0, "min_dist": 0.0, "max_dist": STANDING_STAGGER_MAX,
