@@ -1027,9 +1027,10 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """Finished non-rest goals per judgement."""
     curriculum_up: float = 0.8
     curriculum_down: float = 0.4
-    curriculum_reach_pos_tol: float = 0.02
-    curriculum_reach_rot_tol: float = math.radians(10.0)
-    """The curriculum's own reach test: both wrists held within these (m, rad) for reach_hold_s."""
+    curriculum_reach_pos_tol: float = 0.05
+    curriculum_reach_rot_tol: float = math.radians(20.0)
+    """The curriculum's own reach test: both wrists held within these (m, rad) for reach_hold_s. Wide enough to be
+    met under training's exploration noise."""
     curriculum_fixed_level: int = 0
     """Pin the level (evals; 0: the curriculum's own, from the saved state)."""
 

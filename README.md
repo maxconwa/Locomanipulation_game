@@ -22,7 +22,7 @@ package.
   with the pelvis at the stance height (0.98 m), so only the legs lowering the pelvis reach a low one. Half carry a
   hidden world flag: fixed in the world while the robot stands (placed upright), riding while it walks. A curriculum
   of ten levels opens the box's lower bound by up to 0.3 m, to the goals only a crouch reaches, for every goal; the
-  level moves on the share of goals reached at 2 cm / 10 deg (held 1 s): up at 0.8, down under 0.4.
+  level moves on the share of goals reached at 5 cm / 20 deg (held 1 s): up at 0.8, down under 0.4.
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory
   to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual.
 - **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height, standing-knee or gait-template
