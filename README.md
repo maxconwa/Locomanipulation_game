@@ -25,9 +25,10 @@ package.
   level moves on the share of goals reached at 5 cm / 20 deg (held 1 s): up at 0.8, down under 0.4.
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory
   to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual.
-- **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height, standing-knee or gait-template
-  (sport_gait) term and a light pelvis-tilt cost, and they see the wrist goals: they are free to crouch or rise for a
-  goal.
+- **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height or gait-template (sport_gait)
+  term and a light pelvis-tilt cost, and they see the wrist goals. Standing, a band pays for knees within 0.15 rad of
+  the standing pose (`knee_standing`) while the goal is within the standing reach, and pays in full whatever the knee
+  angle while the goal needs the pelvis lowered: the legs stand for the one and are free to crouch for the other.
 - **Reward sharing.** `r_i = max(own terms, 0) + lambda_i max(the other's task terms, 0) + fall and e-stop costs`,
   lambda_i ~ U[0, 1] per episode, observed; a two-head critic per agent (`recurrent.py`). The arms' task terms are
   per-wrist position kernels (25, 10, 5, 2, 0.5 and 0.2 cm), two rotation kernels, a capped linear position term and

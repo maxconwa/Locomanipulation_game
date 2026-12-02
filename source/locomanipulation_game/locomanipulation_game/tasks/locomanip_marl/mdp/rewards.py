@@ -195,12 +195,17 @@ def arm_target_pos_capped(env: ManagerBasedRLEnv, command_name: str, arm: int, c
 
 
 def joint_offset_band(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, max_offset: float, scale: float = 0.05,
-                      command_name: str | None = None) -> torch.Tensor:
+                      command_name: str | None = None, arm_command_name: str | None = None) -> torch.Tensor:
     """In [0, 1]: the mean over asset_cfg's joints of 1 within max_offset (rad) of the default pose, exp(-x / scale) at
-    x rad beyond it. With command_name, paid only while standing is commanded (0 otherwise)."""
+    x rad beyond it. With command_name, paid only while standing is commanded (0 otherwise). With arm_command_name,
+    1 whatever the joints' angles while that command's arm goal needs the pelvis lowered (needs_legs): the band
+    asks for the standing pose only for goals within the standing reach."""
     data = env.scene[asset_cfg.name].data
     offset = (data.joint_pos[:, asset_cfg.joint_ids] - data.default_joint_pos[:, asset_cfg.joint_ids]).abs()
     score = torch.exp(-torch.clamp(offset - max_offset, min=0.0) / scale).mean(dim=1)
+    if arm_command_name is not None:
+        arm = env.command_manager.get_term(arm_command_name)
+        score = torch.where(arm.needs_legs & arm.arm_mode, torch.ones_like(score), score)
     if command_name is not None:
         score = score * standing_command(env, env.command_manager.get_command(command_name)).float()
     return score
