@@ -36,7 +36,7 @@ whole-body triplicates mirror the curriculum stages in `ALMI_RL/README.md`.
 # This repo (`Locomanipulation_game`)
 
 An Isaac Lab external project (a DirectMARLEnv trained with skrl MAPPO) — separate
-from `ALMI_RL`. The code of the paper "Cooperative Upper- and Lower-Body Policies for
+from `ALMI_RL`. The code of the paper "Collaborative Upper- and Lower-Body Policies for
 Humanoids": keep the code and the paper's text in step (README.md states the recipe).
 
 - **Activate the env first:** `conda activate env_isaaclab`

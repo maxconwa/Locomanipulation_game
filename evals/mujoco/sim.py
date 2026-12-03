@@ -401,8 +401,7 @@ class MarlMujoco:
         self.world_fixed = self.world_flag and self.still()
         self.z_offset = -float(drop)
         self.goal_v = np.stack([np.r_[b[:3], b[3:] / np.linalg.norm(b[3:])] for b in poses_b])
-        frame = yaw_only(q) if self.world_fixed else q
-        self.goal_w = np.stack([apply(self.stance_pos(), frame, b) for b in self.goal_v])
+        self.goal_w = np.stack([apply(self.stance_pos(), yaw_only(q), b) for b in self.goal_v])
         self.believed = np.stack([relative(p, q, g) for g in self.goal_w])
         if start_q is None:
             start, _ = self._kin.solve_from_starts(
@@ -432,15 +431,16 @@ class MarlMujoco:
         if self.world_flag:
             want = self.arm_mode and self.still()
             if want and not self.world_fixed:  # anchored in the world where the riding goal is now
-                self.goal_w = np.stack([apply(self.stance_pos(), q, b) for b in self.goal_v])
+                self.goal_w = np.stack([apply(self.stance_pos(), yaw_only(q), b) for b in self.goal_v])
             if self.world_fixed and not want:  # riding on from where the world-fixed goal is now
-                self.goal_v = np.stack([relative(self.stance_pos(), q, g) for g in self.goal_w])
+                self.goal_v = np.stack([relative(self.stance_pos(), yaw_only(q), g) for g in self.goal_w])
             self.world_fixed = want
         self.seed_error = 0.0
         if not self.arm_mode:
             return
         # the goal in the pelvis frame as it is now: world-fixed from the world, riding from the stance frame
-        targets = self.goal_w if self.world_fixed else np.stack([apply(self.stance_pos(), q, b) for b in self.goal_v])
+        targets = (self.goal_w if self.world_fixed else
+                   np.stack([apply(self.stance_pos(), yaw_only(q), b) for b in self.goal_v]))
         self.believed = np.stack([relative(p, q, g) for g in targets])
         self.seed_q = self._solve(self.seed_q, self.arm_ik["solve"]["step_iters"])
         wrists, _ = self._kin._arm_links(torch.tensor(self.seed_q)[None])

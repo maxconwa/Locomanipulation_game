@@ -1,10 +1,10 @@
 # Locomanipulation game
 
-Cooperative upper- and lower-body policies for the Unitree H1-2 with Magpie grippers: an Isaac Lab external project,
+Collaborative upper- and lower-body policies for the Unitree H1-2 with Magpie grippers: an Isaac Lab external project,
 trained with MAPPO (skrl). Two agents share one robot. The lower-body policy drives the 12 leg joints to follow a
 velocity command and keep the robot upright; the upper-body policy drives the 14 arm joints to track a wrist pose per
 arm. Each agent gets a share of the other's task reward, with a weight (lambda) drawn per episode and observed, so the
-level of cooperation can be commanded at deployment. Policies deploy to the real robot through GOLEM's `lmg_deploy`
+level of collaboration can be commanded at deployment. Policies deploy to the real robot through GOLEM's `lmg_deploy`
 package.
 
 ## The task
@@ -14,13 +14,13 @@ package.
 
 - **Commands.** The velocity command (vx, vy, yaw rate) and the wrist goals run on their own timers, 4-8 s each. The
   velocity command stays inside 0.5 m/s, 0.5 m/s and 1.0 rad/s: 25% stand, 30% uniform
-  over the box, 15% each a walk along x, along y and a turn in place; after a walk, a 5-10 s stop with probability
-  0.3. It passes a 0.5 s low-pass before the policies and rewards see it.
-- **Wrist goals.** Drawn by rejection sampling in a box in the standing pelvis's frame, the gripper's approach axis
+  over the box, 15% each a walk along x, along y and a turn in place. The policies and rewards see it as drawn (no
+  filter).
+- **Wrist goals.** Drawn by rejection sampling in a box in the stance frame, the gripper's approach axis
   within 45 deg of forward and the wrist's z axis within 45 deg of up, kept when damped least squares reaches them without self-collision with the pelvis
-  lowered by 0 to 0.3 m (5 cm steps); 10% are the rest pose. A goal holds its height over the ground: it rides along
-  with the pelvis at the stance height (0.98 m), so only the legs lowering the pelvis reach a low one. Half carry a
-  hidden world flag: fixed in the world while the robot stands (placed upright), riding while it walks. A curriculum
+  lowered by 0 to 0.3 m (5 cm steps); 10% are the rest pose. Every goal rides on the stance frame: the pelvis's
+  horizontal position at the stance height (0.98 m over the ground), upright, its x axis along the pelvis's heading.
+  A goal so holds its height over the ground, and only the legs lowering the pelvis reach a low one. A curriculum
   of ten levels opens the box's lower bound by up to 0.3 m, to the goals only a crouch reaches, for every goal; the
   level moves on the share of goals reached at 5 cm / 20 deg (held 1 s): up at 0.8, down under 0.4.
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory

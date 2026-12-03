@@ -163,8 +163,7 @@ class MarlCommandsCfg:
         pure_longitudinal_prob=0.2, pure_longitudinal_speed=(0.1, COMMAND_LIMITS[0]),
         pure_lateral_prob=0.2, pure_lateral_speed=(0.1, COMMAND_LIMITS[1]),
         pure_turn_prob=0.2, pure_turn_speed=(0.2, COMMAND_LIMITS[2]),
-        stop_after_walk_prob=0.3,
-        stop_time_range=(5.0, 10.0),
+        command_filter_tau=0.0,  # the policies and rewards see the command as drawn
         lin_vel_stds=LIN_VEL_STDS,
         ang_vel_stds=ANG_VEL_STDS,
     )

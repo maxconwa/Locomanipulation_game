@@ -405,10 +405,10 @@ class ArmTargetsCommand(CommandTerm):
     (needs_legs, z_offset = minus it). With rest_goal_prob, that share of arm goals is the rest pose.
 
     **Goal heights.** An arm goal holds its height over the ground: it is placed on the stance frame, the pelvis's
-    position with its height set to the stance's (stance_height over the ground), so the legs lowering the
-    pelvis bring a low goal within reach. A riding goal (goal_v) follows the stance frame with the pelvis's
-    orientation; a goal world-fixed when drawn is placed upright, on the pelvis's heading only. Rest poses ride on the
-    pelvis itself.
+    position with its height set to the stance's (stance_height over the ground), upright, its x axis along the
+    pelvis's heading: the legs lowering the pelvis bring a low goal within reach, and the pelvis's roll and pitch do
+    not move it. A riding goal (goal_v) follows the stance frame; a world-fixed one is placed on it when drawn. Rest
+    poses ride on the pelvis itself.
 
     **World-fixed goals.** With world_frame_prob, that share of arm goals (not the rest goals) carries a hidden world
     flag (no policy or critic observes it). While the velocity command is still (its norm under the env's stand/walk
@@ -538,12 +538,13 @@ class ArmTargetsCommand(CommandTerm):
         stance frame; rest poses on the pelvis."""
         root_pos, root_quat = self.robot.data.root_pos_w, self.robot.data.root_quat_w
         on_pelvis = _apply(root_pos, root_quat, self.believed_b)
-        riding = _apply(self._stance_frame(), root_quat, self.goal_v)
+        riding = _apply(self._stance_frame(), yaw_quat(root_quat), self.goal_v)
         pinned = (self.arm_mode & ~self.rest_goal).view(-1, 1, 1)
         return torch.where(self.world_fixed.view(-1, 1, 1), self.goal_w, torch.where(pinned, riding, on_pelvis))
 
     def _stance_frame(self, ids: torch.Tensor | slice = slice(None)) -> torch.Tensor:
-        """(n, 3): the pelvis's position with its height at the stance's over the ground (STANCE_PELVIS_HEIGHT)."""
+        """(n, 3): the stance frame's origin, the pelvis's position with its height at the stance's over the ground
+        (STANCE_PELVIS_HEIGHT). Its orientation is the pelvis's heading alone (yaw_quat of the root's)."""
         pos = self.robot.data.root_pos_w[ids].clone()
         pos[:, 2] = ground_height(self._env)[ids] + self.cfg.stance_height
         return pos
@@ -786,14 +787,12 @@ class ArmTargetsCommand(CommandTerm):
                            torch.maximum(self._lowest_drop(picked[0]), self._lowest_drop(picked[1])))
         drop = torch.where(rest, torch.zeros_like(drop), drop)
 
-        # placed on the stance frame (the pelvis's position at the stance height over the ground): a world-fixed goal
-        # with the pelvis's heading only (upright), a riding goal with its full orientation (targets_w); then in the
-        # pelvis frame (believed_b)
+        # placed on the stance frame (the pelvis's position at the stance height over the ground, upright, on the
+        # pelvis's heading), world-fixed or riding (targets_w); then in the pelvis frame (believed_b)
         root_pos, root_quat = self.robot.data.root_pos_w[arm_ids], self.robot.data.root_quat_w[arm_ids]
         stance = self._stance_frame(arm_ids)
         targets_b = targets_b.to(self.believed_b.dtype)
-        anchor = torch.where(fixed.view(-1, 1, 1), _apply(stance, yaw_quat(root_quat), targets_b),
-                             _apply(stance, root_quat, targets_b))
+        anchor = _apply(stance, yaw_quat(root_quat), targets_b)
         goal_v = targets_b.clone()
         if rest.any():
             goal_v[rest] = self.rest_pose_b
@@ -870,11 +869,11 @@ class ArmTargetsCommand(CommandTerm):
             entering = want & ~self.world_fixed
             if entering.any():  # anchored in the world where the riding goal is now
                 ids = entering.nonzero(as_tuple=True)[0]
-                self.goal_w[ids] = _apply(self._stance_frame(ids), root_quat[ids], self.goal_v[ids])
+                self.goal_w[ids] = _apply(self._stance_frame(ids), yaw_quat(root_quat[ids]), self.goal_v[ids])
             leaving = self.world_fixed & ~want
             if leaving.any():  # riding on from where the world-fixed goal is now
                 ids = leaving.nonzero(as_tuple=True)[0]
-                self.goal_v[ids] = _relative(self._stance_frame(ids), root_quat[ids], self.goal_w[ids])
+                self.goal_v[ids] = _relative(self._stance_frame(ids), yaw_quat(root_quat[ids]), self.goal_w[ids])
             self.world_fixed = want
         # every arm goal in the pelvis frame as it is now: world-fixed ones from the world, riding ones from the
         # stance frame (rest poses stay on the pelvis)
@@ -1009,8 +1008,9 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """m per rad of rotation in the solve's pose error."""
 
     # -- world-fixed goals, the gantry, the curriculum
-    world_frame_prob: float = 0.5
-    """Share of arm goals with the hidden world flag: world-fixed while the command is still (the class doc)."""
+    world_frame_prob: float = 0.0
+    """Share of arm goals with the hidden world flag: world-fixed while the command is still (the class doc). 0 (the
+    paper task): every goal rides on the stance frame."""
     wait_for_release: bool = True
     """No arm goal while a pre-pose gantry carries weight (env.support_share() > 0): the rest pose until it lets go."""
     curriculum: bool = True
