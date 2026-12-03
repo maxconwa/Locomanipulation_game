@@ -1,0 +1,101 @@
+# LocoManip-WholeBody-v0 (the paper's pi_wb): skrl MAPPO with one agent, "whole", for all 26 joints (legs then arms).
+# Everything but the split matches skrl_mappo_cfg.yaml (the two-agent game): the same network as each player (an LSTM
+# of 64 then a [256, 128, 64] MLP; a [256, 128, 64] critic, one head), rollouts, epochs, discount and GAE. Where the
+# two agents had their own settings, the legs' and the arms' carry over per action dimension (log std bounds, entropy
+# bonus; the env cfg's initial std and last-layer scale) or are combined (KL), as noted.
+# https://skrl.readthedocs.io/en/latest/api/multi_agents/mappo.html
+
+seed: 42
+
+models:
+  separate: True
+  policy:
+    class: GaussianMixin
+    clip_actions: False      # the env clips at cfg.clip_actions
+    clip_log_std: True
+    min_log_std: -3.0
+    max_log_std: 0.0
+    initial_log_std: 0.0
+    rnn:                     # one LSTM layer of 64; trained on whole rollouts
+      hidden_size: 64
+      num_layers: 1
+      skip_observations: True
+      cell_cap: 1.0
+    network:
+      - name: net
+        input: OBSERVATIONS
+        layers: [256, 128, 64]
+        activations: elu
+    output: ACTIONS
+  value:
+    class: DeterministicMixin
+    clip_actions: False
+    network:
+      - name: net
+        input: STATES
+        layers: [256, 128, 64]
+        activations: elu
+    output: ONE
+
+# Read by scripts/skrl/train.py. Log std bounds per run of action dimensions [low, high, count], in action order: the
+# two agents' (legs std 0.05 .. 0.6; arms 0.05 .. 1.0, whose floor the env cfg's policy_log_std_bounds lowers to 0.03).
+log_std_bounds:
+  whole: [[-3.0, -0.51, 12], [-3.0, 0.0, 14]]
+# Critic trained on raw returns, as the two agents'.
+no_value_preprocessor: [whole]
+# Read by scripts/skrl/train.py: the entropy bonus counts these runs of action dimensions [include, count], in action
+# order. The two-agent legs had entropy 0.01 and the arms 0.
+entropy_action_dims:
+  whole: [[1, 12], [0, 14]]
+
+memory:
+  class: RandomMemory
+  memory_size: -1  # = agent.rollouts
+
+agent:
+  class: MAPPO
+  rollouts: 48              # 0.48 s at 100 Hz
+  learning_epochs: 5
+  mini_batches: 4
+  discount_factor: 0.995
+  gae_lambda: 0.975
+  learning_rate: 1.0e-03
+  learning_rate_scheduler: KLAdaptiveLR
+  # The KL here is over all 26 action dimensions: the sum of the legs' and the arms' (0.01 + 0.02). The legs'
+  # learning-rate range: one large update can spike the value loss and raise the falls.
+  learning_rate_scheduler_kwargs:
+    whole:
+      kl_threshold: 0.03
+      min_lr: 1.0e-04
+      max_lr: 1.0e-03
+  observation_preprocessor: RunningStandardScaler
+  observation_preprocessor_kwargs: null
+  state_preprocessor: RunningStandardScaler
+  state_preprocessor_kwargs: null
+  value_preprocessor: RunningStandardScaler
+  value_preprocessor_kwargs: null
+  random_timesteps: 0
+  learning_starts: 0
+  grad_norm_clip: 1.0
+  ratio_clip: 0.2
+  value_clip: 0.2
+  entropy_loss_scale:
+    whole: 0.01             # the legs', over the leg dimensions only (entropy_action_dims)
+  value_loss_scale: 1.0
+  # early stop: the update ends, mid-epoch, once its KL passes this (the legs': 3x their adaptive threshold)
+  kl_threshold:
+    whole: 0.09
+  time_limit_bootstrap:
+    whole: True             # the legs'
+  rewards_shaper_scale: 1.0
+  experiment:
+    directory: "locomanip_marl"
+    experiment_name: ""
+    write_interval: 48        # timesteps: one TensorBoard point per update
+    checkpoint_interval: 9600 # timesteps: every 200 updates
+    store_separately: False
+
+trainer:
+  class: SequentialTrainer
+  timesteps: 200016          # 4167 updates x 48 rollouts (2000 s per env at 100 Hz); train.py --max_iterations sets it
+  environment_info: log

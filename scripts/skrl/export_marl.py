@@ -108,7 +108,10 @@ os.makedirs(args.out, exist_ok=True)
 env_cfg = _yaml_load_any(Path(run_dir, "params", "env.yaml").read_text())
 clip_actions = float(env_cfg["clip_actions"])
 sizes = {}  # agent -> (inputs, actions), for the deploy yaml
-for agent in ("legs", "arms"):
+# legs.pt and arms.pt; a whole-body run (LocoManip-WholeBody-v0) has one actor, whole.pt (legs then arms actions), for
+# the MuJoCo evals only: the deploy runs the two agents
+agents = [a for a in ("legs", "arms", "whole") if a in ckpt]
+for agent in agents:
     pre, policy = ckpt[agent]["observation_preprocessor"], ckpt[agent]["policy"]
     if "lstm.weight_ih_l0" not in policy:
         raise ValueError(f"{agent}: not an LSTM actor (recurrent.LSTMGaussianPolicy)")
@@ -156,6 +159,8 @@ name = os.path.basename(os.path.normpath(args.out))
 # the deploy template with each actor's sizes set to its network's
 text = open(TEMPLATE).read()
 for agent, (n_obs, n_act) in sizes.items():
+    if agent == "whole":
+        continue
     block = re.search(rf"^{agent}:\n(?:[ #].*\n)*", text, re.M)
     if block is None:
         raise SystemExit(f"{TEMPLATE}: no {agent}: block")
@@ -164,4 +169,4 @@ for agent, (n_obs, n_act) in sizes.items():
     text = text[:block.start()] + part + text[block.end():]
 with open(os.path.join(args.out, f"{name}.yaml"), "w") as f:
     f.write(text)
-print(f"wrote {args.out}: legs.pt arms.pt {name}.yaml export.yaml {POOL_NPZ}")
+print(f"wrote {args.out}: {' '.join(f'{a}.pt' for a in agents)} {name}.yaml export.yaml {POOL_NPZ}")

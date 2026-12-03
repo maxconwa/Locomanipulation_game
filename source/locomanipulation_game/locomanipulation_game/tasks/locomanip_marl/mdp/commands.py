@@ -387,13 +387,19 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
 class ArmTargetsCommand(CommandTerm):
     """Per env, a wrist pose per arm in the pelvis frame: an arm goal, or each wrist's rest pose.
 
-    **Events.** Reset or the timer running out. The next command is an arm goal with probability arm_goal_prob,
-    lasting resampling_time_range, from the first step with cfg.warm_start_goals (through the warm start the arms
-    follow their goals on the base controller alone, at the goal curriculum's first level: goals_enabled, which the
-    env sets when its warm start ends, releases the residual, the legs' share and the curriculum), else once
-    goals_enabled; otherwise each wrist's
-    rest pose (the wrist pose at the default joint angles) for rest_time_range. The velocity command runs on its own
-    timer: the robot may be asked to reach while it walks.
+    **Events.** Reset or the timer running out. Once goals are drawn (goals_drawn: from the start with
+    warm_start_goals, else once goals_enabled, which the env sets when its warm start ends), the next command is an
+    arm goal with probability arm_goal_prob, lasting resampling_time_range; otherwise each wrist's rest pose (the
+    wrist pose at the default joint angles) for rest_time_range. The velocity command runs on its own timer: the
+    robot may be asked to reach while it walks.
+
+    **Warm start.** With warm_start_goals the arm goals run through the warm start too, tracked by the arms' base
+    controller alone (mdp.IKPostureArmAction's residual ramps on goal_ramp, 0 until the warm start ends), at level 1
+    of the goal curriculum: goals_enabled, which the env sets when its warm start ends, releases the residual,
+    the legs' share and the curriculum. So the actors' observation scalers see the wrist goals and the arm
+    joints move before the residual starts: fit on the arms at rest, the legs' scaler had a spread of 0.1 mm for the
+    wrist goals and ~0.01 rad for the arm joints, and when the goals started those inputs saturated and the legs
+    fell.
 
     **Goals.** Each arm's goal is drawn by rejection sampling (ArmKinematics.sample_reachable): the wrist position
     uniform in goal_box (the standing pelvis's frame, y mirrored for the right arm) with its lower z bound
@@ -733,8 +739,7 @@ class ArmTargetsCommand(CommandTerm):
         self.invalidate_errors()
         env_ids = torch.as_tensor(env_ids, device=self.device)
         n = len(env_ids)
-        arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & (
-            self.goals_enabled or self.cfg.warm_start_goals)
+        arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & self.goals_drawn
         self.arm_mode[env_ids] = arm_goal
         self.goal_best_error[env_ids] = float("inf")
         self.goal_reached[env_ids] = False
@@ -848,10 +853,15 @@ class ArmTargetsCommand(CommandTerm):
         return q.to(self.seed_q.dtype)
 
     @property
+    def goals_drawn(self) -> bool:
+        """Arm goals are drawn: from the start with cfg.warm_start_goals, else once the warm start ends."""
+        return self.goals_enabled or self.cfg.warm_start_goals
+
+    @property
     def arm_goal_prob(self) -> float:
-        """The share of commands that are arm goals: cfg.arm_goal_prob, ramped linearly from cfg.arm_goal_ramp_start
-        (or arm_goal_prob, if lower) over cfg.arm_goal_ramp_steps env steps after the warm start ends (outside
-        training, or resumed: no ramp)."""
+        """The share of commands that are arm goals: cfg.arm_goal_prob, from the start with cfg.warm_start_goals; else
+        ramped linearly from cfg.arm_goal_ramp_start (or arm_goal_prob, if lower) over cfg.arm_goal_ramp_steps env steps
+        after the warm start ends (outside training, or resumed: no ramp)."""
         cfg = self.cfg
         if cfg.warm_start_goals:  # arm goals from the first step: nothing to ramp
             return cfg.arm_goal_prob

@@ -21,10 +21,13 @@ Results go to `logs/evals/<run folder>/<isaac|mujoco|deploy>/<legs|arms>/`.
 
 ## Tasks
 
-Three tasks, one observation layout (`source/.../tasks/locomanip_marl/`): `LocoManip-Marl-Paper-v0` (both agents, the
+Three two-agent tasks, one observation layout (`source/.../tasks/locomanip_marl/`): `LocoManip-Marl-Paper-v0` (both agents, the
 pelvis free), `LocoManip-LegsOnly-v0` (no arm goals, the arms at rest) and `LocoManip-ArmsOnly-v0` (the pelvis
 pinned, the legs held). An eval rebuilds the env its run trained in; whenever both bodies' policies run, the env is
 `LocoManip-Marl-Paper-v0`, and an arms eval without a legs policy runs in `LocoManip-ArmsOnly-v0`.
+
+`LocoManip-WholeBody-v0` is the monolithic baseline, one agent for all 26 joints: the MuJoCo evals take its checkpoint
+as both the legs' and the arms' (`evals.paper.run` with `--lambdas 0`).
 
 What "the env its run trained in" is: an Isaac eval builds the run's task (`<run>/params/task.txt`, which must still
 be registered) from the current defaults and the run's saved overrides, plus the IMU model and the joint-velocity

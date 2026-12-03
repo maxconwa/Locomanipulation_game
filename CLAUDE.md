@@ -47,6 +47,8 @@ Humanoids": keep the code and the paper's text in step (README.md states the rec
   `LocoManip-ArmsOnly-v0` (`legs_only_env_cfg.py`, `arms_only_env_cfg.py`), which only
   switch one agent's side off: change the recipe in the paper task's cfg. A variant
   is a cfg subclass of the paper task's plus its line in that folder's `__init__.py`.
+  `LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`) is the monolithic baseline: one agent
+  for all 26 joints; the env keeps a reward manager per body (`cfg.agent_bodies`).
 - **Train:** `python scripts/skrl/train.py --headless --name <name> --seed 42
   [--task <id>]`: from scratch, 200,016 steps per env with a checkpoint every 9,600
   (the agent yaml's defaults); runs go to `logs/skrl/locomanip_marl/`. `train.py`

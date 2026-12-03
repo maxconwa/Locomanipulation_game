@@ -1,0 +1,709 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 03471f2..9432add 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -46,6 +46,8 @@ Humanoids": keep the code and the paper's text in step (README.md states the rec
+   `locomanip_marl_env_cfg.py`), and its two halves `LocoManip-LegsOnly-v0` and
+   `LocoManip-ArmsOnly-v0` (`legs_only_env_cfg.py`, `arms_only_env_cfg.py`), which only
+   switch one agent's side off: change the recipe in the paper task's cfg.
++  `LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`) is the monolithic baseline: one agent
++  for all 26 joints; the env keeps a reward manager per body (`cfg.agent_bodies`).
+ - **Train:** `python scripts/skrl/train.py --headless [--task <id>]`; runs go to
+   `logs/skrl/locomanip_marl/`. The whole pipeline (train, scorecards, export,
+   checks): `scripts/train_candidate.sh`.
+diff --git a/README.md b/README.md
+index 265a627..1d1da22 100644
+--- a/README.md
++++ b/README.md
+@@ -33,9 +33,12 @@ package.
+   lambda_i ~ U[0, 1] per episode, observed; a two-head critic per agent (`recurrent.py`). The arms' task terms are
+   per-wrist position kernels (25, 10, 5, 2, 0.5 and 0.2 cm), two rotation kernels, a capped linear position term and
+   the goal bonus. The legs' share is 0 through the warm start and ramps in with the arm goals.
+-- **Warm start.** Training starts with the arms at rest until the legs follow their commands (linear error <= 0.15
+-  m/s, angular error <= 0.15 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
+-  arm goals and the arms' residual ramp in over 20k steps. `<run>/warm_start_gate.yaml` changes the thresholds without
++- **Warm start.** Training starts with the arm goals (curriculum level 1) tracked by the arms' base controller alone,
++  the residual at 0, until the legs follow their commands (linear error <= 0.15 m/s, angular error <= 0.15 rad/s,
++  direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the arms' residual and the legs' share
++  ramp in over 20k steps and the goal curriculum starts. The arms move from the first step so that the actors'
++  observation scalers see the wrist goals and arm joints move (`warm_start_goals`; with the arms held at rest the legs'
++  scaler saturated when the goals started, and the runs collapsed). `<run>/warm_start_gate.yaml` changes the thresholds without
+   a restart; TensorBoard shows the metrics under `Metrics/sport/`.
+ - **Simulation.** 4096 envs on flat ground, 500 Hz physics, 100 Hz policies, an explicit PD at the built-in
+   controller's gains, 0-20 ms of action delay, episodes of 90-300 s. Randomized: friction, torso mass, motor gains and
+@@ -45,6 +48,12 @@ package.
+ `LocoManip-LegsOnly-v0` and `LocoManip-ArmsOnly-v0` are the same task with one agent's side switched off: the legs
+ with the arms at rest and no reward share; the arms on a pinned pelvis with no curriculum (the standing reach only).
+ 
++`LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`, `agents/skrl_mappo_wholebody_cfg.yaml`) is the paper's monolithic
++baseline: one agent for all 26 joints on the same task, warm start included. It observes both agents' observations
++combined (no lambdas), its 26 actions are interpreted as the legs' then the arms', and its reward is the sum of both
++bodies' rewards with both lambdas at 0. Its network is each player's (an LSTM of 64, [256, 128, 64]); the legs' and
++the arms' std bounds, initial std and entropy bonus carry over per action dimension.
++
+ ## Layout
+ 
+ - `source/locomanipulation_game/locomanipulation_game/`
+@@ -84,7 +93,8 @@ pyyaml, matplotlib and tensorboard. The gate's GOLEM run needs GOLEM (`~/GOLEM`)
+ ```bash
+ # one run: 200k policy steps per env (4167 updates of 48), the default
+ python scripts/skrl/train.py --headless --name <name> --seed 42
+-# one agent's half: --task LocoManip-LegsOnly-v0 or --task LocoManip-ArmsOnly-v0
++# one agent's half: --task LocoManip-LegsOnly-v0 or --task LocoManip-ArmsOnly-v0; the whole-body baseline:
++# --task LocoManip-WholeBody-v0 (training only: the evaluations and the export read the two agents)
+ # a fixed lambda: env.commands.reward_share.lambda_legs_range=[0.5,0.5] env.commands.reward_share.lambda_arms_range=[0.5,0.5]
+ bash scripts/train_candidate.sh <name> 42 43        # train, score, export and check each seed
+ 
+diff --git a/evals/mujoco/common.py b/evals/mujoco/common.py
+index 60904b0..2029643 100644
+--- a/evals/mujoco/common.py
++++ b/evals/mujoco/common.py
+@@ -81,11 +81,14 @@ def read_deploy_settings(run_dir: Path) -> dict:
+       arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, world_frame_prob, the curriculum's
+                                   levels and height offsets and the wrist's up cone (the pool file is export_marl.py's)
+       reward_share                per agent, the [low, high] its lambda was drawn from
+-      legs_obs_terms, arms_obs_terms   each actor's observation terms in order"""
++      legs_obs_terms, arms_obs_terms   each actor's observation terms in order (whole_obs_terms for the whole-body
++                                  agent's run)"""
+     import re
+ 
+     env = _yaml_load_any((Path(run_dir) / "params" / "env.yaml").read_text())
+-    names = env["observations"]["legs"]["joint_pos"]["params"]["asset_cfg"]["joint_names"]
++    # the actors' groups: legs and arms, or the whole-body agent's whole (LocoManip-WholeBody-v0)
++    actors = [g for g in ("legs", "arms", "whole") if isinstance(env["observations"].get(g), dict)]
++    names = env["observations"][actors[0]]["joint_pos"]["params"]["asset_cfg"]["joint_names"]
+     robot, actions, commands = env["scene"]["robot"], env["actions"], env["commands"]
+ 
+     def matching(table, joint):
+@@ -161,7 +164,7 @@ def read_deploy_settings(run_dir: Path) -> dict:
+                                 if "wrist_up_cone_deg" in arm_cmd else {})},
+         "reward_share": {agent: [float(v) for v in share[f"lambda_{agent}_range"]] for agent in share["agents"]},
+         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
+-                                  if isinstance(term, dict) and "func" in term] for agent in ("legs", "arms")},
++                                  if isinstance(term, dict) and "func" in term] for agent in actors},
+     }
+ 
+ 
+diff --git a/evals/mujoco/runner.py b/evals/mujoco/runner.py
+index 725deb0..0e1ebc0 100644
+--- a/evals/mujoco/runner.py
++++ b/evals/mujoco/runner.py
+@@ -108,10 +108,16 @@ def command_edges(settings: dict) -> tuple[float, float, float]:
+ def make_sim(settings, legs_export, arms_export, plant, pinned=False, hold_zero=False, share=None) -> MarlMujoco:
+     """The sim with the exports' actors (None: that body has no policy) and each agent's lambda (share)."""
+     actors = {}
+-    if legs_export is not None:
+-        actors["legs"] = actor(legs_export, "legs")
+-    if arms_export is not None:
+-        actors["arms"] = actor(arms_export, "arms")
++    export = legs_export or arms_export
++    if (export / "whole.pt").is_file():  # a whole-body run's one actor drives both bodies (MarlMujoco.step)
++        if legs_export is None or arms_export is None or legs_export.resolve() != arms_export.resolve():
++            raise SystemExit(f"{export}: a whole-body actor; pass its checkpoint as both --legs and --arms")
++        actors["whole"] = actor(export, "whole")
++    else:
++        if legs_export is not None:
++            actors["legs"] = actor(legs_export, "legs")
++        if arms_export is not None:
++            actors["arms"] = actor(arms_export, "arms")
+     sim = MarlMujoco(actors, settings, physics=plant, model=pinned_model() if pinned else None, pinned=pinned,
+                      arms_hold_zero=hold_zero)
+     sim.set_reward_share(**reward_share(settings, share))
+diff --git a/evals/mujoco/sim.py b/evals/mujoco/sim.py
+index d3d23a0..d6022b5 100644
+--- a/evals/mujoco/sim.py
++++ b/evals/mujoco/sim.py
+@@ -243,7 +243,9 @@ class MarlMujoco:
+         self.policy_dt = float(settings["control_dt"])
+         self.substeps = int(round(self.policy_dt / m.opt.timestep))
+         self.clip_actions = float(settings["clip_actions"])
+-        self.leg_scale = np.asarray(settings["leg_action_scales"], float) if "legs" in actors else np.zeros(12)
++        # actors["whole"]: one actor for both bodies (LocoManip-WholeBody-v0), its actions the legs' then the arms'
++        legs_driven = "legs" in actors or "whole" in actors
++        self.leg_scale = np.asarray(settings["leg_action_scales"], float) if legs_driven else np.zeros(12)
+         self.arm_scale = np.asarray(settings["arm_residual_scales"], float)
+         # mdp.IKPostureArmAction's settings and mdp.ArmTargetsCommand's joint solve (export.yaml arm_ik)
+         self.arm_ik = c = settings["arm_ik"]
+@@ -260,7 +262,8 @@ class MarlMujoco:
+         # m: the stance frame's height over the floor (ArmTargetsCommandCfg.stance_height): where arm goals sit
+         self.stance_height = float(settings["arm_goal_sampler"]["stance_height"])
+         # each actor's observation terms by name, in order
+-        self.obs_terms = {agent: list(settings[f"{agent}_obs_terms"]) for agent in ("legs", "arms")}
++        self.obs_terms = {agent: list(settings[f"{agent}_obs_terms"]) for agent in ("legs", "arms", "whole")
++                          if f"{agent}_obs_terms" in settings}
+         self.reward_share = default_reward_share(settings)  # each agent's lambda, which its actor observes
+         jid = {n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n) for n in ALL_NAMES}
+         self.qadr = np.array([m.jnt_qposadr[jid[n]] for n in ALL_NAMES])
+@@ -646,19 +649,29 @@ class MarlMujoco:
+         # a leg scale of 0 holds the default pose (LocoManip-ArmsOnly-v0's legs): its action reads 0, as in the env
+         held = self.leg_scale == 0.0
+         legs_action = (self.applied[self.leg_idx] - self.default[self.leg_idx]) / np.where(held, 1.0, self.leg_scale)
++        wrists = {"wrist_poses": np.concatenate([xyzw(c) for c in cur]),
++                  "wrist_errors": np.concatenate([pose_error(b, c) for b, c in zip(self.believed, cur)])}
+         own = {"legs": {"actions": np.where(held, 0.0, legs_action)},
+-               "arms": {"actions": self.residual, "wrist_poses": np.concatenate([xyzw(c) for c in cur]),
+-                        "wrist_errors": np.concatenate([pose_error(b, c) for b, c in zip(self.believed, cur)])}}
+-        return {agent: np.concatenate([{**terms, **own[agent], "reward_share": [self.reward_share[agent]]}[k]
+-                                       for k in self.obs_terms[agent]]) for agent in ("legs", "arms")}
++               "arms": {"actions": self.residual, **wrists},
++               "whole": {"legs_actions": np.where(held, 0.0, legs_action), "arms_actions": self.residual, **wrists}}
++        share = lambda agent: [self.reward_share.get(agent, 0.0)]  # noqa: E731
++        return {agent: np.concatenate([{**terms, **own[agent], "reward_share": share(agent)}[k]
++                                       for k in self.obs_terms[agent]]) for agent in self.obs_terms}
+ 
+     def step(self, obs: dict):
+         """One policy step from obs: act, simulate, then the commands and the next observations."""
++        def act(agent, size):
++            if agent not in self.actors:
++                return np.zeros(size)
++            x = torch.as_tensor(obs[agent], dtype=torch.float32)[None]
++            return self.actors[agent](x)[0].numpy().astype(float)
++
+         with torch.no_grad():
+-            a_l = (self.actors["legs"](torch.as_tensor(obs["legs"], dtype=torch.float32)[None])[0].numpy().astype(float)
+-                   if "legs" in self.actors else np.zeros(12))
+-            a_a = (self.actors["arms"](torch.as_tensor(obs["arms"], dtype=torch.float32)[None])[0].numpy().astype(float)
+-                   if "arms" in self.actors else np.zeros(14))
++            if "whole" in self.actors:
++                a = act("whole", 26)
++                a_l, a_a = a[:12], a[12:]
++            else:
++                a_l, a_a = act("legs", 12), act("arms", 14)
+         self.process_actions(a_l, a_a)
+         self.physics_step()
+         self.steps += 1                    # the env's episode_length_buf counts the step before its observations
+diff --git a/scripts/skrl/export_marl.py b/scripts/skrl/export_marl.py
+index 1e76eaa..0710e77 100644
+--- a/scripts/skrl/export_marl.py
++++ b/scripts/skrl/export_marl.py
+@@ -108,7 +108,10 @@ os.makedirs(args.out, exist_ok=True)
+ env_cfg = _yaml_load_any(Path(run_dir, "params", "env.yaml").read_text())
+ clip_actions = float(env_cfg["clip_actions"])
+ sizes = {}  # agent -> (inputs, actions), for the deploy yaml
+-for agent in ("legs", "arms"):
++# legs.pt and arms.pt; a whole-body run (LocoManip-WholeBody-v0) has one actor, whole.pt (legs then arms actions), for
++# the MuJoCo evals only: the deploy runs the two agents
++agents = [a for a in ("legs", "arms", "whole") if a in ckpt]
++for agent in agents:
+     pre, policy = ckpt[agent]["observation_preprocessor"], ckpt[agent]["policy"]
+     if "lstm.weight_ih_l0" not in policy:
+         raise ValueError(f"{agent}: not an LSTM actor (recurrent.LSTMGaussianPolicy)")
+@@ -156,6 +159,8 @@ name = os.path.basename(os.path.normpath(args.out))
+ # the deploy template with each actor's sizes set to its network's
+ text = open(TEMPLATE).read()
+ for agent, (n_obs, n_act) in sizes.items():
++    if agent == "whole":
++        continue
+     block = re.search(rf"^{agent}:\n(?:[ #].*\n)*", text, re.M)
+     if block is None:
+         raise SystemExit(f"{TEMPLATE}: no {agent}: block")
+@@ -164,4 +169,4 @@ for agent, (n_obs, n_act) in sizes.items():
+     text = text[:block.start()] + part + text[block.end():]
+ with open(os.path.join(args.out, f"{name}.yaml"), "w") as f:
+     f.write(text)
+-print(f"wrote {args.out}: legs.pt arms.pt {name}.yaml export.yaml {POOL_NPZ}")
++print(f"wrote {args.out}: {' '.join(f'{a}.pt' for a in agents)} {name}.yaml export.yaml {POOL_NPZ}")
+diff --git a/scripts/skrl/train.py b/scripts/skrl/train.py
+index 9c7eb63..875bfea 100644
+--- a/scripts/skrl/train.py
++++ b/scripts/skrl/train.py
+@@ -34,7 +34,7 @@ from datetime import datetime  # noqa: E402
+ 
+ import gymnasium as gym  # noqa: E402
+ import torch  # noqa: E402
+-from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # noqa: E402
++from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner, per_action_dims  # noqa: E402
+ 
+ from isaaclab.utils.io import dump_yaml  # noqa: E402
+ from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
+@@ -49,10 +49,16 @@ from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
+ 
+ 
+ def bound_log_std(agent, bounds: dict):
+-    """Clamp each agent's log_std parameter into bounds[uid] ((low, high): MarlRunner.log_std_bounds), now and after
+-    every update. skrl clamps log_std only in the forward pass; a parameter pushed past the bound then gets no
+-    gradient and the std stays pinned."""
++    """Clamp each agent's log_std parameter into bounds[uid] ((low, high), floats or per-action tensors:
++    MarlRunner.log_std_bounds), now and after every update. skrl clamps log_std only in the forward pass; a parameter
++    pushed past the bound then gets no gradient and the std stays pinned."""
+     print(f"[INFO] log_std bounds per agent: {bounds}")
++    for uid, (low, high) in bounds.items():
++        param = agent.policies[uid].log_std_parameter
++        if torch.is_tensor(low):
++            if low.numel() != param.numel():
++                raise ValueError(f"{uid}: log_std bounds cover {low.numel()} actions, the policy has {param.numel()}")
++            bounds[uid] = (low.to(param.device), high.to(param.device))
+ 
+     def project(uid):
+         low, high = bounds[uid]
+@@ -81,12 +87,19 @@ def drop_value_preprocessors(agent, uids):
+ 
+ def scale_policy_outputs(agent, scales: dict):
+     """Scale each listed agent's fresh actor's last layer (env_cfg.policy_output_init_scale): weights times the scale,
+-    bias zeroed. Before loading a checkpoint, which replaces them."""
++    bias zeroed. A scale given per run of action dimensions ([[scale, count], ...]) scales each action's row, and
++    zeroes the bias of the rows it scales (a scale of 1 leaves the row as skrl made it). Before loading a checkpoint,
++    which replaces them."""
+     for uid, scale in scales.items():
+         last = agent.policies[uid].net[-1]
+         with torch.no_grad():
+-            last.weight.mul_(scale)
+-            last.bias.zero_()
++            if isinstance(scale, (list, tuple)):
++                rows = torch.tensor(per_action_dims(scale, last.out_features), device=last.weight.device)
++                last.weight.mul_(rows.unsqueeze(1))
++                last.bias[rows != 1.0] = 0.0
++            else:
++                last.weight.mul_(scale)
++                last.bias.zero_()
+         print(f"[INFO] {uid}: actor's last layer scaled by {scale} at initialisation, its bias zeroed")
+ 
+ 
+@@ -94,11 +107,36 @@ def set_initial_std(agent, stds: dict):
+     """Start each listed agent's fresh actor's action std at stds[uid] (env_cfg.policy_initial_std) instead of the
+     yaml's initial_log_std. Before loading a checkpoint, which replaces it."""
+     for uid, std in stds.items():
++        param = agent.policies[uid].log_std_parameter
+         with torch.no_grad():
+-            agent.policies[uid].log_std_parameter.fill_(math.log(std))
++            if isinstance(std, (list, tuple)):  # per run of action dimensions, [[std or None (the yaml's), count], ...]
++                for i, value in enumerate(per_action_dims(std, param.numel())):
++                    if value is not None:
++                        param[i] = math.log(value)
++            else:
++                param.fill_(math.log(std))
+         print(f"[INFO] {uid}: action std {std} at initialisation")
+ 
+ 
++def restrict_entropy(agent, per_agent: dict):
++    """Pay each listed agent's entropy bonus over only some of its action dimensions (the agent yaml's
++    entropy_action_dims): per_agent[uid] is [[include, count], ...] per run of action dimensions in order (include 1
++    or 0). skrl's GaussianMixin sums the entropy over all of them; the whole-body agent's bonus so covers the legs'
++    dimensions alone, as the two-agent legs' (0.01) and arms' (0) bonuses did."""
++    for uid, spec in per_agent.items():
++        policy = agent.policies[uid]
++        mask = torch.tensor([bool(v) for v in per_action_dims(spec, policy.log_std_parameter.numel())],
++                            device=policy.device)
++
++        def get_entropy(*, role: str = "", policy=policy, mask=mask) -> torch.Tensor:
++            if policy._g_distribution is None:
++                return torch.tensor(0.0, device=policy.device)
++            return policy._g_distribution.entropy()[..., mask].sum(dim=-1).unsqueeze(-1)
++
++        policy.get_entropy = get_entropy
++        print(f"[INFO] {uid}: entropy bonus over {int(mask.sum())} of {len(mask)} action dimensions {spec}")
++
++
+ @hydra_task_config(args_cli.task, "skrl_mappo_cfg_entry_point")
+ def main(env_cfg, agent_cfg: dict):
+     if args_cli.num_envs is not None:
+@@ -146,6 +184,7 @@ def main(env_cfg, agent_cfg: dict):
+         print(f"[INFO] Loading model checkpoint from: {args_cli.checkpoint}")
+         runner.agent.load(os.path.abspath(args_cli.checkpoint))
+     bound_log_std(runner.agent, runner.log_std_bounds)
++    restrict_entropy(runner.agent, agent_cfg.get("entropy_action_dims") or {})
+ 
+     start_time = time.time()
+     runner.run()
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/__init__.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/__init__.py
+index ff5b783..10ea4f4 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/__init__.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/__init__.py
+@@ -1,21 +1,24 @@
+ """Two-agent loco-manipulation on the H1-2, MAPPO via skrl: the lower body walks on a velocity command, the upper body
+ tracks a wrist pose per arm, and each gets a share of the other's task reward. LocoManip-Marl-Paper-v0 is the paper's
+ task (locomanip_marl_env_cfg.py); LocoManip-LegsOnly-v0 and LocoManip-ArmsOnly-v0 are that task with one agent's side
+-switched off."""
++switched off. LocoManip-WholeBody-v0 is the paper's monolithic baseline: one agent for all 26 joints on the same
++task (whole_body_env_cfg.py)."""
+ 
+ import gymnasium as gym
+ 
+ from . import agents
+ 
+-for _id, _cfg in (("LocoManip-Marl-Paper-v0", "locomanip_marl_env_cfg:LocoManipMarlEnvCfg"),
+-                  ("LocoManip-LegsOnly-v0", "legs_only_env_cfg:LegsOnlyEnvCfg"),
+-                  ("LocoManip-ArmsOnly-v0", "arms_only_env_cfg:ArmsOnlyEnvCfg")):
++for _id, _cfg, _agent_cfg in (
++        ("LocoManip-Marl-Paper-v0", "locomanip_marl_env_cfg:LocoManipMarlEnvCfg", "skrl_mappo_cfg.yaml"),
++        ("LocoManip-LegsOnly-v0", "legs_only_env_cfg:LegsOnlyEnvCfg", "skrl_mappo_cfg.yaml"),
++        ("LocoManip-ArmsOnly-v0", "arms_only_env_cfg:ArmsOnlyEnvCfg", "skrl_mappo_cfg.yaml"),
++        ("LocoManip-WholeBody-v0", "whole_body_env_cfg:WholeBodyEnvCfg", "skrl_mappo_wholebody_cfg.yaml")):
+     gym.register(
+         id=_id,
+         entry_point=f"{__name__}.locomanip_marl_env:LocoManipMarlEnv",
+         disable_env_checker=True,
+         kwargs={
+             "env_cfg_entry_point": f"{__name__}.{_cfg}",
+-            "skrl_mappo_cfg_entry_point": f"{agents.__name__}:skrl_mappo_cfg.yaml",
++            "skrl_mappo_cfg_entry_point": f"{agents.__name__}:{_agent_cfg}",
+         },
+     )
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
+index 2309383..91e2406 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
+@@ -7,10 +7,11 @@ them onto the per-agent dicts:
+                   with cfg.action_delay_range each env's joint targets reach the robot that many physics substeps late,
+                   with cfg.encoder_offset_rad less each env's encoder offsets (joint_noise.py)
+     observations: agent -> its observation group; the env state is the `critic` group
+-    rewards:      agent -> its own RewardManager, floored at 0, plus termination_penalty on terminating steps and
+-                  golem_estop_penalty on the step a GOLEM e-stop trip starts, plus lambda_i x the other agent's task
+-                  terms (cfg.reward_share_terms, floored at 0); the per-agent streams go to the learner in
+-                  extras["reward_share"]
++    rewards:      body (legs, arms) -> its own RewardManager, floored at 0, plus termination_penalty on terminating
++                  steps and golem_estop_penalty on the step a GOLEM e-stop trip starts, plus lambda_i x the other
++                  body's task terms (cfg.reward_share_terms, floored at 0); the per-body streams go to the learner in
++                  extras["reward_share"]. An agent's reward is the sum of its bodies' (cfg.agent_bodies): one body
++                  each in the two-agent tasks, both for the whole-body agent
+     dones:        one TerminationManager, shared (one body, one episode)
+ 
+ Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms stay at rest until
+@@ -70,8 +71,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
+         print("[INFO] Observation Manager:", self.observation_manager)
+         self.termination_manager = TerminationManager(self.cfg.terminations, self)
+         print("[INFO] Termination Manager: ", self.termination_manager)
++        # the bodies whose rewards the agents get, in possible_agents order (cfg.agent_bodies)
++        self.bodies = [body for agent in self.cfg.possible_agents for body in self.cfg.agent_bodies[agent]]
+         self.reward_managers = {
+-            agent: RewardManager(getattr(self.cfg.rewards, agent), self) for agent in self.cfg.possible_agents
++            body: RewardManager(getattr(self.cfg.rewards, body), self) for body in self.bodies
+         }
+         for agent, manager in self.reward_managers.items():
+             print(f"[INFO] Reward Manager ({agent}): ", manager)
+@@ -103,9 +106,9 @@ class LocoManipMarlEnv(DirectMARLEnv):
+         # this step's GOLEM e-stop trips (mdp.golem_estop) and the last step's, for the penalty on a trip's first step
+         self.golem_tripped = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+         self._golem_tripped_prev = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+-        # the same per agent: the envs where one of its own joints tripped (the torso is both's)
+-        self.golem_tripped_by = {agent: torch.zeros_like(self.golem_tripped) for agent in self.cfg.possible_agents}
+-        self._golem_tripped_by_prev = {agent: torch.zeros_like(self.golem_tripped) for agent in self.cfg.possible_agents}
++        # the same per body: the envs where one of its own joints tripped (the torso is both's)
++        self.golem_tripped_by = {body: torch.zeros_like(self.golem_tripped) for body in self.bodies}
++        self._golem_tripped_by_prev = {body: torch.zeros_like(self.golem_tripped) for body in self.bodies}
+ 
+         group_dims = self.observation_manager.group_obs_dim
+         self.cfg.observation_spaces = {agent: group_dims[agent][0] for agent in self.cfg.possible_agents}
+@@ -230,8 +233,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
+ 
+     def _get_rewards(self) -> dict[str, torch.Tensor]:
+         terminated = self.termination_manager.terminated.float()
+-        # a GOLEM e-stop trip costs the agent whose joint tripped golem_estop_penalty once, on its first step, after the
+-        # floor as a fall's penalty does. The other agent pays nothing for it
++        # a GOLEM e-stop trip costs the body whose joint tripped golem_estop_penalty once, on its first step, after the
++        # floor as a fall's penalty does. The other body pays nothing for it
+         new_trip = self.golem_tripped & ~self._golem_tripped_prev
+         self._golem_tripped_prev = self.golem_tripped.clone()
+         self.golem_log["Safety/trip_starts"] = new_trip.float().mean()
+@@ -254,16 +257,17 @@ class LocoManipMarlEnv(DirectMARLEnv):
+             ids = self._share_terms[agent]
+             track[agent] = (manager._step_reward[:, ids].sum(dim=1) * self.step_dt).clamp(min=0.0)
+         # this episode's lambdas: read before the auto-reset, which draws the next episode's on a done step
+-        lam = {agent: self.effective_lambda(agent) for agent in self.cfg.possible_agents}
+-        rewards = {}
+-        for agent in self.cfg.possible_agents:
+-            other = self._share_other[agent]
+-            rewards[agent] = own[agent] + lam[agent] * track[other]
+-            self._share_sums[f"tracking/{agent}"] += track[agent]
+-            self._share_sums[f"{agent}/share_of_{other}_tracking"] += lam[agent] * track[other]
+-        # for the learner (recurrent.RewardShareMAPPO): R_i = own_i + lambda_i track_j, per agent
++        lam = {body: self.effective_lambda(body) for body in self.bodies}
++        body_rewards = {}
++        for body in self.bodies:
++            other = self._share_other[body]
++            body_rewards[body] = own[body] + lam[body] * track[other]
++            self._share_sums[f"tracking/{body}"] += track[body]
++            self._share_sums[f"{body}/share_of_{other}_tracking"] += lam[body] * track[other]
++        # for the learner (recurrent.RewardShareMAPPO): R_i = own_i + lambda_i track_j, per body
+         self.extras.setdefault("reward_share", {}).update(own=own, track=track, **{"lambda": lam})
+-        return rewards
++        return {agent: sum(body_rewards[body] for body in self.cfg.agent_bodies[agent])
++                for agent in self.cfg.possible_agents}
+ 
+     def _get_observations(self) -> dict[str, torch.Tensor]:
+         # the last substep's IMU sample (after a reset, the refreshed reading the model restarts from)
+@@ -275,7 +279,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
+         self.command_manager.compute(dt=self.step_dt)
+         # the lambdas of the state observed now (after a reset: the new episode's), for the learner's last values
+         self.extras.setdefault("reward_share", {})["lambda_next"] = {
+-            agent: self.effective_lambda(agent) for agent in self.cfg.possible_agents}
++            body: self.effective_lambda(body) for body in self.bodies}
+         groups = list(self.cfg.possible_agents) + ["critic"]
+         self._obs_buf = {g: self.observation_manager.compute_group(g) for g in groups}
+         self.extras.setdefault("log", {}).update(self._warm_start_log)
+@@ -328,8 +332,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
+             total[env_ids] = 0.0
+         log.update(self.curriculum_manager.reset(env_ids))
+         log.update(self.command_manager.reset(env_ids))
+-        for agent in self.cfg.possible_agents:  # the new episodes' draws
+-            log[f"RewardShare/lambda_{agent}"] = self.reward_share.lambda_of(agent)[env_ids].mean()
++        for body in self.bodies:  # the new episodes' draws
++            log[f"RewardShare/lambda_{body}"] = self.reward_share.lambda_of(body)[env_ids].mean()
+         if self._prepose is not None:
+             log.update(self._hand_over(torch.as_tensor(env_ids, device=self.device)))
+         log.update(self.event_manager.reset(env_ids))
+@@ -340,23 +344,29 @@ class LocoManipMarlEnv(DirectMARLEnv):
+             for key, value in log.items()
+         }
+ 
+-    def effective_lambda(self, agent: str) -> torch.Tensor:
+-        """(num_envs,): the agent's lambda as its reward uses it: the drawn one (which it observes), times the arm
+-        goals' ramp (0 through the warm start, then 0 -> 1; 1 outside training) for the agents in
++    def effective_lambda(self, body: str) -> torch.Tensor:
++        """(num_envs,): the body's lambda as its reward uses it: the drawn one (which its agent observes), times the
++        arm goals' ramp (0 through the warm start, then 0 -> 1; 1 outside training) for the bodies in
+         cfg.reward_share_ramp_agents."""
+-        lam = self.reward_share.lambda_of(agent).clone()
+-        if agent in self.cfg.reward_share_ramp_agents:
++        lam = self.reward_share.lambda_of(body).clone()
++        if body in self.cfg.reward_share_ramp_agents:
+             lam *= self._arm_command.goal_ramp
+         return lam
+ 
++    @property
++    def shares_rewards(self) -> bool:
++        """Whether the learner is the reward share's (recurrent.RewardShareMAPPO, two-head critics): one agent per
++        body. The whole-body agent's bodies have their lambdas pinned at 0 and a plain critic."""
++        return all(len(self.cfg.agent_bodies[agent]) == 1 for agent in self.cfg.possible_agents)
++
+     def _init_reward_share(self):
+-        """Each agent's reward adds its lambda (mdp.RewardShareCommand) times the other agent's task terms
++        """Each body's reward adds its lambda (mdp.RewardShareCommand) times the other body's task terms
+         (cfg.reward_share_terms, in the other's own reward manager): here, the terms' indices and the episode sums
+         logged at resets."""
+         self.reward_share = self.command_manager.get_term("reward_share")
+-        agents = list(self.cfg.possible_agents)
++        agents = list(self.bodies)
+         if len(agents) != 2:
+-            raise ValueError(f"the reward share is between two agents, not {agents}")
++            raise ValueError(f"the reward share is between two bodies, not {agents}")
+         self._share_other = {agents[0]: agents[1], agents[1]: agents[0]}
+         self._share_terms = {}
+         for agent in agents:
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py
+index 75c18df..054d2bd 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py
+@@ -11,9 +11,10 @@ with lambda_legs and lambda_arms drawn per episode and observed (mdp.RewardShare
+ agent (recurrent.RewardShareMAPPO). The legs see the wrist goals, their only direct cue to a goal's height; their
+ reward has no pelvis-height term, so they may crouch or rise for a goal.
+ 
+-Training starts with the arms at rest (their base controller alone, no arm goals) until the legs follow their
+-commands (LocoManipMarlEnv._sport_gate, warm_start_*); then the arm goals and the arms' residual ramp in. The arm
+-goals follow a curriculum of height offsets on world-fixed goals (mdp.ArmTargetsCommand).
++Training starts with the arm goals tracked by the arms' base controller alone (the residual at 0, the goal curriculum
++at level 1; ArmTargetsCommandCfg.warm_start_goals) until the legs follow their commands (LocoManipMarlEnv._sport_gate,
++warm_start_*); then the arms' residual and the legs' share ramp in and the goal curriculum of height offsets starts
++(mdp.ArmTargetsCommand).
+ 
+ The robot side copies Unitree's sport mode where it can (assets/h1_2.py): its PD gains with matched action scales, its
+ stance, its 0.5 s command low-pass and 0.70 s stride. The policy runs at 100 Hz over 500 Hz physics with an explicit
+@@ -590,7 +591,8 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
+ 
+     # -- training
+     training: bool = True
+-    """Training: the warm start holds the arm goals and the arms' residual back until the legs follow their commands,
++    """Training: the warm start holds the arms' residual (and the goal curriculum) back until the legs follow their
++    commands,
+     and the curriculum state is saved under <log_dir>/curriculum. False (evaluation): both from the start."""
+     state_checkpoint_path: str | None = None
+     """A saved curriculum state to start from (the scripts fill it in from an skrl checkpoint)."""
+@@ -599,10 +601,11 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
+     interval: a checkpoint evaluated with another step's curriculum state is not the policy that was trained."""
+     goal_bonus: float = 5.0
+     """Paid once per reached arm goal (sync_derived sets rewards.arms.goal_reached's per-second weight from it)."""
+-    # The warm start: while training, the arms stay at rest (no arm goals, no residual) until the legs' tracking
++    # The warm start: while training, the arms track their goals on the base controller alone (no residual) until the
++    # legs' tracking
+     # metrics on training's own commands (ModalVelocityCommand.sport_metrics, sampled actions) are within these
+     # thresholds, warm_start_sport_checks checks in a row warm_start_sport_every steps apart; or at
+-    # warm_start_deadline_steps (0: none). Then the arm goals and the arms' residual ramp in. While training,
++    # warm_start_deadline_steps (0: none). Then the arms' residual ramps in. While training,
+     # <log_dir>/warm_start_gate.yaml overrides any warm_start_* field (LocoManipMarlEnv._read_gate_overrides).
+     warm_start_max_lin_err: float = 0.15
+     """m/s: the mean linear velocity error."""
+@@ -632,6 +635,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
+     """Per agent, its log_std's [low, high] over the agent yaml's log_std_bounds (scripts/skrl/train.py)."""
+ 
+     agent_action_terms: dict[str, list[str]] = AGENT_ACTION_TERMS
++    agent_bodies: dict[str, list[str]] = {"legs": ["legs"], "arms": ["arms"]}
++    """Per agent, the bodies (rewards' groups: legs, arms) whose rewards it gets, summed. One each here; the whole-body
++    agent (whole_body_env_cfg.py) gets both."""
+     clip_actions: float = CLIP_ACTIONS
+     termination_penalty: float = -20.0
+     """Added to both agents' rewards on a step that ends in a fall, after the floor at 0."""
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py
+index 1fc2a30..a98ea08 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py
+@@ -387,10 +387,18 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
+ class ArmTargetsCommand(CommandTerm):
+     """Per env, a wrist pose per arm in the pelvis frame: an arm goal, or each wrist's rest pose.
+ 
+-    **Events.** Reset or the timer running out. Once goals_enabled (the env sets it when its warm start ends), the
+-    next command is an arm goal with probability arm_goal_prob, lasting resampling_time_range; otherwise each wrist's
+-    rest pose (the wrist pose at the default joint angles) for rest_time_range. The velocity command runs on its own
+-    timer: the robot may be asked to reach while it walks.
++    **Events.** Reset or the timer running out. Once goals are drawn (goals_drawn: from the start with
++    warm_start_goals, else once goals_enabled, which the env sets when its warm start ends), the next command is an
++    arm goal with probability arm_goal_prob, lasting resampling_time_range; otherwise each wrist's rest pose (the
++    wrist pose at the default joint angles) for rest_time_range. The velocity command runs on its own timer: the
++    robot may be asked to reach while it walks.
++
++    **Warm start.** With warm_start_goals the arm goals run through the warm start too, tracked by the arms' base
++    controller alone (mdp.IKPostureArmAction's residual ramps on goal_ramp, 0 until the warm start ends), at level 1
++    of the goal curriculum (it moves only after). So the actors' observation scalers see the wrist goals and the arm
++    joints move before the residual starts: fit on the arms at rest, the legs' scaler had a spread of 0.1 mm for the
++    wrist goals and ~0.01 rad for the arm joints, and when the goals started those inputs saturated and the legs
++    fell.
+ 
+     **Goals.** Each arm's goal is drawn by rejection sampling (ArmKinematics.sample_reachable): the wrist position
+     uniform in goal_box (the standing pelvis's frame, y mirrored for the right arm) with its lower z bound
+@@ -722,7 +730,7 @@ class ArmTargetsCommand(CommandTerm):
+         self.invalidate_errors()
+         env_ids = torch.as_tensor(env_ids, device=self.device)
+         n = len(env_ids)
+-        arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & self.goals_enabled
++        arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & self.goals_drawn
+         self.arm_mode[env_ids] = arm_goal
+         self.goal_best_error[env_ids] = float("inf")
+         self.goal_reached[env_ids] = False
+@@ -834,12 +842,19 @@ class ArmTargetsCommand(CommandTerm):
+                       damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight)
+         return q.to(self.seed_q.dtype)
+ 
++    @property
++    def goals_drawn(self) -> bool:
++        """Arm goals are drawn: from the start with cfg.warm_start_goals, else once the warm start ends."""
++        return self.goals_enabled or self.cfg.warm_start_goals
++
+     @property
+     def arm_goal_prob(self) -> float:
+-        """The share of commands that are arm goals: cfg.arm_goal_prob, ramped linearly from cfg.arm_goal_ramp_start
+-        (or arm_goal_prob, if lower) over cfg.arm_goal_ramp_steps env steps after the warm start ends (outside
+-        training, or resumed: no ramp)."""
++        """The share of commands that are arm goals: cfg.arm_goal_prob, from the start with cfg.warm_start_goals; else
++        ramped linearly from cfg.arm_goal_ramp_start (or arm_goal_prob, if lower) over cfg.arm_goal_ramp_steps env steps
++        after the warm start ends (outside training, or resumed: no ramp)."""
+         cfg = self.cfg
++        if cfg.warm_start_goals:
++            return cfg.arm_goal_prob
+         start = min(cfg.arm_goal_ramp_start, cfg.arm_goal_prob)
+         return start + self.goal_ramp * (cfg.arm_goal_prob - start)
+ 
+@@ -900,7 +915,7 @@ class ArmTargetsCommand(CommandTerm):
+                          "Curriculum/arm_reach_share_needs_legs": share[1] if n[1] > 0 else float("nan"),
+                          "Curriculum/arm_reach_share_in_reach": share[2],
+                          "Curriculum/arm_needs_legs_goal_share": float(n[1] / n[0])}
+-        if cfg.curriculum and not cfg.curriculum_fixed_level:
++        if cfg.curriculum and not cfg.curriculum_fixed_level and self.goals_enabled:  # level 1 through the warm start
+             if share[0] >= cfg.curriculum_up and self.level < cfg.curriculum_levels:
+                 self.level += 1
+             elif share[0] < cfg.curriculum_down and self.level > 1:
+@@ -961,10 +976,13 @@ class ArmTargetsCommandCfg(CommandTermCfg):
+     # -- commands
+     arm_goal_prob: float = 1.0
+     """Once goals are enabled, the share of commands that are arm goals; the others are the rest pose."""
++    warm_start_goals: bool = True
++    """Arm goals through the warm start, on the arms' base controller alone, at the goal curriculum's level 1 (class
++    doc, Warm start); False: the rest pose until the warm start ends, then the arm-goal share's ramp."""
+     arm_goal_ramp_start: float = 0.1
+     arm_goal_ramp_steps: int = 20000
+-    """Policy steps (200 s at 100 Hz): after the warm start the arm-goal share ramps from arm_goal_ramp_start to
+-    arm_goal_prob over these, and the arms' residual from 0 to its full gain; 0: at once."""
++    """Policy steps (200 s at 100 Hz): after the warm start the arms' residual ramps from 0 to its full gain over
++    these, and without warm_start_goals the arm-goal share from arm_goal_ramp_start to arm_goal_prob; 0: at once."""
+     rest_time_range: tuple[float, float] = (4.0, 8.0)
+     """s: how long a rest pose that is not an arm goal lasts."""
+     rest_goal_prob: float = 0.1
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/rewards.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/rewards.py
+index 2522f7e..3a04d64 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/rewards.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/rewards.py
+@@ -83,9 +83,12 @@ def ang_vel_xy_standing_l2(env: ManagerBasedRLEnv, command_name: str) -> torch.T
+ 
+ 
+ def action_beyond_clip(env, agent: str, action_name: str, clip: float) -> torch.Tensor:
+-    """How far the agent's raw actions for action_name's joints are beyond the env's clip, plus what that action
+-    term's position bound cut off, summed over its joints (action units). Nothing else pulls a policy mean back once
+-    it drifts past the clip."""
++    """How far the raw actions for action_name's joints are beyond the env's clip, plus what that action term's
++    position bound cut off, summed over its joints (action units). Nothing else pulls a policy mean back once it drifts
++    past the clip. The actions are those of the agent that drives action_name (cfg.agent_action_terms): `agent` in the
++    two-agent tasks, the whole-body agent in its task."""
++    if action_name not in env.cfg.agent_action_terms.get(agent, []):
++        agent = next(a for a, terms in env.cfg.agent_action_terms.items() if action_name in terms)
+     start = 0
+     for name in env.cfg.agent_action_terms[agent]:
+         dim = env.action_manager.get_term(name).action_dim
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/recurrent.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/recurrent.py
+index bdabeec..a88fcf3 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/recurrent.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/recurrent.py
+@@ -30,7 +30,7 @@ from skrl.resources.schedulers.torch import KLAdaptiveLR
+ from skrl.utils.runner.torch import Runner
+ 
+ __all__ = ["LSTMGaussianPolicy", "MarlRunner", "MultiHeadValue", "RecurrentMAPPO", "RewardShareMAPPO",
+-           "reward_share_streams", "reward_share_targets"]
++           "per_action_dims", "reward_share_streams", "reward_share_targets"]
+ 
+ _ACTIVATIONS = {"elu": nn.ELU, "relu": nn.ReLU, "tanh": nn.Tanh}
+ 
+@@ -543,6 +543,24 @@ class RewardShareMAPPO(RecurrentMAPPO):
+     reward_share = True
+ 
+ 
++def _log_std_bounds(spec) -> tuple:
++    """(low, high) from [low, high], or (low, high) tensors from runs [[low, high, count], ...]."""
++    if isinstance(spec[0], (list, tuple)):
++        low = [float(lo) for lo, _, count in spec for _ in range(int(count))]
++        high = [float(hi) for _, hi, count in spec for _ in range(int(count))]
++        return torch.tensor(low), torch.tensor(high)
++    low, high = spec
++    return float(low), float(high)
++
++
++def per_action_dims(spec, size: int) -> list:
++    """One value per action dimension from runs [[value, count], ...] in action order."""
++    values = [value for value, count in spec for _ in range(int(count))]
++    if len(values) != size:
++        raise ValueError(f"runs {spec} cover {len(values)} action dimensions, the policy has {size}")
++    return values
++
++
+ class MarlRunner(Runner):
+     """skrl's Runner; with models.policy.rnn ({hidden_size, num_layers, skip_observations}) in the cfg, the policies are
+     LSTMGaussianPolicy (the MLP after the LSTM from models.policy.network[0]) and the agent RecurrentMAPPO. For an env
+@@ -550,21 +568,24 @@ class MarlRunner(Runner):
+     critics MultiHeadValue with two outputs (models.value.network[0]'s layers).
+ 
+     log_std_bounds: per agent, its log std's (low, high): the cfg's log_std_bounds, then the env cfg's
+-    policy_log_std_bounds over them (agents in neither: models.policy's). The models clamp their log std in the
+-    forward pass at models.policy's bounds, one pair for all agents, so those are widened here to hold every agent's:
+-    with them left at the yaml's -3.0, an agent given a lower floor never got below it. scripts/skrl/train.py keeps
+-    each agent's parameter inside its own pair."""
++    policy_log_std_bounds over them (agents in neither: models.policy's). A bound may also be given per run of action
++    dimensions, [[low, high, count], ...] in action order (the whole-body agent's legs then arms); it is kept as
++    (low, high) tensors over the actions. The models clamp their log std in the forward pass at models.policy's
++    bounds, one pair for all agents, so those are widened here to hold every agent's: with them left at the yaml's
++    -3.0, an agent given a lower floor never got below it. scripts/skrl/train.py keeps each agent's parameter inside
++    its own bounds."""
+ 
+     def __init__(self, env, cfg: dict, **kwargs):
+         policy = cfg["models"]["policy"]
+         self._rnn_cfg = policy.get("rnn")
+         bounds = {uid: (policy["min_log_std"], policy["max_log_std"]) for uid in env.possible_agents}
+         per_agent = {**(cfg.get("log_std_bounds") or {}), **getattr(env.unwrapped.cfg, "policy_log_std_bounds", {})}
+-        bounds.update({uid: (float(low), float(high)) for uid, (low, high) in per_agent.items()})
++        bounds.update({uid: _log_std_bounds(spec) for uid, spec in per_agent.items()})
+         self.log_std_bounds = bounds
+-        policy["min_log_std"] = min(low for low, _ in bounds.values())
+-        policy["max_log_std"] = max(high for _, high in bounds.values())
+-        self._reward_share = getattr(env.unwrapped, "reward_share", None) is not None
++        policy["min_log_std"] = min(float(torch.as_tensor(low).min()) for low, _ in bounds.values())
++        policy["max_log_std"] = max(float(torch.as_tensor(high).max()) for _, high in bounds.values())
++        self._reward_share = (getattr(env.unwrapped, "reward_share", None) is not None
++                              and getattr(env.unwrapped, "shares_rewards", True))
+         if self._reward_share and not self._rnn_cfg:
+             raise NotImplementedError("the reward share is implemented for the recurrent actors only")
+         super().__init__(env, cfg, **kwargs)

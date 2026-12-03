@@ -106,14 +106,26 @@ def command_edges(settings: dict) -> tuple[float, float, float]:
 
 
 def make_sim(settings, legs_export, arms_export, plant, pinned=False, hold_zero=False, share=None) -> MarlMujoco:
-    """The sim with the exports' actors (None: that body has no policy) and each agent's lambda (share)."""
-    actors = {}
-    if legs_export is not None:
-        actors["legs"] = actor(legs_export, "legs")
-    if arms_export is not None:
-        actors["arms"] = actor(arms_export, "arms")
+    """The sim with the exports' actors (None: that body has no policy) and each agent's lambda (share). A whole-body
+    export (whole.pt) drives the bodies it is passed for: as --legs, --arms or both (the same export)."""
+    from pathlib import Path
+
+    legs_export = Path(legs_export) if legs_export is not None else None
+    arms_export = Path(arms_export) if arms_export is not None else None
+    actors, drives = {}, ("legs", "arms")
+    export = legs_export or arms_export
+    if export is not None and (export / "whole.pt").is_file():  # one actor for both bodies (MarlMujoco.step)
+        if legs_export is not None and arms_export is not None and legs_export.resolve() != arms_export.resolve():
+            raise SystemExit(f"{export}: a whole-body actor; pass its checkpoint as both --legs and --arms")
+        actors["whole"] = actor(export, "whole")
+        drives = tuple(b for b, e in (("legs", legs_export), ("arms", arms_export)) if e is not None)
+    else:
+        if legs_export is not None:
+            actors["legs"] = actor(legs_export, "legs")
+        if arms_export is not None:
+            actors["arms"] = actor(arms_export, "arms")
     sim = MarlMujoco(actors, settings, physics=plant, model=pinned_model() if pinned else None, pinned=pinned,
-                     arms_hold_zero=hold_zero)
+                     arms_hold_zero=hold_zero, whole_drives=drives)
     sim.set_reward_share(**reward_share(settings, share))
     return sim
 

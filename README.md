@@ -42,6 +42,9 @@ package.
   steps and the goal curriculum starts.
   The upper-body actor is not updated through the warm start (its residual has no gain yet; its critic is trained
   throughout) and trains from the gate on.
+  The arms move from the first step so that the actors' observation scalers see the wrist goals and the arm
+  joints move (`warm_start_goals`; with the arms held at rest the legs' scaler saturated when the goals started,
+  and the runs collapsed).
   `<run>/warm_start_gate.yaml` changes the thresholds without a restart; TensorBoard shows the metrics under
   `Metrics/sport/`.
 - **Simulation.** 4096 envs on flat ground, 500 Hz physics, 100 Hz policies, an explicit PD at the built-in
@@ -52,15 +55,22 @@ package.
 `LocoManip-LegsOnly-v0` and `LocoManip-ArmsOnly-v0` are the same task with one agent's side switched off: the legs
 with the arms at rest and no reward share; the arms on a pinned pelvis with no curriculum (the standing reach only).
 
+`LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`, `agents/skrl_mappo_wholebody_cfg.yaml`) is the paper's monolithic
+baseline: one agent for all 26 joints on the same task, warm start included. It observes both agents' observations
+combined (no lambdas), its 26 actions are interpreted as the legs' then the arms', and its reward is the sum of both
+bodies' rewards with both lambdas at 0. Its network is each player's (an LSTM of 64, [256, 128, 64]); the legs' and
+the arms' std bounds, initial std and entropy bonus carry over per action dimension.
+
 ## Layout
 
 - `source/locomanipulation_game/locomanipulation_game/`
   - `assets/h1_2.py`: the robot: names, stance, PD actuators and their matched action scales.
   - `data/sport_gait_reference.npz`: the built-in controller's leg swing by gait phase and command (the legs'
     sport_gait term, off in the paper task).
-  - `tasks/locomanip_marl/`: the three tasks, on one env.
+  - `tasks/locomanip_marl/`: the four tasks, on one env.
     - `locomanip_marl_env_cfg.py`: the paper task, everything configurable; `legs_only_env_cfg.py`,
-      `arms_only_env_cfg.py`: its two halves; `scene_cfg.py`: the scene.
+      `arms_only_env_cfg.py`: its two halves; `whole_body_env_cfg.py`: the whole-body baseline; `scene_cfg.py`: the
+      scene.
     - `locomanip_marl_env.py`: a DirectMARLEnv that runs Isaac Lab's managers, the reward share and the warm start.
     - `mdp/`: commands (velocity, wrist goals, reward-share weights), actions, observations, rewards, events,
       terminations; `mdp/arm_kinematics.py`: the arms' kinematics, goal sampling and self-collision.
@@ -86,7 +96,7 @@ git submodule update --init --recursive   # third_party/CL_Assets: the robot's U
 git lfs pull                              # the *.pt files (paper_results/'s checkpoints and goal pools)
 conda activate env_isaaclab
 pip install -e source/locomanipulation_game
-python scripts/list_envs.py               # ours: the three ids that start with LocoManip-
+python scripts/list_envs.py               # ours: the four ids that start with LocoManip-
 ```
 
 The MuJoCo evaluations and the deploy gate's CPU checks run in a second python with mujoco, torch, numpy, scipy,
@@ -97,7 +107,8 @@ pyyaml, matplotlib and tensorboard. The gate's GOLEM run needs GOLEM (`~/GOLEM`)
 ```bash
 # one run from scratch: 200,016 policy steps per env (4167 updates of 48) and a checkpoint every 9,600, the defaults
 python scripts/skrl/train.py --headless --name <name> --seed 42
-# one agent's half: --task LocoManip-LegsOnly-v0 or --task LocoManip-ArmsOnly-v0
+# one agent's half: --task LocoManip-LegsOnly-v0 or --task LocoManip-ArmsOnly-v0; the whole-body baseline:
+# --task LocoManip-WholeBody-v0 (the MuJoCo evals take its checkpoint as --legs and --arms; evals.paper.run with --lambdas 0)
 # a fixed lambda: env.commands.reward_share.lambda_legs_range=[0.5,0.5] env.commands.reward_share.lambda_arms_range=[0.5,0.5]
 # train, score, export and check each seed (its own default: 12,500 updates, 600k steps; ITERATIONS=4167 for 200k)
 bash scripts/train_candidate.sh <name> 42 43

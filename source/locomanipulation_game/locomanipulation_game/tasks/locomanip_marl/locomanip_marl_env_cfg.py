@@ -638,6 +638,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """Per agent, its log_std's [low, high] over the agent yaml's log_std_bounds (scripts/skrl/train.py)."""
 
     agent_action_terms: dict[str, list[str]] = AGENT_ACTION_TERMS
+    agent_bodies: dict[str, list[str]] = {"legs": ["legs"], "arms": ["arms"]}
+    """Per agent, the bodies (rewards' groups: legs, arms) whose rewards it gets, summed. One each here; the whole-body
+    agent (whole_body_env_cfg.py) gets both."""
     clip_actions: float = CLIP_ACTIONS
     termination_penalty: float = -20.0
     """Added to both agents' rewards on a step that ends in a fall, after the floor at 0."""

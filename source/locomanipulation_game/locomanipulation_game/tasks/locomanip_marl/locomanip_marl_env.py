@@ -7,10 +7,11 @@ them onto the per-agent dicts:
                   with cfg.action_delay_range each env's joint targets reach the robot that many physics substeps late,
                   with cfg.encoder_offset_rad less each env's encoder offsets (joint_noise.py)
     observations: agent -> its observation group; the env state is the `critic` group
-    rewards:      agent -> its own RewardManager, floored at 0, plus termination_penalty on terminating steps and
-                  golem_estop_penalty on the step a GOLEM e-stop trip starts, plus lambda_i x the other agent's task
-                  terms (cfg.reward_share_terms, floored at 0); the per-agent streams go to the learner in
-                  extras["reward_share"]
+    rewards:      body (legs, arms) -> its own RewardManager, floored at 0, plus termination_penalty on terminating
+                  steps and golem_estop_penalty on the step a GOLEM e-stop trip starts, plus lambda_i x the other
+                  body's task terms (cfg.reward_share_terms, floored at 0); the per-body streams go to the learner in
+                  extras["reward_share"]. An agent's reward is the sum of its bodies' (cfg.agent_bodies): one body
+                  each in the two-agent tasks, both for the whole-body agent
     dones:        one TerminationManager, shared (one body, one episode)
 
 Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms follow their
@@ -72,8 +73,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
         print("[INFO] Observation Manager:", self.observation_manager)
         self.termination_manager = TerminationManager(self.cfg.terminations, self)
         print("[INFO] Termination Manager: ", self.termination_manager)
+        # the bodies whose rewards the agents get, in possible_agents order (cfg.agent_bodies)
+        self.bodies = [body for agent in self.cfg.possible_agents for body in self.cfg.agent_bodies[agent]]
         self.reward_managers = {
-            agent: RewardManager(getattr(self.cfg.rewards, agent), self) for agent in self.cfg.possible_agents
+            body: RewardManager(getattr(self.cfg.rewards, body), self) for body in self.bodies
         }
         for agent, manager in self.reward_managers.items():
             print(f"[INFO] Reward Manager ({agent}): ", manager)
@@ -101,9 +104,9 @@ class LocoManipMarlEnv(DirectMARLEnv):
         # this step's GOLEM e-stop trips (mdp.golem_estop) and the last step's, for the penalty on a trip's first step
         self.golem_tripped = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._golem_tripped_prev = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        # the same per agent: the envs where one of its own joints tripped (the torso is both's)
-        self.golem_tripped_by = {agent: torch.zeros_like(self.golem_tripped) for agent in self.cfg.possible_agents}
-        self._golem_tripped_by_prev = {agent: torch.zeros_like(self.golem_tripped) for agent in self.cfg.possible_agents}
+        # the same per body: the envs where one of its own joints tripped (the torso is both's)
+        self.golem_tripped_by = {body: torch.zeros_like(self.golem_tripped) for body in self.bodies}
+        self._golem_tripped_by_prev = {body: torch.zeros_like(self.golem_tripped) for body in self.bodies}
 
         group_dims = self.observation_manager.group_obs_dim
         self.cfg.observation_spaces = {agent: group_dims[agent][0] for agent in self.cfg.possible_agents}
@@ -228,8 +231,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
 
     def _get_rewards(self) -> dict[str, torch.Tensor]:
         terminated = self.termination_manager.terminated.float()
-        # a GOLEM e-stop trip costs the agent whose joint tripped golem_estop_penalty once, on its first step, after the
-        # floor as a fall's penalty does. The other agent pays nothing for it
+        # a GOLEM e-stop trip costs the body whose joint tripped golem_estop_penalty once, on its first step, after the
+        # floor as a fall's penalty does. The other body pays nothing for it
         new_trip = self.golem_tripped & ~self._golem_tripped_prev
         self._golem_tripped_prev = self.golem_tripped.clone()
         self.golem_log["Safety/trip_starts"] = new_trip.float().mean()
@@ -252,16 +255,17 @@ class LocoManipMarlEnv(DirectMARLEnv):
             ids = self._share_terms[agent]
             track[agent] = (manager._step_reward[:, ids].sum(dim=1) * self.step_dt).clamp(min=0.0)
         # this episode's lambdas: read before the auto-reset, which draws the next episode's on a done step
-        lam = {agent: self.effective_lambda(agent) for agent in self.cfg.possible_agents}
-        rewards = {}
-        for agent in self.cfg.possible_agents:
-            other = self._share_other[agent]
-            rewards[agent] = own[agent] + lam[agent] * track[other]
-            self._share_sums[f"tracking/{agent}"] += track[agent]
-            self._share_sums[f"{agent}/share_of_{other}_tracking"] += lam[agent] * track[other]
-        # for the learner (recurrent.RewardShareMAPPO): R_i = own_i + lambda_i track_j, per agent
+        lam = {body: self.effective_lambda(body) for body in self.bodies}
+        body_rewards = {}
+        for body in self.bodies:
+            other = self._share_other[body]
+            body_rewards[body] = own[body] + lam[body] * track[other]
+            self._share_sums[f"tracking/{body}"] += track[body]
+            self._share_sums[f"{body}/share_of_{other}_tracking"] += lam[body] * track[other]
+        # for the learner (recurrent.RewardShareMAPPO): R_i = own_i + lambda_i track_j, per body
         self.extras.setdefault("reward_share", {}).update(own=own, track=track, **{"lambda": lam})
-        return rewards
+        return {agent: sum(body_rewards[body] for body in self.cfg.agent_bodies[agent])
+                for agent in self.cfg.possible_agents}
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
         # the last substep's IMU sample (after a reset, the refreshed reading the model restarts from)
@@ -273,7 +277,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         self.command_manager.compute(dt=self.step_dt)
         # the lambdas of the state observed now (after a reset: the new episode's), for the learner's last values
         self.extras.setdefault("reward_share", {})["lambda_next"] = {
-            agent: self.effective_lambda(agent) for agent in self.cfg.possible_agents}
+            body: self.effective_lambda(body) for body in self.bodies}
         groups = list(self.cfg.possible_agents) + ["critic"]
         self._obs_buf = {g: self.observation_manager.compute_group(g) for g in groups}
         self.extras.setdefault("log", {}).update(self._warm_start_log)
@@ -326,8 +330,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
             total[env_ids] = 0.0
         log.update(self.curriculum_manager.reset(env_ids))
         log.update(self.command_manager.reset(env_ids))
-        for agent in self.cfg.possible_agents:  # the new episodes' draws
-            log[f"RewardShare/lambda_{agent}"] = self.reward_share.lambda_of(agent)[env_ids].mean()
+        for body in self.bodies:  # the new episodes' draws
+            log[f"RewardShare/lambda_{body}"] = self.reward_share.lambda_of(body)[env_ids].mean()
         if self._prepose is not None:
             log.update(self._hand_over(torch.as_tensor(env_ids, device=self.device)))
         log.update(self.event_manager.reset(env_ids))
@@ -338,12 +342,12 @@ class LocoManipMarlEnv(DirectMARLEnv):
             for key, value in log.items()
         }
 
-    def effective_lambda(self, agent: str) -> torch.Tensor:
-        """(num_envs,): the agent's lambda as its reward uses it: the drawn one (which it observes), times the arm
-        goals' ramp (0 through the warm start, then 0 -> 1; 1 outside training) for the agents in
+    def effective_lambda(self, body: str) -> torch.Tensor:
+        """(num_envs,): the body's lambda as its reward uses it: the drawn one (which its agent observes), times the
+        arm goals' ramp (0 through the warm start, then 0 -> 1; 1 outside training) for the bodies in
         cfg.reward_share_ramp_agents."""
-        lam = self.reward_share.lambda_of(agent).clone()
-        if agent in self.cfg.reward_share_ramp_agents:
+        lam = self.reward_share.lambda_of(body).clone()
+        if body in self.cfg.reward_share_ramp_agents:
             lam *= self._arm_command.goal_ramp
         return lam
 
@@ -354,14 +358,20 @@ class LocoManipMarlEnv(DirectMARLEnv):
         return (self.cfg.training and agent in self.cfg.warm_start_frozen_policies
                 and not self._arm_command.goals_enabled)
 
+    @property
+    def shares_rewards(self) -> bool:
+        """Whether the learner is the reward share's (recurrent.RewardShareMAPPO, two-head critics): one agent per
+        body. The whole-body agent's bodies have their lambdas pinned at 0 and a plain critic."""
+        return all(len(self.cfg.agent_bodies[agent]) == 1 for agent in self.cfg.possible_agents)
+
     def _init_reward_share(self):
-        """Each agent's reward adds its lambda (mdp.RewardShareCommand) times the other agent's task terms
+        """Each body's reward adds its lambda (mdp.RewardShareCommand) times the other body's task terms
         (cfg.reward_share_terms, in the other's own reward manager): here, the terms' indices and the episode sums
         logged at resets."""
         self.reward_share = self.command_manager.get_term("reward_share")
-        agents = list(self.cfg.possible_agents)
+        agents = list(self.bodies)
         if len(agents) != 2:
-            raise ValueError(f"the reward share is between two agents, not {agents}")
+            raise ValueError(f"the reward share is between two bodies, not {agents}")
         self._share_other = {agents[0]: agents[1], agents[1]: agents[0]}
         self._share_terms = {}
         for agent in agents:

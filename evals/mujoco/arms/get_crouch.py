@@ -220,7 +220,7 @@ def header(res: dict) -> str:
                "not goal-dependent: the interval of the crouch gain includes 0")
     return (f"# Crouch test (mujoco): {res['run']} @ {res['step']}\n\n"
             f"{res['num_envs']} robots x {res['goals']} goals, {res['goal_s']:g} s each, standing still, goals"
-            f" balanced over the drops they need ({', '.join(f'{b['drop_m'] * 100:.0f}' for b in res['by_drop'])} cm),"
+            f" balanced over the drops they need ({', '.join('{:.0f}'.format(b['drop_m'] * 100) for b in res['by_drop'])} cm),"
             f" shuffled per robot; pelvis height = the mean over a goal's last {END_S:g} s; stance height"
             f" {res['stance_height_m']:.3f} m.\n"
             f"Legs: {res['other_policy']}. Plant {res['plant']}.\n"
