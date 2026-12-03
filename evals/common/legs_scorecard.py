@@ -227,12 +227,12 @@ def rows(res: dict) -> list[Row]:
         out.append(Row(sec, key, label, num(lag.get(key)), sport, target, sense))
     out += [Row(sec, "lin_err_p95", "Linear velocity error, p95 (m/s)", num(lag.get("lin_err_p95")), 0.221),
             Row(sec, "ang_err_p95", "Angular velocity error, p95 (rad/s)", num(lag.get("ang_err_p95")), 0.122)]
-    sec = "The command the policy sees (low-passed), the whole program: stride-mean velocity error; falls"
+    sec = "The command the policy sees, the whole program: stride-mean velocity error; falls"
     seen = res.get("command_tracking", {})
     falls, envs = num(res.get("falls")), num(res.get("num_envs"))
-    out += [Row(sec, "cmd_lin_err_mean", "Linear velocity error vs the low-passed command, mean (m/s)",
+    out += [Row(sec, "cmd_lin_err_mean", "Linear velocity error vs the command the policy sees, mean (m/s)",
                 num(seen.get("lin_err_mean"))),
-            Row(sec, "cmd_ang_err_mean", "Angular velocity error vs the low-passed command, mean (rad/s)",
+            Row(sec, "cmd_ang_err_mean", "Angular velocity error vs the command the policy sees, mean (rad/s)",
                 num(seen.get("ang_err_mean"))),
             Row(sec, "fall_rate", "Fall rate: envs that fell, share", num(res.get("fall_rate", falls / envs))),
             Row(sec, "falls", "Envs that fell", falls, digits=0)]

@@ -11,7 +11,7 @@ the feet HANG_LIFT off the ground, lowered onto its feet, the rope released; the
 Arms active: a goal every GOAL_EVERY_S, drawn as the task draws them (the arm command's frame markers: the goal, and
 the wrist's current frame). Arms alone: LocoManip-ArmsOnly-v0, the pelvis pinned, goals only. Both:
 LocoManip-Marl-Paper-v0 (evals/isaac/env.py checks the two runs fit), and the program ends with a squat goal: standing
-still, a world-fixed goal from the goal curriculum's last level that needs the pelvis lowered by at least
+still, a goal from the goal curriculum's last level that needs the pelvis lowered by at least
 |--squat_offset| (m; past the standing arms' reach) held SQUAT_S. The screen says each goal's frame and when it needs the legs. The env is the main run's (the
 legs' when given), its overrides replayed, nominal motors, mean actions.
 
@@ -144,7 +144,7 @@ def main(env_cfg, agent_cfg: dict):
     segs = program.segments(LEGS, full)
     dt = base.step_dt
     goal_at = set(int(round(t / dt)) for t in program.goal_times(segs, LEGS)) if ARMS else set()
-    squat_at = None  # the closing squat goal: world-fixed, lowered past the standing reach
+    squat_at = None  # the closing squat goal: lowered past the standing reach
     if LEGS and ARMS and args_cli.squat_offset != 0:
         start = program.duration(segs)
         segs.append(program.Segment(f"squat goal: {args_cli.squat_offset:+.2f} m, standing still", "squat", start,
@@ -172,12 +172,12 @@ def main(env_cfg, agent_cfg: dict):
                 arm._resample(ids)
                 goal_n += 1
             if k == squat_at:
-                # a world-flagged goal drawn while the command is still (the program's last stop) at the goal
+                # a goal drawn while the command is still (the program's last stop) at the goal
                 # curriculum's last level, drawn again until it needs a pelvis drop of at least |squat_offset| (at
-                # most curriculum_drop; 100 tries): the command places it, solves it and holds it fixed in the world
+                # most curriculum_drop; 100 tries): the command places it on the stance frame and solves it
                 c = arm.cfg
                 saved = (c.world_frame_prob, c.rest_goal_prob, arm.level)
-                c.world_frame_prob, c.rest_goal_prob, arm.level = 1.0, 0.0, c.curriculum_levels
+                c.world_frame_prob, c.rest_goal_prob, arm.level = 0.0, 0.0, c.curriculum_levels
                 need = min(abs(args_cli.squat_offset), c.curriculum_drop) - 1e-6
                 for _ in range(100):
                     arm._resample(ids)

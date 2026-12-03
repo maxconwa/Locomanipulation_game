@@ -22,8 +22,9 @@ NOMINAL_MOTORS = ["env.events.actuator_scales.params.gain_range=[1.0,1.0]",
 DEFAULTS = {
     ("isaac", "legs"): dict(num_envs=84, segments_per_env=6, seed=7, motors="nominal", actions="mean"),
     ("isaac", "arms"): dict(num_envs=64, goals=8, seed=7, motors="run", actions="mean", level=10),
-    ("mujoco", "legs"): dict(num_envs=84, segments_per_env=6, seed=7, plant="isaac", actions="mean"),
-    ("mujoco", "arms"): dict(num_envs=32, goals=8, seed=7, plant="isaac", actions="mean"),
+    # the paper's MuJoCo evaluations: 1000 commands (125 robots x 8) and 1000 goals per phase (125 robots x 8)
+    ("mujoco", "legs"): dict(num_envs=125, segments_per_env=8, seed=7, plant="isaac", actions="mean"),
+    ("mujoco", "arms"): dict(num_envs=125, goals=8, seed=7, plant="isaac", actions="mean"),
 }
 
 

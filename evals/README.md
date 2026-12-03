@@ -10,9 +10,11 @@ evals/
   common/    no simulator: the metric code, the scorecard format, the command programs, run discovery, plots
   isaac/     get_video.py, reward_share_sweep.py, env.py; legs/ and arms/: get_scorecard.py, get_plot.py
              (arms/ also get_height_plot.py)
-  mujoco/    get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py; sim.py (the policy loop in MuJoCo)
+  mujoco/    get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py (arms/ also get_crouch.py); sim.py (the
+             policy loop in MuJoCo)
   deploy/    gate.py + gate.yaml; golem/ (the run in GOLEM's sim); parity.py, stress_mujoco.py,
              test_sportmode_metrics.py
+  paper/     run.py (the paper's MuJoCo evaluations over the reward-share grid), report.py (its tables and figures)
 ```
 
 Results go to `logs/evals/<run folder>/<isaac|mujoco|deploy>/<legs|arms>/`.
@@ -43,13 +45,13 @@ scores it again.
 - **Legs.** The commands are the scripted segments (`common/legs_scorecard.py` `program`: steps, stick flicks, small
   commands) or, with `--training_commands` (suffix `_traincmd`), commands drawn as training draws them
   (`sampled_program`: 25% stands; of the rest 20% each a walk along x, along y and a turn in place, else uniform over
-  the ranges; held 4-8 s; after a walk a 5-10 s stop with probability 0.3). `--training_commands` with the arms at
-  rest is the paper's locomotion evaluation. Reported:
+  the ranges; held 4-8 s; a run trained with a stop after a walk gets those too). `--training_commands` with the
+  arms at rest is the paper's locomotion evaluation. Reported:
   - against sport mode, by the report's own code (`common/sportmode.py`, copied in;
     `deploy/test_sportmode_metrics.py` checks the copy on the bags): direction cos and turn sense first, the errors
     against the lag-allowed command while stepping, the response fit per axis. Reference: sport mode.
-  - against the command the policy sees: the stride-mean pelvis velocity less the stride-mean low-passed command
-    (0.5 s), its xy norm (linear, m/s) and yaw-rate magnitude (angular, rad/s), mean over the whole program after the
+  - against the command the policy sees: the stride-mean pelvis velocity less the stride-mean command (through the
+    run's command low-pass, if it trained with one), its xy norm (linear, m/s) and yaw-rate magnitude (angular, rad/s), mean over the whole program after the
     settle, each env up to its fall; and the fall rate, the share of envs that fell (`fall_rate`, beside `falls`).
   - stride, foot clearance and lift, knee swing, steps/s, air time; torso sway, falls per minute, e-stops; the
     tracking numbers per segment kind.
@@ -59,9 +61,9 @@ scores it again.
   and median), time to reach, vibration, wobble, variance. A goal during which the env reset (a fall) counts as not
   reached in every share (shares are of all goals) and is left out of the error statistics. The rows are in mm and
   deg; the json also has m and rad (`end_error_m`, `end_rot_error_rad`, `mean`). Targets: 4 mm, 5 deg.
-  - Pinned (no `--legs_checkpoint`): the pelvis pinned, no goal curriculum, no world-fixed goals.
+  - Pinned (no `--legs_checkpoint`): the pelvis pinned, no goal curriculum.
   - Coupled (`--legs_checkpoint`, `same` for the run's own): two phases, each from a reset. Standing, the paper's
-    workspace evaluation: zero velocity command, every goal world-fixed, the goal curriculum pinned at `--level`
+    workspace evaluation: zero velocity command, the goals riding on the stance frame, the goal curriculum pinned at `--level`
     (10: height offsets uniform in -0.5 to 0.1 m). Walking, the paper's loco-manipulation evaluation: a moving
     velocity command per goal, drawn as training draws them and held 1 s before the goal is drawn; the goals ride on
     the pelvis, no offset. Both phases also give the legs' linear and angular velocity errors over the goals (as the
@@ -81,15 +83,58 @@ scores it again.
   (`_share<v>`). `python -m evals.isaac.reward_share_sweep --checkpoint <ckpt>` scores both bodies at 0, 0.5 and 1
   (the arms with their IK-only reference at each). `common/test_reward_share.py` checks the learner's split-critic
   targets (CPU).
-- **Conditions** are pinned in `common/conditions.py` (the legs: 84 envs, 6 segments each, seed 7, nominal motors,
-  mean actions; the arms: 64 envs, 8 goals, the run's motors) and stamped into every json; plots join only points
+- **Conditions** are pinned in `common/conditions.py` (Isaac: the legs 84 envs, 6 segments each, seed 7, nominal
+  motors, mean actions; the arms 64 envs, 8 goals, the run's motors. MuJoCo, the paper's sizes: the legs 125 robots x
+  8 commands = 1000 commands; the arms 125 robots x 8 goals = 1000 goals per phase) and stamped into every json; plots join only points
   taken under the same ones.
 - **Isaac vs MuJoCo**: the same programs and metric code; MuJoCo runs the export with the deploy's settings
   (`--plant isaac` training's joint dynamics, `robocasa` GOLEM's sim's), with the same `--training_commands` and
-  `--reward_share`, and the arms' standing phase on world-fixed goals at level 10.
+  `--reward_share`, and the arms' standing phase at level 10.
 
 A new metric: compute it in `common/legs_metrics.py` / `arms_scorecard.py`, add its `Row` in the scorecard's
 `rows()`, and its key to `PLOT_KEYS` to plot it. Older jsons without it show it as missing.
+
+## The crouch test
+
+```bash
+python -m evals.mujoco.arms.get_crouch --checkpoint <ckpt> [--legs_checkpoint <ckpt>] [--repeats 2] [--goal_s 4]
+python -m evals.mujoco.arms.get_crouch --run <run> [--steps all|last|N,M]
+```
+
+Does the pelvis follow the arm goal? MuJoCo, both policies, standing still: each robot (32) is reset once and gets
+goals (on the stance frame, as training's) balanced over the pelvis drops the run's goals need (0 to 0.3 m in 5 cm steps, `--repeats` of each,
+shuffled, 4 s each, no pause); a goal of a drop is drawn as training draws them at the last level, again until the
+pair's drop is that one. Scored on the pelvis height over each goal's last second:
+
+- **Crouch gain**: minus the slope of the pelvis height over the needed drop (1: the pelvis lowers by the whole drop;
+  0: it does not move with the goal), with a 95% interval over the robots' own slopes; the crouch is goal-dependent
+  when the interval is above 0. Target: at least 0.5. The step gain is the same between consecutive goals, and the
+  rise and the lowering gains its two halves (the next goal needing less drop, or more); also the correlation of the
+  pelvis height with the goal's height above the ground.
+- **Standing**: the pelvis height for goals within the standing reach against the stance height (target: within
+  5 cm), split by the goal before (the first after the reset, after another such goal, after a goal needing 15 cm or
+  more) and by the goal's own height, and the rise and the lowering between a low goal and an in-reach one.
+- Per drop: the pelvis height against the height the goal needs, the share reached (5 cm / 20 deg held 1 s) and the
+  wrists' end error.
+
+Writes `crouch_<N>.{json,md}` in `logs/evals/<run>/mujoco/arms/`, every goal's record in the json (`per_goal`).
+
+## The paper's evaluations
+
+```bash
+python -m evals.paper.run --checkpoint <ckpt> [--lambdas 0,0.5,1] [--workers 4] [--only ...] [--quick]
+python -m evals.paper.report --checkpoint <ckpt> [--ours 0.5/0.5] [--efficiency <label>=<run> ...]
+```
+
+`run` scores one checkpoint in MuJoCo over the reward-share grid, into `logs/evals/<run>/paper/<N>/`: the locomotion
+evaluation per lambda_L (1000 commands, the arms at rest with no upper-body policy); the workspace (standing) and
+loco-manipulation (walking) evaluations at all nine (lambda_L, lambda_U) pairs (1000 goals per phase); the IK Upper
+baseline (the base controller alone) per lambda_L; the crouch test at each pair. A scorecard that exists is not scored
+again; `--quick` runs a few robots into `<N>_quick/` to check the pipeline. `report` (run at the end of `run`) writes
+`results.json`, `tables.tex` (the paper's Locomotion, Workspace and LocoManipulation tables: our row at `--ours`
+lambda_L/lambda_U, IK Upper, and empty rows for the baselines this repo does not train), the lambda figures
+(`fig_lambda_{locomotion,workspace,locomanipulation}.pdf`) and, with `--efficiency`, `fig_sample_efficiency.pdf` from
+each named run's training-time scorecards against environment steps.
 
 ## Plots
 
@@ -122,8 +167,8 @@ THE command program (`common/program.py`, also what the GOLEM run sends): legs a
 feet off the ground, lowered onto its feet, released, then forward, backward, side step left and right, angled both
 ways, turn in place both ways, walk and turn, each followed by a stop. Arms active: a goal every 5 s, drawn as a frame
 at the goal and one at the wrist. Legs and arms (Isaac and MuJoCo): the program ends with a squat goal, a
-world-fixed goal from the goal curriculum's last level that needs the pelvis lowered by at least `--squat_offset`
-(-0.3 m), the legs' part. MuJoCo, legs and arms: right after the rope's release, standing still, four world-fixed goals
+goal from the goal curriculum's last level that needs the pelvis lowered by at least `--squat_offset`
+(-0.3 m), the legs' part. MuJoCo, legs and arms: right after the rope's release, standing still, four goals
 of 5 s, low (needing that drop), high (both wrists in the top third of the box's heights), low, high. MuJoCo: a third-person and a side view,
 arrows and arcs for the commanded (green) and actual (orange) velocity, the rope. Writes `video_<N>.mp4` and
 `video_<N>_small.mp4`.

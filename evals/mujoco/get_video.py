@@ -10,7 +10,7 @@ rope model: a spring-damper at a hook on the torso carrying the program's share 
 each followed by a stop. Without --arms every arm joint is held at 0 rad. Arms active: a goal every GOAL_EVERY_S from
 the arms export's goal pool at the goal curriculum's first level (riding on the stance frame: the pelvis's position at
 stance_height over the floor), drawn as a thick RGB frame (x red, y green, z blue) at the goal and a thin one at the
-wrist it moves. Legs and arms: right after the rope's release, standing still, four world-fixed goals of
+wrist it moves. Legs and arms: right after the rope's release, standing still, four goals of
 GOAL_EVERY_S, low, high, low, high (REACH_GOALS): a low goal needs the pelvis lowered by at least |--squat_offset| (m,
 at most curriculum_drop), a high one has both wrists in the top HIGH_SHARE of the goal box's heights and needs no
 drop; then the standing and the moves. The program ends with a squat goal, as the Isaac video's: standing still, a
@@ -105,7 +105,7 @@ def main():
     R.reset_actors(sim)
     segs = program.segments(legs, R.command_edges(settings))
     pool, goal_rng = (R.GoalPool(settings), np.random.default_rng(a.seed + 1)) if arms else (None, None)
-    special = {}  # policy step -> "low" | "high": the world-fixed goals right after the release and the squat goal
+    special = {}  # policy step -> "low" | "high": the goals right after the release and the squat goal
     if legs and arms:
         need = min(abs(a.squat_offset) or pool.max_drop, pool.max_drop)
         i = next(n for n, s in enumerate(segs) if s.kind == "stand")
@@ -229,9 +229,9 @@ def main():
             obs = sim.observations()
         if k in special:
             # a low goal (the curriculum's last level, rows needing at least the drop) or a high one (the first
-            # level, both wrists high), placed world-fixed: the command is still
+            # level, both wrists high), riding on the stance frame as every goal
             level, rows = where[special[k]]
-            sim.set_arm_goal(*pool.draw(goal_rng, level, rows), world_fixed=True, drop=pool.drop)
+            sim.set_arm_goal(*pool.draw(goal_rng, level, rows), drop=pool.drop)
             print(f"[evals] t {t:5.1f} s {special[k]} goal: world-fixed {sim.world_fixed}, height offset"
                   f" {sim.z_offset:+.2f} m, goal heights L {sim.goal_w[0, 2]:.2f} R {sim.goal_w[1, 2]:.2f} m")
             goal_n += 1

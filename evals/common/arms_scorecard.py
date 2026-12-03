@@ -178,9 +178,9 @@ def _rows_of(res: dict, ref: dict | None, sec: str, prefix: str = "") -> list[Ro
     ]
     legs, rlegs = res.get("legs_tracking"), (ref or {}).get("legs_tracking") or {}
     if legs:
-        rows += [Row(sec, prefix + "legs_lin_err", "Legs: linear velocity error vs the low-passed command, mean (m/s)",
+        rows += [Row(sec, prefix + "legs_lin_err", "Legs: linear velocity error vs the command the policy sees, mean (m/s)",
                      num(legs.get("lin_err_mean")), ref_of(rlegs.get("lin_err_mean"))),
-                 Row(sec, prefix + "legs_ang_err", "Legs: angular velocity error vs the low-passed command, mean (rad/s)",
+                 Row(sec, prefix + "legs_ang_err", "Legs: angular velocity error vs the command the policy sees, mean (rad/s)",
                      num(legs.get("ang_err_mean")), ref_of(rlegs.get("ang_err_mean")))]
     return rows
 
@@ -189,13 +189,14 @@ def _standing(res: dict) -> str:
     if not res.get("other_policy"):
         return "Standing goals (pelvis pinned)"
     level = res.get("level")
-    return ("Standing goals" + (f", world-fixed with the height offsets of level {level}" if level else "")
+    fixed = any((res.get("per_goal") or {}).get("world_fixed") or [])  # scorecards from before the goals all rode
+    return ("Standing goals" + (f", {'world-fixed' if fixed else 'on the stance frame'} at goal level {level}" if level else "")
             + " (the legs policy balancing)")
 
 
 def rows(res: dict, ref: dict | None = None) -> list[Row]:
     """Rows of compute()'s result (or an older scorecard json); ref: the reference's result under the same
-    conditions. With res["level"] the standing goals are named as world-fixed at that curriculum level; a phase's
+    conditions. With res["level"] the standing goals are named by that curriculum level; a phase's
     "legs_tracking" (legs_tracking()) adds the legs' velocity errors."""
     out = _rows_of(res, ref, _standing(res))
     if "walk" in res:

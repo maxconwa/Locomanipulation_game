@@ -3,7 +3,7 @@ scorecard (evals/common/arms_scorecard.py), against the base controller alone un
 
     python -m evals.mujoco.arms.get_scorecard --checkpoint <run>/checkpoints/agent_<N>.pt [--legs_checkpoint <ckpt>|same]
     python -m evals.mujoco.arms.get_scorecard --run <run> [--steps all|last|<N>,...]   (the IK-only reference first)
-        [--num_envs 32] [--goals 8] [--level 10] [--plant isaac|robocasa] [--ik_only]
+        [--num_envs 125] [--goals 8] [--level 10] [--plant isaac|robocasa] [--ik_only]
         [--reward_share <v>|<legs>/<arms>] [--workers 12] [--force]
 
 Every goal is drawn from the export's goal pool as training draws it (evals/mujoco/runner.py GoalPool) and held
@@ -14,7 +14,7 @@ goals ride on the pelvis, from the standing reach (level 1).
 
 Coupled (--legs_checkpoint, `same`: this checkpoint's own legs): the pelvis free and the legs policy running. Two
 phases of --goals goals each, each from a reset:
-  standing  the paper's workspace evaluation: zero velocity command, every goal world-fixed, drawn from the goal
+  standing  the paper's workspace evaluation: zero velocity command, the goals riding on the stance frame, drawn from the goal
             curriculum's rows at --level (10: the whole pool, the box opened 0.3 m down, so about half need the legs
             to lower the pelvis);
   walking   the paper's loco-manipulation evaluation: per goal a new velocity command, a moving command drawn as
@@ -97,9 +97,8 @@ def job(spec):
                 sim.vel_cmd = cmds[g]
                 for _ in range(lead):
                     step()
-            workspace = coupled and cmds is None
             poses, joints = pool.draw(goal_rng, level if coupled else 1)  # pinned: no crouch
-            sim.set_arm_goal(poses, joints, world_fixed=workspace, drop=pool.drop)
+            sim.set_arm_goal(poses, joints, drop=pool.drop)
             obs = sim.observations()
             # the goal as drawn: both wrists' goal heights above the ground, averaged (the offset included)
             rec["height"][g], rec["offset"][g], rec["fixed"][g] = sim.goal_w[:, 2].mean(), sim.z_offset, sim.world_fixed
@@ -199,7 +198,7 @@ def score_one(a, checkpoint: str):
                overrides=[],
                **C.stamp("mujoco", "arms", num_envs=a.num_envs, goals=a.goals, seed=a.seed, plant=a.plant,
                          actions="zero" if a.ik_only else "mean", legs="policy" if coupled else "pinned",
-                         **({"level": a.level, "walk": "training"} if coupled else {}),
+                         **({"level": a.level, "walk": "training", "standing": "riding"} if coupled else {}),
                          wrist_up_cone_deg=R.wrist_up_cone(settings), **R.reward_share_condition(share)))
     ref_path = out_base(checkpoint, argparse.Namespace(**{**vars(a), "ik_only": True})) + ".json"
     ref = reference_for(res, ref_path)

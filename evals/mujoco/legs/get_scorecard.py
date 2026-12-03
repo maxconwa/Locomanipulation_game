@@ -4,7 +4,7 @@ the exported policy in MuJoCo (evals/mujoco/sim.py, the deploy's settings), one 
     python -m evals.mujoco.legs.get_scorecard --checkpoint <run>/checkpoints/agent_<N>.pt [--arms_checkpoint <ckpt>|same]
     python -m evals.mujoco.legs.get_scorecard --run <run> [--steps all|last|<N>,...]
     python -m evals.mujoco.legs.get_scorecard --export <export dir> --out <base>      (an export without its run)
-        [--training_commands] [--num_envs 84] [--segments_per_env 6] [--plant isaac|robocasa]
+        [--training_commands] [--num_envs 125] [--segments_per_env 8] [--plant isaac|robocasa]
         [--reward_share <v>|<legs>/<arms>] [--workers 12] [--force]
 
 A checkpoint is exported once (scripts/skrl/export_marl.py) into logs/evals/<run>/mujoco/exports/.

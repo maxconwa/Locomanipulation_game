@@ -14,7 +14,7 @@ curriculum and no world-fixed goals.
 
 Coupled (--legs_checkpoint, `same`: this checkpoint's own legs): LocoManip-Marl-Paper-v0, the pelvis free and the legs
 policy running. Two phases of --goals goals each, each from a reset:
-  standing  the paper's workspace evaluation: zero velocity command, every goal world-fixed, the goal curriculum
+  standing  the paper's workspace evaluation: zero velocity command, the goals riding on the stance frame, the goal curriculum
             pinned at --level (10: each goal's height offset uniform in the curriculum's full range, -0.5 to 0.1 m,
             so most are out of the standing reach and the legs must lower or raise the pelvis);
   walking   the paper's loco-manipulation evaluation: per goal a new velocity command, a moving command drawn as
@@ -262,8 +262,8 @@ def main(env_cfg, agent_cfg: dict):
     # every command a pool goal, held until the eval draws the next
     arm_cfg.arm_goal_prob, arm_cfg.rest_goal_prob = 1.0, 0.0
     arm_cfg.resampling_time_range = (1.0e6, 1.0e6)
-    if coupled:  # the standing phase: every goal world-fixed, its height offset drawn at the pinned level
-        arm_cfg.world_frame_prob, arm_cfg.curriculum_fixed_level = 1.0, args_cli.level
+    if coupled:  # the standing phase: the goals ride on the stance frame, drawn at the pinned level
+        arm_cfg.world_frame_prob, arm_cfg.curriculum_fixed_level = 0.0, args_cli.level
     else:
         arm_cfg.world_frame_prob, arm_cfg.curriculum, arm_cfg.curriculum_fixed_level = 0.0, False, 0
     arm_cfg.debug_vis = vel_cfg.debug_vis = False
@@ -302,7 +302,7 @@ def main(env_cfg, agent_cfg: dict):
         **C.stamp("isaac", "arms", num_envs=base.num_envs, goals=args_cli.goals, seed=args_cli.seed, motors="run",
                   actions="zero" if args_cli.ik_only else "sampled" if args_cli.stochastic else "mean",
                   legs="policy" if coupled else "pinned",
-                  **({"level": args_cli.level, "walk": "training"} if coupled else {}),
+                  **({"level": args_cli.level, "walk": "training", "standing": "riding"} if coupled else {}),
                   extra_overrides=hydra_args, **E.reward_share_condition(args_cli.reward_share)))
     env.close()
     ref_path = out_base(checkpoint, argparse.Namespace(**{**vars(args_cli), "ik_only": True, "stochastic": False})) + ".json"
