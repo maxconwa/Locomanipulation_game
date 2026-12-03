@@ -1,0 +1,4 @@
+# Max, 2026-12-02 ~23:02: the angular threshold 0.15 -> 0.20 rad/s.
+# It had no effect on this run: the gate passed at step 68,600 on the original 0.15 (ang_err 0.146), and this file
+# was first read at step 69,100.
+warm_start_max_ang_err: 0.2

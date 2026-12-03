@@ -1,0 +1,143 @@
+diff --git a/README.md b/README.md
+index 265a627..15cc679 100644
+--- a/README.md
++++ b/README.md
+@@ -33,10 +33,12 @@ package.
+   lambda_i ~ U[0, 1] per episode, observed; a two-head critic per agent (`recurrent.py`). The arms' task terms are
+   per-wrist position kernels (25, 10, 5, 2, 0.5 and 0.2 cm), two rotation kernels, a capped linear position term and
+   the goal bonus. The legs' share is 0 through the warm start and ramps in with the arm goals.
+-- **Warm start.** Training starts with the arms at rest until the legs follow their commands (linear error <= 0.15
++- **Warm start.** Training starts with the arms following their goals on the base controller alone (no residual,
++  the goal curriculum at its first level) until the legs follow their commands (linear error <= 0.15
+   m/s, angular error <= 0.15 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
+-  arm goals and the arms' residual ramp in over 20k steps. `<run>/warm_start_gate.yaml` changes the thresholds without
+-  a restart; TensorBoard shows the metrics under `Metrics/sport/`.
++  arms' residual and the legs' share of the arms' reward ramp in over 20k steps and the goal curriculum starts.
++  `<run>/warm_start_gate.yaml` changes the thresholds without a restart; TensorBoard shows the metrics under
++  `Metrics/sport/`.
+ - **Simulation.** 4096 envs on flat ground, 500 Hz physics, 100 Hz policies, an explicit PD at the built-in
+   controller's gains, 0-20 ms of action delay, episodes of 90-300 s. Randomized: friction, torso mass, motor gains and
+   strength, encoder offsets, the IMU's bias, lag and noise; a third of the episodes start from the robot's pre-pose,
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
+index 2309383..b2688f9 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
+@@ -13,8 +13,9 @@ them onto the per-agent dicts:
+                   extras["reward_share"]
+     dones:        one TerminationManager, shared (one body, one episode)
+ 
+-Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms stay at rest until
+-the legs follow their commands (cfg.warm_start_*, _update_warm_start); then the arm goals start. GolemEstopMonitor
++Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms follow their
++goals on the base controller alone until the legs follow their commands (cfg.warm_start_*, _update_warm_start); then
++the arms' residual and the legs' share ramp in and the goal curriculum starts. GolemEstopMonitor
+ (golem_safety.py) checks GOLEM's e-stops after every physics substep; trips are logged and charged, never end an
+ episode.
+ """
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py
+index 75c18df..2f378cf 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py
+@@ -11,9 +11,9 @@ with lambda_legs and lambda_arms drawn per episode and observed (mdp.RewardShare
+ agent (recurrent.RewardShareMAPPO). The legs see the wrist goals, their only direct cue to a goal's height; their
+ reward has no pelvis-height term, so they may crouch or rise for a goal.
+ 
+-Training starts with the arms at rest (their base controller alone, no arm goals) until the legs follow their
+-commands (LocoManipMarlEnv._sport_gate, warm_start_*); then the arm goals and the arms' residual ramp in. The arm
+-goals follow a curriculum of height offsets on world-fixed goals (mdp.ArmTargetsCommand).
++Training starts with the arms following their goals on the base controller alone (no residual, the goal curriculum's
++first level) until the legs follow their commands (LocoManipMarlEnv._sport_gate, warm_start_*); then the arms'
++residual and the legs' share of the arms' reward ramp in and the goal curriculum starts (mdp.ArmTargetsCommand).
+ 
+ The robot side copies Unitree's sport mode where it can (assets/h1_2.py): its PD gains with matched action scales, its
+ stance, its 0.5 s command low-pass and 0.70 s stride. The policy runs at 100 Hz over 500 Hz physics with an explicit
+@@ -599,10 +599,11 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
+     interval: a checkpoint evaluated with another step's curriculum state is not the policy that was trained."""
+     goal_bonus: float = 5.0
+     """Paid once per reached arm goal (sync_derived sets rewards.arms.goal_reached's per-second weight from it)."""
+-    # The warm start: while training, the arms stay at rest (no arm goals, no residual) until the legs' tracking
++    # The warm start: while training, the arms follow their goals on the base controller alone (no residual, no
++    # share of their reward for the legs, the goal curriculum at its first level) until the legs' tracking
+     # metrics on training's own commands (ModalVelocityCommand.sport_metrics, sampled actions) are within these
+     # thresholds, warm_start_sport_checks checks in a row warm_start_sport_every steps apart; or at
+-    # warm_start_deadline_steps (0: none). Then the arm goals and the arms' residual ramp in. While training,
++    # warm_start_deadline_steps (0: none). Then the residual and the legs' share ramp in. While training,
+     # <log_dir>/warm_start_gate.yaml overrides any warm_start_* field (LocoManipMarlEnv._read_gate_overrides).
+     warm_start_max_lin_err: float = 0.15
+     """m/s: the mean linear velocity error."""
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py
+index 1fc2a30..baaeb5a 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/commands.py
+@@ -387,8 +387,11 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
+ class ArmTargetsCommand(CommandTerm):
+     """Per env, a wrist pose per arm in the pelvis frame: an arm goal, or each wrist's rest pose.
+ 
+-    **Events.** Reset or the timer running out. Once goals_enabled (the env sets it when its warm start ends), the
+-    next command is an arm goal with probability arm_goal_prob, lasting resampling_time_range; otherwise each wrist's
++    **Events.** Reset or the timer running out. The next command is an arm goal with probability arm_goal_prob,
++    lasting resampling_time_range, from the first step with cfg.warm_start_goals (through the warm start the arms
++    follow their goals on the base controller alone, at the goal curriculum's first level: goals_enabled, which the
++    env sets when its warm start ends, releases the residual, the legs' share and the curriculum), else once
++    goals_enabled; otherwise each wrist's
+     rest pose (the wrist pose at the default joint angles) for rest_time_range. The velocity command runs on its own
+     timer: the robot may be asked to reach while it walks.
+ 
+@@ -722,7 +725,8 @@ class ArmTargetsCommand(CommandTerm):
+         self.invalidate_errors()
+         env_ids = torch.as_tensor(env_ids, device=self.device)
+         n = len(env_ids)
+-        arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & self.goals_enabled
++        arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & (
++            self.goals_enabled or self.cfg.warm_start_goals)
+         self.arm_mode[env_ids] = arm_goal
+         self.goal_best_error[env_ids] = float("inf")
+         self.goal_reached[env_ids] = False
+@@ -840,13 +844,16 @@ class ArmTargetsCommand(CommandTerm):
+         (or arm_goal_prob, if lower) over cfg.arm_goal_ramp_steps env steps after the warm start ends (outside
+         training, or resumed: no ramp)."""
+         cfg = self.cfg
++        if cfg.warm_start_goals:  # arm goals from the first step: nothing to ramp
++            return cfg.arm_goal_prob
+         start = min(cfg.arm_goal_ramp_start, cfg.arm_goal_prob)
+         return start + self.goal_ramp * (cfg.arm_goal_prob - start)
+ 
+     @property
+     def goal_ramp(self) -> float:
+-        """0 before the goals are enabled, then 0 -> 1 linearly over cfg.arm_goal_ramp_steps env steps (1 at once
+-        outside training, resumed, or with no ramp): the arm-goal share's and the arms' residual's ramp."""
++        """0 through the warm start (goals_enabled False), then 0 -> 1 linearly over cfg.arm_goal_ramp_steps env steps
++        (1 at once outside training, resumed, or with no ramp): the ramp of the arms' residual and of the legs' share
++        of the arms' reward, and without cfg.warm_start_goals of the arm-goal share."""
+         if not self.goals_enabled:
+             return 0.0
+         if self.goals_enabled_at is None or self.cfg.arm_goal_ramp_steps <= 0:
+@@ -900,7 +907,7 @@ class ArmTargetsCommand(CommandTerm):
+                          "Curriculum/arm_reach_share_needs_legs": share[1] if n[1] > 0 else float("nan"),
+                          "Curriculum/arm_reach_share_in_reach": share[2],
+                          "Curriculum/arm_needs_legs_goal_share": float(n[1] / n[0])}
+-        if cfg.curriculum and not cfg.curriculum_fixed_level:
++        if cfg.curriculum and not cfg.curriculum_fixed_level and self.goals_enabled:  # level 1 through the warm start
+             if share[0] >= cfg.curriculum_up and self.level < cfg.curriculum_levels:
+                 self.level += 1
+             elif share[0] < cfg.curriculum_down and self.level > 1:
+@@ -961,10 +968,17 @@ class ArmTargetsCommandCfg(CommandTermCfg):
+     # -- commands
+     arm_goal_prob: float = 1.0
+     """Once goals are enabled, the share of commands that are arm goals; the others are the rest pose."""
++    warm_start_goals: bool = True
++    """Arm goals from the first step, through the env's warm start too: the arms follow them on their base controller
++    alone (the residual's gain is goal_ramp: 0 until the warm start ends), at the goal curriculum's first level. The
++    legs so learn to walk with the arms moving, and both actors' goal and arm-joint inputs vary from the start: with
++    the arms at rest through the warm start those inputs were constant, their scalers' spread near zero, and the legs
++    fell when the first goals came (Paper200kScratch, Paper200kNoKneeScratch). False: no arm goal until the warm start
++    ends, then their share ramps in (arm_goal_ramp_start)."""
+     arm_goal_ramp_start: float = 0.1
+     arm_goal_ramp_steps: int = 20000
+-    """Policy steps (200 s at 100 Hz): after the warm start the arm-goal share ramps from arm_goal_ramp_start to
+-    arm_goal_prob over these, and the arms' residual from 0 to its full gain; 0: at once."""
++    """Policy steps (200 s at 100 Hz): after the warm start the arms' residual ramps from 0 to its full gain over
++    these, and without warm_start_goals the arm-goal share from arm_goal_ramp_start to arm_goal_prob; 0: at once."""
+     rest_time_range: tuple[float, float] = (4.0, 8.0)
+     """s: how long a rest pose that is not an arm goal lasts."""
+     rest_goal_prob: float = 0.1
