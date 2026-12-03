@@ -1,0 +1,2 @@
+agent.agent.experiment.checkpoint_interval=10000
+env.commands.base_velocity.command_filter_tau=0.5
