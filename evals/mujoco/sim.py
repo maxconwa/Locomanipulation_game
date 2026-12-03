@@ -219,13 +219,15 @@ class MarlMujoco:
     JVEL_PER_SPEED = np.array(JN.per_joint(ALL_NAMES, JN.JOINT_VEL_NOISE_PER_SPEED, JN.JOINT_VEL_NOISE_PER_SPEED_DEFAULT))
 
     def __init__(self, actors: dict, settings: dict, physics: str = "robocasa", assets: Path = C.DEFAULT_ASSETS,
-                 model: mujoco.MjModel | None = None, pinned: bool = False, arms_hold_zero: bool = False):
+                 model: mujoco.MjModel | None = None, pinned: bool = False, arms_hold_zero: bool = False,
+                 whole_drives: tuple[str, ...] = ("legs", "arms")):
         # model: the CL_Assets MJCF compiled with changes that leave the robot's joints untouched; default as it is.
         # pinned: the pelvis held still where each reset leaves it, upright (LocoManip-ArmsOnly-v0's fix_root_link), by
         # a weld (with_pelvis_weld; a model passed in needs it, pinned_model).
         # actors without "legs": no legs policy, the legs held at their default pose; without "arms": the arms' residual
         # 0, their base controller alone; arms_hold_zero (a legs eval with no arms policy): every arm joint's target
-        # 0 rad, no base controller
+        # 0 rad, no base controller. actors["whole"] (one actor for both bodies, LocoManip-WholeBody-v0): whole_drives
+        # names the bodies its actions drive; a body it does not is as with no policy for it (its actions 0)
         self.pinned, self._pin = pinned, None
         self.arms_hold_zero = arms_hold_zero
         if model is None:
@@ -244,7 +246,8 @@ class MarlMujoco:
         self.substeps = int(round(self.policy_dt / m.opt.timestep))
         self.clip_actions = float(settings["clip_actions"])
         # actors["whole"]: one actor for both bodies (LocoManip-WholeBody-v0), its actions the legs' then the arms'
-        legs_driven = "legs" in actors or "whole" in actors
+        self.whole_drives = tuple(whole_drives) if "whole" in actors else ()
+        legs_driven = "legs" in actors or "legs" in self.whole_drives
         self.leg_scale = np.asarray(settings["leg_action_scales"], float) if legs_driven else np.zeros(12)
         self.arm_scale = np.asarray(settings["arm_residual_scales"], float)
         # mdp.IKPostureArmAction's settings and mdp.ArmTargetsCommand's joint solve (export.yaml arm_ik)
@@ -669,7 +672,8 @@ class MarlMujoco:
         with torch.no_grad():
             if "whole" in self.actors:
                 a = act("whole", 26)
-                a_l, a_a = a[:12], a[12:]
+                a_l, a_a = (a[:12] if "legs" in self.whole_drives else np.zeros(12),
+                            a[12:] if "arms" in self.whole_drives else np.zeros(14))
             else:
                 a_l, a_a = act("legs", 12), act("arms", 14)
         self.process_actions(a_l, a_a)

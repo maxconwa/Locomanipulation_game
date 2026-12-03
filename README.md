@@ -94,7 +94,7 @@ pyyaml, matplotlib and tensorboard. The gate's GOLEM run needs GOLEM (`~/GOLEM`)
 # one run: 200k policy steps per env (4167 updates of 48), the default
 python scripts/skrl/train.py --headless --name <name> --seed 42
 # one agent's half: --task LocoManip-LegsOnly-v0 or --task LocoManip-ArmsOnly-v0; the whole-body baseline:
-# --task LocoManip-WholeBody-v0 (training only: the evaluations and the export read the two agents)
+# --task LocoManip-WholeBody-v0 (the MuJoCo evals take its checkpoint as --legs and --arms; evals.paper.run with --lambdas 0)
 # a fixed lambda: env.commands.reward_share.lambda_legs_range=[0.5,0.5] env.commands.reward_share.lambda_arms_range=[0.5,0.5]
 bash scripts/train_candidate.sh <name> 42 43        # train, score, export and check each seed
 
