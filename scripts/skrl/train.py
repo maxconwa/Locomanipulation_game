@@ -34,7 +34,7 @@ from datetime import datetime  # noqa: E402
 
 import gymnasium as gym  # noqa: E402
 import torch  # noqa: E402
-from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # noqa: E402
+from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner, per_action_dims  # noqa: E402
 
 from isaaclab.utils.io import dump_yaml  # noqa: E402
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
@@ -49,10 +49,16 @@ from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
 
 
 def bound_log_std(agent, bounds: dict):
-    """Clamp each agent's log_std parameter into bounds[uid] ((low, high): MarlRunner.log_std_bounds), now and after
-    every update. skrl clamps log_std only in the forward pass; a parameter pushed past the bound then gets no
-    gradient and the std stays pinned."""
+    """Clamp each agent's log_std parameter into bounds[uid] ((low, high), floats or per-action tensors:
+    MarlRunner.log_std_bounds), now and after every update. skrl clamps log_std only in the forward pass; a parameter
+    pushed past the bound then gets no gradient and the std stays pinned."""
     print(f"[INFO] log_std bounds per agent: {bounds}")
+    for uid, (low, high) in bounds.items():
+        param = agent.policies[uid].log_std_parameter
+        if torch.is_tensor(low):
+            if low.numel() != param.numel():
+                raise ValueError(f"{uid}: log_std bounds cover {low.numel()} actions, the policy has {param.numel()}")
+            bounds[uid] = (low.to(param.device), high.to(param.device))
 
     def project(uid):
         low, high = bounds[uid]
@@ -81,12 +87,19 @@ def drop_value_preprocessors(agent, uids):
 
 def scale_policy_outputs(agent, scales: dict):
     """Scale each listed agent's fresh actor's last layer (env_cfg.policy_output_init_scale): weights times the scale,
-    bias zeroed. Before loading a checkpoint, which replaces them."""
+    bias zeroed. A scale given per run of action dimensions ([[scale, count], ...]) scales each action's row, and
+    zeroes the bias of the rows it scales (a scale of 1 leaves the row as skrl made it). Before loading a checkpoint,
+    which replaces them."""
     for uid, scale in scales.items():
         last = agent.policies[uid].net[-1]
         with torch.no_grad():
-            last.weight.mul_(scale)
-            last.bias.zero_()
+            if isinstance(scale, (list, tuple)):
+                rows = torch.tensor(per_action_dims(scale, last.out_features), device=last.weight.device)
+                last.weight.mul_(rows.unsqueeze(1))
+                last.bias[rows != 1.0] = 0.0
+            else:
+                last.weight.mul_(scale)
+                last.bias.zero_()
         print(f"[INFO] {uid}: actor's last layer scaled by {scale} at initialisation, its bias zeroed")
 
 
@@ -94,9 +107,34 @@ def set_initial_std(agent, stds: dict):
     """Start each listed agent's fresh actor's action std at stds[uid] (env_cfg.policy_initial_std) instead of the
     yaml's initial_log_std. Before loading a checkpoint, which replaces it."""
     for uid, std in stds.items():
+        param = agent.policies[uid].log_std_parameter
         with torch.no_grad():
-            agent.policies[uid].log_std_parameter.fill_(math.log(std))
+            if isinstance(std, (list, tuple)):  # per run of action dimensions, [[std or None (the yaml's), count], ...]
+                for i, value in enumerate(per_action_dims(std, param.numel())):
+                    if value is not None:
+                        param[i] = math.log(value)
+            else:
+                param.fill_(math.log(std))
         print(f"[INFO] {uid}: action std {std} at initialisation")
+
+
+def restrict_entropy(agent, per_agent: dict):
+    """Pay each listed agent's entropy bonus over only some of its action dimensions (the agent yaml's
+    entropy_action_dims): per_agent[uid] is [[include, count], ...] per run of action dimensions in order (include 1
+    or 0). skrl's GaussianMixin sums the entropy over all of them; the whole-body agent's bonus so covers the legs'
+    dimensions alone, as the two-agent legs' (0.01) and arms' (0) bonuses did."""
+    for uid, spec in per_agent.items():
+        policy = agent.policies[uid]
+        mask = torch.tensor([bool(v) for v in per_action_dims(spec, policy.log_std_parameter.numel())],
+                            device=policy.device)
+
+        def get_entropy(*, role: str = "", policy=policy, mask=mask) -> torch.Tensor:
+            if policy._g_distribution is None:
+                return torch.tensor(0.0, device=policy.device)
+            return policy._g_distribution.entropy()[..., mask].sum(dim=-1).unsqueeze(-1)
+
+        policy.get_entropy = get_entropy
+        print(f"[INFO] {uid}: entropy bonus over {int(mask.sum())} of {len(mask)} action dimensions {spec}")
 
 
 @hydra_task_config(args_cli.task, "skrl_mappo_cfg_entry_point")
@@ -146,6 +184,7 @@ def main(env_cfg, agent_cfg: dict):
         print(f"[INFO] Loading model checkpoint from: {args_cli.checkpoint}")
         runner.agent.load(os.path.abspath(args_cli.checkpoint))
     bound_log_std(runner.agent, runner.log_std_bounds)
+    restrict_entropy(runner.agent, agent_cfg.get("entropy_action_dims") or {})
 
     start_time = time.time()
     runner.run()

@@ -108,10 +108,16 @@ def command_edges(settings: dict) -> tuple[float, float, float]:
 def make_sim(settings, legs_export, arms_export, plant, pinned=False, hold_zero=False, share=None) -> MarlMujoco:
     """The sim with the exports' actors (None: that body has no policy) and each agent's lambda (share)."""
     actors = {}
-    if legs_export is not None:
-        actors["legs"] = actor(legs_export, "legs")
-    if arms_export is not None:
-        actors["arms"] = actor(arms_export, "arms")
+    export = legs_export or arms_export
+    if (export / "whole.pt").is_file():  # a whole-body run's one actor drives both bodies (MarlMujoco.step)
+        if legs_export is None or arms_export is None or legs_export.resolve() != arms_export.resolve():
+            raise SystemExit(f"{export}: a whole-body actor; pass its checkpoint as both --legs and --arms")
+        actors["whole"] = actor(export, "whole")
+    else:
+        if legs_export is not None:
+            actors["legs"] = actor(legs_export, "legs")
+        if arms_export is not None:
+            actors["arms"] = actor(arms_export, "arms")
     sim = MarlMujoco(actors, settings, physics=plant, model=pinned_model() if pinned else None, pinned=pinned,
                      arms_hold_zero=hold_zero)
     sim.set_reward_share(**reward_share(settings, share))

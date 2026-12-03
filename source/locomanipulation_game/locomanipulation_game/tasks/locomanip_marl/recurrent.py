@@ -30,7 +30,7 @@ from skrl.resources.schedulers.torch import KLAdaptiveLR
 from skrl.utils.runner.torch import Runner
 
 __all__ = ["LSTMGaussianPolicy", "MarlRunner", "MultiHeadValue", "RecurrentMAPPO", "RewardShareMAPPO",
-           "reward_share_streams", "reward_share_targets"]
+           "per_action_dims", "reward_share_streams", "reward_share_targets"]
 
 _ACTIVATIONS = {"elu": nn.ELU, "relu": nn.ReLU, "tanh": nn.Tanh}
 
@@ -543,6 +543,24 @@ class RewardShareMAPPO(RecurrentMAPPO):
     reward_share = True
 
 
+def _log_std_bounds(spec) -> tuple:
+    """(low, high) from [low, high], or (low, high) tensors from runs [[low, high, count], ...]."""
+    if isinstance(spec[0], (list, tuple)):
+        low = [float(lo) for lo, _, count in spec for _ in range(int(count))]
+        high = [float(hi) for _, hi, count in spec for _ in range(int(count))]
+        return torch.tensor(low), torch.tensor(high)
+    low, high = spec
+    return float(low), float(high)
+
+
+def per_action_dims(spec, size: int) -> list:
+    """One value per action dimension from runs [[value, count], ...] in action order."""
+    values = [value for value, count in spec for _ in range(int(count))]
+    if len(values) != size:
+        raise ValueError(f"runs {spec} cover {len(values)} action dimensions, the policy has {size}")
+    return values
+
+
 class MarlRunner(Runner):
     """skrl's Runner; with models.policy.rnn ({hidden_size, num_layers, skip_observations}) in the cfg, the policies are
     LSTMGaussianPolicy (the MLP after the LSTM from models.policy.network[0]) and the agent RecurrentMAPPO. For an env
@@ -550,21 +568,24 @@ class MarlRunner(Runner):
     critics MultiHeadValue with two outputs (models.value.network[0]'s layers).
 
     log_std_bounds: per agent, its log std's (low, high): the cfg's log_std_bounds, then the env cfg's
-    policy_log_std_bounds over them (agents in neither: models.policy's). The models clamp their log std in the
-    forward pass at models.policy's bounds, one pair for all agents, so those are widened here to hold every agent's:
-    with them left at the yaml's -3.0, an agent given a lower floor never got below it. scripts/skrl/train.py keeps
-    each agent's parameter inside its own pair."""
+    policy_log_std_bounds over them (agents in neither: models.policy's). A bound may also be given per run of action
+    dimensions, [[low, high, count], ...] in action order (the whole-body agent's legs then arms); it is kept as
+    (low, high) tensors over the actions. The models clamp their log std in the forward pass at models.policy's
+    bounds, one pair for all agents, so those are widened here to hold every agent's: with them left at the yaml's
+    -3.0, an agent given a lower floor never got below it. scripts/skrl/train.py keeps each agent's parameter inside
+    its own bounds."""
 
     def __init__(self, env, cfg: dict, **kwargs):
         policy = cfg["models"]["policy"]
         self._rnn_cfg = policy.get("rnn")
         bounds = {uid: (policy["min_log_std"], policy["max_log_std"]) for uid in env.possible_agents}
         per_agent = {**(cfg.get("log_std_bounds") or {}), **getattr(env.unwrapped.cfg, "policy_log_std_bounds", {})}
-        bounds.update({uid: (float(low), float(high)) for uid, (low, high) in per_agent.items()})
+        bounds.update({uid: _log_std_bounds(spec) for uid, spec in per_agent.items()})
         self.log_std_bounds = bounds
-        policy["min_log_std"] = min(low for low, _ in bounds.values())
-        policy["max_log_std"] = max(high for _, high in bounds.values())
-        self._reward_share = getattr(env.unwrapped, "reward_share", None) is not None
+        policy["min_log_std"] = min(float(torch.as_tensor(low).min()) for low, _ in bounds.values())
+        policy["max_log_std"] = max(float(torch.as_tensor(high).max()) for _, high in bounds.values())
+        self._reward_share = (getattr(env.unwrapped, "reward_share", None) is not None
+                              and getattr(env.unwrapped, "shares_rewards", True))
         if self._reward_share and not self._rnn_cfg:
             raise NotImplementedError("the reward share is implemented for the recurrent actors only")
         super().__init__(env, cfg, **kwargs)

@@ -83,9 +83,12 @@ def ang_vel_xy_standing_l2(env: ManagerBasedRLEnv, command_name: str) -> torch.T
 
 
 def action_beyond_clip(env, agent: str, action_name: str, clip: float) -> torch.Tensor:
-    """How far the agent's raw actions for action_name's joints are beyond the env's clip, plus what that action
-    term's position bound cut off, summed over its joints (action units). Nothing else pulls a policy mean back once
-    it drifts past the clip."""
+    """How far the raw actions for action_name's joints are beyond the env's clip, plus what that action term's
+    position bound cut off, summed over its joints (action units). Nothing else pulls a policy mean back once it drifts
+    past the clip. The actions are those of the agent that drives action_name (cfg.agent_action_terms): `agent` in the
+    two-agent tasks, the whole-body agent in its task."""
+    if action_name not in env.cfg.agent_action_terms.get(agent, []):
+        agent = next(a for a, terms in env.cfg.agent_action_terms.items() if action_name in terms)
     start = 0
     for name in env.cfg.agent_action_terms[agent]:
         dim = env.action_manager.get_term(name).action_dim

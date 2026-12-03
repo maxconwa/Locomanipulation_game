@@ -11,9 +11,10 @@ with lambda_legs and lambda_arms drawn per episode and observed (mdp.RewardShare
 agent (recurrent.RewardShareMAPPO). The legs see the wrist goals, their only direct cue to a goal's height; their
 reward has no pelvis-height term, so they may crouch or rise for a goal.
 
-Training starts with the arms at rest (their base controller alone, no arm goals) until the legs follow their
-commands (LocoManipMarlEnv._sport_gate, warm_start_*); then the arm goals and the arms' residual ramp in. The arm
-goals follow a curriculum of height offsets on world-fixed goals (mdp.ArmTargetsCommand).
+Training starts with the arm goals tracked by the arms' base controller alone (the residual at 0, the goal curriculum
+at level 1; ArmTargetsCommandCfg.warm_start_goals) until the legs follow their commands (LocoManipMarlEnv._sport_gate,
+warm_start_*); then the arms' residual and the legs' share ramp in and the goal curriculum of height offsets starts
+(mdp.ArmTargetsCommand).
 
 The robot side copies Unitree's sport mode where it can (assets/h1_2.py): its PD gains with matched action scales, its
 stance, its 0.5 s command low-pass and 0.70 s stride. The policy runs at 100 Hz over 500 Hz physics with an explicit
@@ -590,7 +591,8 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
 
     # -- training
     training: bool = True
-    """Training: the warm start holds the arm goals and the arms' residual back until the legs follow their commands,
+    """Training: the warm start holds the arms' residual (and the goal curriculum) back until the legs follow their
+    commands,
     and the curriculum state is saved under <log_dir>/curriculum. False (evaluation): both from the start."""
     state_checkpoint_path: str | None = None
     """A saved curriculum state to start from (the scripts fill it in from an skrl checkpoint)."""
@@ -599,10 +601,11 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     interval: a checkpoint evaluated with another step's curriculum state is not the policy that was trained."""
     goal_bonus: float = 5.0
     """Paid once per reached arm goal (sync_derived sets rewards.arms.goal_reached's per-second weight from it)."""
-    # The warm start: while training, the arms stay at rest (no arm goals, no residual) until the legs' tracking
+    # The warm start: while training, the arms track their goals on the base controller alone (no residual) until the
+    # legs' tracking
     # metrics on training's own commands (ModalVelocityCommand.sport_metrics, sampled actions) are within these
     # thresholds, warm_start_sport_checks checks in a row warm_start_sport_every steps apart; or at
-    # warm_start_deadline_steps (0: none). Then the arm goals and the arms' residual ramp in. While training,
+    # warm_start_deadline_steps (0: none). Then the arms' residual ramps in. While training,
     # <log_dir>/warm_start_gate.yaml overrides any warm_start_* field (LocoManipMarlEnv._read_gate_overrides).
     warm_start_max_lin_err: float = 0.15
     """m/s: the mean linear velocity error."""
@@ -632,6 +635,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """Per agent, its log_std's [low, high] over the agent yaml's log_std_bounds (scripts/skrl/train.py)."""
 
     agent_action_terms: dict[str, list[str]] = AGENT_ACTION_TERMS
+    agent_bodies: dict[str, list[str]] = {"legs": ["legs"], "arms": ["arms"]}
+    """Per agent, the bodies (rewards' groups: legs, arms) whose rewards it gets, summed. One each here; the whole-body
+    agent (whole_body_env_cfg.py) gets both."""
     clip_actions: float = CLIP_ACTIONS
     termination_penalty: float = -20.0
     """Added to both agents' rewards on a step that ends in a fall, after the floor at 0."""

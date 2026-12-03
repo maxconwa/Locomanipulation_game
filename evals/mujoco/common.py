@@ -81,11 +81,14 @@ def read_deploy_settings(run_dir: Path) -> dict:
       arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, world_frame_prob, the curriculum's
                                   levels and height offsets and the wrist's up cone (the pool file is export_marl.py's)
       reward_share                per agent, the [low, high] its lambda was drawn from
-      legs_obs_terms, arms_obs_terms   each actor's observation terms in order"""
+      legs_obs_terms, arms_obs_terms   each actor's observation terms in order (whole_obs_terms for the whole-body
+                                  agent's run)"""
     import re
 
     env = _yaml_load_any((Path(run_dir) / "params" / "env.yaml").read_text())
-    names = env["observations"]["legs"]["joint_pos"]["params"]["asset_cfg"]["joint_names"]
+    # the actors' groups: legs and arms, or the whole-body agent's whole (LocoManip-WholeBody-v0)
+    actors = [g for g in ("legs", "arms", "whole") if isinstance(env["observations"].get(g), dict)]
+    names = env["observations"][actors[0]]["joint_pos"]["params"]["asset_cfg"]["joint_names"]
     robot, actions, commands = env["scene"]["robot"], env["actions"], env["commands"]
 
     def matching(table, joint):
@@ -161,7 +164,7 @@ def read_deploy_settings(run_dir: Path) -> dict:
                                 if "wrist_up_cone_deg" in arm_cmd else {})},
         "reward_share": {agent: [float(v) for v in share[f"lambda_{agent}_range"]] for agent in share["agents"]},
         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
-                                  if isinstance(term, dict) and "func" in term] for agent in ("legs", "arms")},
+                                  if isinstance(term, dict) and "func" in term] for agent in actors},
     }
 
 

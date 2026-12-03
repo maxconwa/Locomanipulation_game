@@ -243,7 +243,9 @@ class MarlMujoco:
         self.policy_dt = float(settings["control_dt"])
         self.substeps = int(round(self.policy_dt / m.opt.timestep))
         self.clip_actions = float(settings["clip_actions"])
-        self.leg_scale = np.asarray(settings["leg_action_scales"], float) if "legs" in actors else np.zeros(12)
+        # actors["whole"]: one actor for both bodies (LocoManip-WholeBody-v0), its actions the legs' then the arms'
+        legs_driven = "legs" in actors or "whole" in actors
+        self.leg_scale = np.asarray(settings["leg_action_scales"], float) if legs_driven else np.zeros(12)
         self.arm_scale = np.asarray(settings["arm_residual_scales"], float)
         # mdp.IKPostureArmAction's settings and mdp.ArmTargetsCommand's joint solve (export.yaml arm_ik)
         self.arm_ik = c = settings["arm_ik"]
@@ -260,7 +262,8 @@ class MarlMujoco:
         # m: the stance frame's height over the floor (ArmTargetsCommandCfg.stance_height): where arm goals sit
         self.stance_height = float(settings["arm_goal_sampler"]["stance_height"])
         # each actor's observation terms by name, in order
-        self.obs_terms = {agent: list(settings[f"{agent}_obs_terms"]) for agent in ("legs", "arms")}
+        self.obs_terms = {agent: list(settings[f"{agent}_obs_terms"]) for agent in ("legs", "arms", "whole")
+                          if f"{agent}_obs_terms" in settings}
         self.reward_share = default_reward_share(settings)  # each agent's lambda, which its actor observes
         jid = {n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n) for n in ALL_NAMES}
         self.qadr = np.array([m.jnt_qposadr[jid[n]] for n in ALL_NAMES])
@@ -646,19 +649,29 @@ class MarlMujoco:
         # a leg scale of 0 holds the default pose (LocoManip-ArmsOnly-v0's legs): its action reads 0, as in the env
         held = self.leg_scale == 0.0
         legs_action = (self.applied[self.leg_idx] - self.default[self.leg_idx]) / np.where(held, 1.0, self.leg_scale)
+        wrists = {"wrist_poses": np.concatenate([xyzw(c) for c in cur]),
+                  "wrist_errors": np.concatenate([pose_error(b, c) for b, c in zip(self.believed, cur)])}
         own = {"legs": {"actions": np.where(held, 0.0, legs_action)},
-               "arms": {"actions": self.residual, "wrist_poses": np.concatenate([xyzw(c) for c in cur]),
-                        "wrist_errors": np.concatenate([pose_error(b, c) for b, c in zip(self.believed, cur)])}}
-        return {agent: np.concatenate([{**terms, **own[agent], "reward_share": [self.reward_share[agent]]}[k]
-                                       for k in self.obs_terms[agent]]) for agent in ("legs", "arms")}
+               "arms": {"actions": self.residual, **wrists},
+               "whole": {"legs_actions": np.where(held, 0.0, legs_action), "arms_actions": self.residual, **wrists}}
+        share = lambda agent: [self.reward_share.get(agent, 0.0)]  # noqa: E731
+        return {agent: np.concatenate([{**terms, **own[agent], "reward_share": share(agent)}[k]
+                                       for k in self.obs_terms[agent]]) for agent in self.obs_terms}
 
     def step(self, obs: dict):
         """One policy step from obs: act, simulate, then the commands and the next observations."""
+        def act(agent, size):
+            if agent not in self.actors:
+                return np.zeros(size)
+            x = torch.as_tensor(obs[agent], dtype=torch.float32)[None]
+            return self.actors[agent](x)[0].numpy().astype(float)
+
         with torch.no_grad():
-            a_l = (self.actors["legs"](torch.as_tensor(obs["legs"], dtype=torch.float32)[None])[0].numpy().astype(float)
-                   if "legs" in self.actors else np.zeros(12))
-            a_a = (self.actors["arms"](torch.as_tensor(obs["arms"], dtype=torch.float32)[None])[0].numpy().astype(float)
-                   if "arms" in self.actors else np.zeros(14))
+            if "whole" in self.actors:
+                a = act("whole", 26)
+                a_l, a_a = a[:12], a[12:]
+            else:
+                a_l, a_a = act("legs", 12), act("arms", 14)
         self.process_actions(a_l, a_a)
         self.physics_step()
         self.steps += 1                    # the env's episode_length_buf counts the step before its observations

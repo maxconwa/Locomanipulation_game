@@ -33,9 +33,12 @@ package.
   lambda_i ~ U[0, 1] per episode, observed; a two-head critic per agent (`recurrent.py`). The arms' task terms are
   per-wrist position kernels (25, 10, 5, 2, 0.5 and 0.2 cm), two rotation kernels, a capped linear position term and
   the goal bonus. The legs' share is 0 through the warm start and ramps in with the arm goals.
-- **Warm start.** Training starts with the arms at rest until the legs follow their commands (linear error <= 0.15
-  m/s, angular error <= 0.15 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
-  arm goals and the arms' residual ramp in over 20k steps. `<run>/warm_start_gate.yaml` changes the thresholds without
+- **Warm start.** Training starts with the arm goals (curriculum level 1) tracked by the arms' base controller alone,
+  the residual at 0, until the legs follow their commands (linear error <= 0.15 m/s, angular error <= 0.15 rad/s,
+  direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the arms' residual and the legs' share
+  ramp in over 20k steps and the goal curriculum starts. The arms move from the first step so that the actors'
+  observation scalers see the wrist goals and arm joints move (`warm_start_goals`; with the arms held at rest the legs'
+  scaler saturated when the goals started, and the runs collapsed). `<run>/warm_start_gate.yaml` changes the thresholds without
   a restart; TensorBoard shows the metrics under `Metrics/sport/`.
 - **Simulation.** 4096 envs on flat ground, 500 Hz physics, 100 Hz policies, an explicit PD at the built-in
   controller's gains, 0-20 ms of action delay, episodes of 90-300 s. Randomized: friction, torso mass, motor gains and
@@ -44,6 +47,12 @@ package.
 
 `LocoManip-LegsOnly-v0` and `LocoManip-ArmsOnly-v0` are the same task with one agent's side switched off: the legs
 with the arms at rest and no reward share; the arms on a pinned pelvis with no curriculum (the standing reach only).
+
+`LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`, `agents/skrl_mappo_wholebody_cfg.yaml`) is the paper's monolithic
+baseline: one agent for all 26 joints on the same task, warm start included. It observes both agents' observations
+combined (no lambdas), its 26 actions are interpreted as the legs' then the arms', and its reward is the sum of both
+bodies' rewards with both lambdas at 0. Its network is each player's (an LSTM of 64, [256, 128, 64]); the legs' and
+the arms' std bounds, initial std and entropy bonus carry over per action dimension.
 
 ## Layout
 
@@ -84,7 +93,8 @@ pyyaml, matplotlib and tensorboard. The gate's GOLEM run needs GOLEM (`~/GOLEM`)
 ```bash
 # one run: 200k policy steps per env (4167 updates of 48), the default
 python scripts/skrl/train.py --headless --name <name> --seed 42
-# one agent's half: --task LocoManip-LegsOnly-v0 or --task LocoManip-ArmsOnly-v0
+# one agent's half: --task LocoManip-LegsOnly-v0 or --task LocoManip-ArmsOnly-v0; the whole-body baseline:
+# --task LocoManip-WholeBody-v0 (training only: the evaluations and the export read the two agents)
 # a fixed lambda: env.commands.reward_share.lambda_legs_range=[0.5,0.5] env.commands.reward_share.lambda_arms_range=[0.5,0.5]
 bash scripts/train_candidate.sh <name> 42 43        # train, score, export and check each seed
 
