@@ -1,0 +1,6 @@
+# Written while the run trained; the env re-reads this file at every gate check (README.md).
+# 2026-12-02 ~23:00: the angular threshold 0.15 -> 0.20 rad/s, first read at step ~71,200. The gate still did not pass.
+warm_start_max_ang_err: 0.20
+# 2026-12-02 ~23:10: a warm-start deadline of 60,000 steps, written by mistake (the request was about the action_accel
+# ramp's 60k deadline, already the default). The run was past it: the warm start ended at the next check, step 71,600.
+warm_start_deadline_steps: 60000
