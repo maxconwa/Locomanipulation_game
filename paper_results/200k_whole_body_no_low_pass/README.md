@@ -102,6 +102,27 @@ shares are higher than the two-policy run's and on harder goals, but it reaches 
 two-policy run reaches while walking, and its curriculum started 71,600 steps in by the deadline above, not by the
 gate; the two reach shares are not a like-for-like comparison.
 
+## MuJoCo, final checkpoint
+
+`python -m evals.paper.run --checkpoint paper_results/200k_whole_body_no_low_pass/checkpoints/agent_200016.pt
+--lambdas 0` (lambda 0 only: the baseline has no lambdas), on the CPU, 4 workers; the one checkpoint drives each body
+the evaluation gives a policy, a body without one as in the two-policy evaluations (`evals/mujoco/runner.make_sim`).
+Results in `logs/evals/200k_whole_body_no_low_pass/paper/200016/`.
+
+| Evaluation | Whole body | Two policies (`../200k_paper_recipe_no_low_pass/README.md`) |
+|---|---|---|
+| Locomotion (arms held at 0 rad, no arms policy; 125 robots, training's commands): robots that fell | 106 of 125 (0.85) | 0 of 125 |
+| direction cosine / linear error / angular error / speed vs commanded | -0.21 / 0.257 m/s / 0.274 rad/s / 0.03 | 0.963 / 0.085 / 0.117 / 0.82 |
+| Arms, standing (goal level 10, 125 x 8 goals): reached at 5 cm / 20 deg, goals with a fall | 0.90, 0.02 | 0.98 (in-reach goals) |
+| Arms, goals while commanded to walk: reached, goals with a fall | 0.91, 0.02 | 0.87 (in-reach goals) |
+| IK only (residual 0, the policy's legs), standing: reached, goals with a fall | 0.49, 0.32 | |
+| Crouch gain (pelvis lowered per m of drop the goal needs) | 0.47 (goal-dependent; 3% of goals with a fall) | 0.01 |
+
+The locomotion scorecard holds the arms at 0 rad with no arms policy, as for the two policies; the whole-body policy
+falls under it in 85% of robots, and does not follow the command where it stands. Its arms' scores are at goal level
+10 (the goals needing a crouch included), standing or commanded to walk, which it does not do: the walking row is
+reaching while standing. The two-policy figures in the table are on its README's conditions, not rerun here.
+
 ## Differences from the two-policy run
 
 - The warm start ended by a deadline written into the run, without the gate passing (above). The two-policy run's
