@@ -11,9 +11,10 @@ with lambda_legs and lambda_arms drawn per episode and observed (mdp.RewardShare
 agent (recurrent.RewardShareMAPPO). The legs see the wrist goals, their only direct cue to a goal's height; their
 reward has no pelvis-height term, so they may crouch or rise for a goal.
 
-Training starts with the arms at rest (their base controller alone, no arm goals) until the legs follow their
-commands (LocoManipMarlEnv._sport_gate, warm_start_*); then the arm goals and the arms' residual ramp in. The arm
-goals follow a curriculum of height offsets on world-fixed goals (mdp.ArmTargetsCommand).
+Training starts with the arms following their goals on the base controller alone (no residual, the goal curriculum's
+first level, the arms' actor not updated: warm_start_frozen_policies) until the legs follow their commands
+(LocoManipMarlEnv._sport_gate, warm_start_*); then the arms' actor trains, its residual, the legs' share of the arms'
+reward and the legs' action_accel penalty ramp in, and the goal curriculum starts (mdp.ArmTargetsCommand).
 
 The robot side copies Unitree's sport mode where it can (assets/h1_2.py): its PD gains with matched action scales, its
 stance, its 0.5 s command low-pass and 0.70 s stride. The policy runs at 100 Hz over 500 Hz physics with an explicit
@@ -163,7 +164,7 @@ class MarlCommandsCfg:
         pure_longitudinal_prob=0.2, pure_longitudinal_speed=(0.1, COMMAND_LIMITS[0]),
         pure_lateral_prob=0.2, pure_lateral_speed=(0.1, COMMAND_LIMITS[1]),
         pure_turn_prob=0.2, pure_turn_speed=(0.2, COMMAND_LIMITS[2]),
-        command_filter_tau=0.0,  # the policies and rewards see the command as drawn
+        command_filter_tau=0.5,  # s: the policies and the tracking rewards see the command through this low-pass
         lin_vel_stds=LIN_VEL_STDS,
         ang_vel_stds=ANG_VEL_STDS,
     )
@@ -585,13 +586,19 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """Per agent, its task terms in its own reward manager: their sum (floored at 0) is what the other agent gets its
     share lambda of."""
     reward_share_ramp_agents: list[str] = ["legs"]
-    """Agents whose share is 0 through the warm start and ramps in with the arm goals (ArmTargetsCommand.goal_ramp):
-    the legs learn to walk on their own reward first. They observe the lambda drawn."""
+    """Agents whose share is 0 through the warm start and ramps in after it, with the arms' residual
+    (ArmTargetsCommand.goal_ramp): the legs learn to walk on their own reward first. They observe the lambda drawn."""
+    warm_start_frozen_policies: list[str] = ["arms"]
+    """Agents whose actor is not updated through the warm start (LocoManipMarlEnv.policy_frozen,
+    recurrent.RecurrentMAPPO.update): the arms' residual has zero gain until the warm start ends, so nothing their
+    actor does moves the reward it would be updated on. Their critic and every observation scaler train throughout;
+    from the warm start's end the actor trains as any other. []: every actor trains from the first step."""
 
     # -- training
     training: bool = True
-    """Training: the warm start holds the arm goals and the arms' residual back until the legs follow their commands,
-    and the curriculum state is saved under <log_dir>/curriculum. False (evaluation): both from the start."""
+    """Training: the warm start (below) holds the arms' residual, the legs' share and the goal curriculum back until
+    the legs follow their commands, and the curriculum state is saved under <log_dir>/curriculum. False (evaluation):
+    no warm start, nothing saved."""
     state_checkpoint_path: str | None = None
     """A saved curriculum state to start from (the scripts fill it in from an skrl checkpoint)."""
     state_save_every: int = 9600
@@ -599,14 +606,15 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     interval: a checkpoint evaluated with another step's curriculum state is not the policy that was trained."""
     goal_bonus: float = 5.0
     """Paid once per reached arm goal (sync_derived sets rewards.arms.goal_reached's per-second weight from it)."""
-    # The warm start: while training, the arms stay at rest (no arm goals, no residual) until the legs' tracking
+    # The warm start: while training, the arms follow their goals on the base controller alone (no residual, no
+    # share of their reward for the legs, the goal curriculum at its first level) until the legs' tracking
     # metrics on training's own commands (ModalVelocityCommand.sport_metrics, sampled actions) are within these
     # thresholds, warm_start_sport_checks checks in a row warm_start_sport_every steps apart; or at
-    # warm_start_deadline_steps (0: none). Then the arm goals and the arms' residual ramp in. While training,
+    # warm_start_deadline_steps (0: none). Then the residual and the legs' share ramp in. While training,
     # <log_dir>/warm_start_gate.yaml overrides any warm_start_* field (LocoManipMarlEnv._read_gate_overrides).
     warm_start_max_lin_err: float = 0.15
     """m/s: the mean linear velocity error."""
-    warm_start_max_ang_err: float = 0.15
+    warm_start_max_ang_err: float = 0.20
     """rad/s: the mean yaw rate error."""
     warm_start_min_sport_cos: float = 0.8
     """The mean cosine between the commanded and the measured xy velocity."""
@@ -615,11 +623,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     warm_start_sport_every: int = 100
     warm_start_sport_checks: int = 3
     warm_start_deadline_steps: int = 0
-    # The legs' action_accel penalty ramps in once the robot walks: from 0 until the gate above passes or
-    # action_accel_start_deadline_steps, whichever comes first, then linearly to its full weight over
-    # action_accel_ramp_steps. At its full weight from the start it costs more than a first step earns.
-    action_accel_start_deadline_steps: int = 60000
-    """Env steps: the action_accel ramp starts here at the latest (0: at the start, the full weight at once)."""
+    # The legs' action_accel penalty ramps in once the robot walks: 0 through the warm start, then from the step the
+    # warm start ends (the gate above, or its deadline) linearly to its full weight over action_accel_ramp_steps. At
+    # its full weight from the start it costs more than a first step earns.
     action_accel_ramp_steps: int = 20000
     """Env steps from the ramp's start to action_accel's full weight (0: at once)."""
     policy_output_init_scale: dict[str, float] = {"arms": ARMS_OUTPUT_INIT_SCALE}

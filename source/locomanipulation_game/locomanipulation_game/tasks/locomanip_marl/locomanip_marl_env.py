@@ -13,8 +13,10 @@ them onto the per-agent dicts:
                   extras["reward_share"]
     dones:        one TerminationManager, shared (one body, one episode)
 
-Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms stay at rest until
-the legs follow their commands (cfg.warm_start_*, _update_warm_start); then the arm goals start. GolemEstopMonitor
+Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms follow their
+goals on the base controller alone, their actor not updated (policy_frozen), until the legs follow their commands
+(cfg.warm_start_*, _update_warm_start); then the arms' residual and the legs' share ramp in and the goal curriculum
+starts. GolemEstopMonitor
 (golem_safety.py) checks GOLEM's e-stops after every physics substep; trips are logged and charged, never end an
 episode.
 """
@@ -90,12 +92,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
                   + ", ".join(self._robot.joint_names[i] for i in self.joint_vel_lowpass_ids))
         # the warm start: the sport-mode gate's consecutive passing checks and the last check's metrics
         self._sport_streak = 0
-        # the step the action_accel ramp started (cfg.action_accel_*; None: not yet); outside training a full ramp ago,
-        # and at the start when the deadline is 0
-        done_ago = -max(self.cfg.action_accel_ramp_steps, 0)
-        self._accel_started_at: int | None = (
-            None if self.cfg.training and self.cfg.action_accel_start_deadline_steps > 0 else
-            (0 if self.cfg.training else done_ago))
+        # the step the action_accel ramp started, the warm start's end (None: not yet); outside training a full ramp ago
+        self._accel_started_at: int | None = None if self.cfg.training else -max(self.cfg.action_accel_ramp_steps, 0)
         self._sport_metrics: dict[str, float] = {}
         self._warm_start_log: dict[str, torch.Tensor] = {}
         self.golem_monitor = GolemEstopMonitor(self._robot, self.cfg.golem_estop, self.num_envs, self.device)
@@ -349,6 +347,13 @@ class LocoManipMarlEnv(DirectMARLEnv):
             lam *= self._arm_command.goal_ramp
         return lam
 
+    def policy_frozen(self, agent: str) -> bool:
+        """The learner leaves this agent's actor as it is for now: while training, the agents in
+        cfg.warm_start_frozen_policies until the warm start ends (the gate, its deadline, or a resumed state past
+        it)."""
+        return (self.cfg.training and agent in self.cfg.warm_start_frozen_policies
+                and not self._arm_command.goals_enabled)
+
     def _init_reward_share(self):
         """Each agent's reward adds its lambda (mdp.RewardShareCommand) times the other agent's task terms
         (cfg.reward_share_terms, in the other's own reward manager): here, the terms' indices and the episode sums
@@ -423,24 +428,25 @@ class LocoManipMarlEnv(DirectMARLEnv):
     """
 
     def _update_warm_start(self):
-        """End the warm start (goals_enabled: the arm goals and the arms' residual ramp in) once the legs follow their
-        commands, the gate passing (_sport_gate), or at cfg.warm_start_deadline_steps; and start the action_accel
-        ramp (cfg.action_accel_*)."""
+        """End the warm start (the arm command's goals_enabled: the arms' residual and the legs' share ramp in, the
+        goal curriculum starts, the frozen actors train) once the legs follow their commands, the gate passing
+        (_sport_gate), or at cfg.warm_start_deadline_steps; the legs' action_accel penalty starts its ramp at the
+        same step (cfg.action_accel_ramp_steps)."""
         cfg = self.cfg
         sport = self._sport_gate()  # every check, so the metrics are logged before and after the goals start
-        if self._accel_started_at is None and (sport or self.common_step_counter >= cfg.action_accel_start_deadline_steps):
+        deadline = 0 < cfg.warm_start_deadline_steps <= self.common_step_counter
+        if self._accel_started_at is None and (sport or deadline):
             self._accel_started_at = self.common_step_counter
             print(f"[INFO] action_accel ramps in from step {self.common_step_counter}"
                   f"{' (the tracking gate passed)' if sport else ' (deadline)'} over {cfg.action_accel_ramp_steps} steps")
         self._warm_start_log["Curriculum/action_accel_scale"] = torch.tensor(self.action_accel_scale, device=self.device)
-        deadline = 0 < cfg.warm_start_deadline_steps <= self.common_step_counter
         arm = self._arm_command
         if not arm.goals_enabled and (sport or deadline):
             arm.goals_enabled = True
-            arm.goals_enabled_at = self.common_step_counter  # the arm-goal share ramps up from here
+            arm.goals_enabled_at = self.common_step_counter  # the ramps (ArmTargetsCommand.goal_ramp) start here
             metrics = ", ".join(f"{k} {v:.3f}" for k, v in self._sport_metrics.items() if not k.startswith("n_"))
             print(f"[INFO] Warm start over at step {self.common_step_counter}{' (deadline)' if not sport else ''}:"
-                  f" tracking metrics {metrics or 'none yet'}; the arm goals start")
+                  f" tracking metrics {metrics or 'none yet'}; the arms' residual and the legs' share ramp in")
         self._warm_start_log["Curriculum/arm_goals_enabled"] = torch.tensor(float(arm.goals_enabled), device=self.device)
 
     def _sport_gate(self) -> bool:
@@ -493,8 +499,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
 
     @property
     def action_accel_scale(self) -> float:
-        """The share of its weight that the legs' action_accel penalty pays now (mdp.action_term_accel_l2): 0 until the
-        ramp starts (cfg.action_accel_start_deadline_steps, the sport-mode gate), then linearly to 1 over
+        """The share of its weight that the legs' action_accel penalty pays now (mdp.action_term_accel_l2): 0 through
+        the warm start (_update_warm_start), then linearly to 1 over
         cfg.action_accel_ramp_steps env steps; 1 outside training and after a resume past the ramp's start."""
         at = self._accel_started_at
         if at is None:

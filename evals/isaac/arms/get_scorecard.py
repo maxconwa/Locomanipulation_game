@@ -14,12 +14,12 @@ curriculum and no world-fixed goals.
 
 Coupled (--legs_checkpoint, `same`: this checkpoint's own legs): LocoManip-Marl-Paper-v0, the pelvis free and the legs
 policy running. Two phases of --goals goals each, each from a reset:
-  standing  the paper's workspace evaluation: zero velocity command, the goals riding on the stance frame, the goal curriculum
-            pinned at --level (10: each goal's height offset uniform in the curriculum's full range, -0.5 to 0.1 m,
-            so most are out of the standing reach and the legs must lower or raise the pelvis);
+  standing  the paper's workspace evaluation: zero velocity command, the goals riding on the stance frame, the goal
+            curriculum pinned at --level (10: the whole pool, the box opened 0.3 m down, so about half need the legs
+            to lower the pelvis);
   walking   the paper's loco-manipulation evaluation: per goal a new velocity command, a moving command drawn as
             training draws them (evals/common/legs_scorecard.py walking_commands), held WALK_LEAD_S before the goal is
-            drawn and through it; the goals ride on the pelvis, without a height offset.
+            drawn and through it; the goals ride on the stance frame, drawn at --level too.
 Both phases also report the legs' velocity errors over the goals (arms_scorecard.legs_tracking: stride-mean pelvis
 velocity against the stride-mean low-passed command). evals/isaac/env.py checks that each agent fits the env.
 
@@ -288,7 +288,7 @@ def main(env_cfg, agent_cfg: dict):
         if coupled:
             rng = np.random.default_rng(args_cli.seed)
             walk = L.walking_commands(base.num_envs * args_cli.goals, rng, trained_command)
-            # no world flag: a goal rides on the pelvis even where a fall's reset zeroes the command for a moment
+            # no world flag: a goal rides on the stance frame even where a fall's reset zeroes the command for a moment
             arm.cfg.world_frame_prob = 0.0
             res["walk"] = run_goals(base, runner, arm, robot, arm_joints, walk.reshape(base.num_envs, args_cli.goals, 3))
     log_std = runner.agent.policies["arms"].log_std_parameter.detach()

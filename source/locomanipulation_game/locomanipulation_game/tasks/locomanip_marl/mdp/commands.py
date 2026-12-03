@@ -387,8 +387,11 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
 class ArmTargetsCommand(CommandTerm):
     """Per env, a wrist pose per arm in the pelvis frame: an arm goal, or each wrist's rest pose.
 
-    **Events.** Reset or the timer running out. Once goals_enabled (the env sets it when its warm start ends), the
-    next command is an arm goal with probability arm_goal_prob, lasting resampling_time_range; otherwise each wrist's
+    **Events.** Reset or the timer running out. The next command is an arm goal with probability arm_goal_prob,
+    lasting resampling_time_range, from the first step with cfg.warm_start_goals (through the warm start the arms
+    follow their goals on the base controller alone, at the goal curriculum's first level: goals_enabled, which the
+    env sets when its warm start ends, releases the residual, the legs' share and the curriculum), else once
+    goals_enabled; otherwise each wrist's
     rest pose (the wrist pose at the default joint angles) for rest_time_range. The velocity command runs on its own
     timer: the robot may be asked to reach while it walks.
 
@@ -433,9 +436,14 @@ class ArmTargetsCommand(CommandTerm):
     **Goal curriculum.** With curriculum, a global level from 1 to curriculum_levels, f = (level - 1) / (levels - 1):
     goals are drawn from the pool rows with z at least goal_box's lower bound less f x curriculum_drop, reached with a
     pelvis drop of at most f x curriculum_drop: level 1 is the standing reach, and each level opens the box further
-    down to goals only a crouch reaches (needs_legs), standing or walking. The level moves on the share of finished non-rest goals reached at the
-    curriculum's own tolerance (curriculum_reach_pos_tol / _rot_tol held reach_hold_s), every curriculum_window
-    goals: up at curriculum_up or more, down under curriculum_down. curriculum_fixed_level pins it (evals).
+    down to goals only a crouch reaches (needs_legs), standing or walking. The level moves on the share of finished
+    non-rest goals reached at the curriculum's own test (both wrists within curriculum_reach_pos_tol / _rot_tol for
+    curriculum_reach_hold_s), every curriculum_window goals: up at curriculum_up or more, down under
+    curriculum_down. The test's hold is its own, shorter than the bonus's reach_hold_s: three quarters of all goals
+    are walked through, and held for 1 s the share on all goals never came near curriculum_up (Paper200kWarmGoals:
+    0.17-0.47 over 130k steps, the level at 1). With curriculum_standing_only the goals judged (and counted in the
+    window) are only those during which the velocity command stood throughout (walked False); the share over those
+    is logged either way. curriculum_fixed_level pins the level (evals).
     """
 
     cfg: ArmTargetsCommandCfg
@@ -467,6 +475,7 @@ class ArmTargetsCommand(CommandTerm):
         self.z_offset = zeros()  # minus that drop (m): the goal's height relative to a standing reach
         self.hold5 = zeros()  # the curriculum's own reach: time held within its tolerance, and reached once
         self.reached5 = flags()
+        self.walked = flags()  # the velocity command walked at some step of this goal (the curriculum's standing goals)
         self.hold_time = zeros()
         self.just_reached = flags()
         self.goal_reached = flags()  # this goal, once
@@ -474,8 +483,8 @@ class ArmTargetsCommand(CommandTerm):
         self._errors_step = -1
         # -- the goal curriculum
         self.level = cfg.curriculum_fixed_level or 1
-        self._cur_n = torch.zeros(3, device=self.device)  # finished goals: all, needs_legs, the rest
-        self._cur_hit = torch.zeros(3, device=self.device)
+        self._cur_n = torch.zeros(4, device=self.device)  # finished goals: all, needs_legs, the rest, standing
+        self._cur_hit = torch.zeros(4, device=self.device)
         self._cur_log: dict[str, float] = {}
 
         # each arm goal's closest approach (mean of both wrists' position error, m)
@@ -705,11 +714,13 @@ class ArmTargetsCommand(CommandTerm):
         cfg = self.cfg
         within5 = (pos_error < cfg.curriculum_reach_pos_tol).all(dim=1) & (rot_error < cfg.curriculum_reach_rot_tol).all(dim=1)
         self.hold5 = torch.where(within5 & self.arm_mode, self.hold5 + step_dt, torch.zeros_like(self.hold5))
-        self.reached5 |= (self.hold5 >= cfg.reach_hold_s) & self.arm_mode
+        self.reached5 |= (self.hold5 >= cfg.curriculum_reach_hold_s) & self.arm_mode
+        self.walked |= self.arm_mode & ~self.still()
         counted = ended & ~self.rest_goal
         if counted.any():
             hit = self.reached5 & counted
-            for i, sel in enumerate((counted, counted & self.needs_legs, counted & ~self.needs_legs)):
+            for i, sel in enumerate((counted, counted & self.needs_legs, counted & ~self.needs_legs,
+                                     counted & ~self.walked)):
                 self._cur_n[i] += sel.sum()
                 self._cur_hit[i] += (hit & sel).sum()
             self._step_curriculum()
@@ -722,12 +733,14 @@ class ArmTargetsCommand(CommandTerm):
         self.invalidate_errors()
         env_ids = torch.as_tensor(env_ids, device=self.device)
         n = len(env_ids)
-        arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & self.goals_enabled
+        arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & (
+            self.goals_enabled or self.cfg.warm_start_goals)
         self.arm_mode[env_ids] = arm_goal
         self.goal_best_error[env_ids] = float("inf")
         self.goal_reached[env_ids] = False
         self.hold_time[env_ids] = 0.0
-        for flag in (self.world_flag, self.world_fixed, self.held, self.rest_goal, self.needs_legs, self.reached5):
+        for flag in (self.world_flag, self.world_fixed, self.held, self.rest_goal, self.needs_legs, self.reached5,
+                     self.walked):
             flag[env_ids] = False
         self.hold5[env_ids] = 0.0
         self.z_offset[env_ids] = 0.0
@@ -840,13 +853,16 @@ class ArmTargetsCommand(CommandTerm):
         (or arm_goal_prob, if lower) over cfg.arm_goal_ramp_steps env steps after the warm start ends (outside
         training, or resumed: no ramp)."""
         cfg = self.cfg
+        if cfg.warm_start_goals:  # arm goals from the first step: nothing to ramp
+            return cfg.arm_goal_prob
         start = min(cfg.arm_goal_ramp_start, cfg.arm_goal_prob)
         return start + self.goal_ramp * (cfg.arm_goal_prob - start)
 
     @property
     def goal_ramp(self) -> float:
-        """0 before the goals are enabled, then 0 -> 1 linearly over cfg.arm_goal_ramp_steps env steps (1 at once
-        outside training, resumed, or with no ramp): the arm-goal share's and the arms' residual's ramp."""
+        """0 through the warm start (goals_enabled False), then 0 -> 1 linearly over cfg.arm_goal_ramp_steps env steps
+        (1 at once outside training, resumed, or with no ramp): the ramp of the arms' residual and of the legs' share
+        of the arms' reward, and without cfg.warm_start_goals of the arm-goal share."""
         if not self.goals_enabled:
             return 0.0
         if self.goals_enabled_at is None or self.cfg.arm_goal_ramp_steps <= 0:
@@ -893,17 +909,19 @@ class ArmTargetsCommand(CommandTerm):
         """Move the level on the last curriculum_window finished goals' reach (class doc); log the window's shares."""
         cfg = self.cfg
         n, hit = self._cur_n, self._cur_hit
-        if n[0] < cfg.curriculum_window:
+        judged = 3 if cfg.curriculum_standing_only else 0  # the goals the level moves on
+        if n[judged] < cfg.curriculum_window:
             return
         share = (hit / n.clamp(min=1.0)).tolist()
         self._cur_log = {"Curriculum/arm_reach_share": share[0],
+                         "Curriculum/arm_reach_share_standing": share[3] if n[3] > 0 else float("nan"),
                          "Curriculum/arm_reach_share_needs_legs": share[1] if n[1] > 0 else float("nan"),
                          "Curriculum/arm_reach_share_in_reach": share[2],
                          "Curriculum/arm_needs_legs_goal_share": float(n[1] / n[0])}
-        if cfg.curriculum and not cfg.curriculum_fixed_level:
-            if share[0] >= cfg.curriculum_up and self.level < cfg.curriculum_levels:
+        if cfg.curriculum and not cfg.curriculum_fixed_level and self.goals_enabled:  # level 1 through the warm start
+            if share[judged] >= cfg.curriculum_up and self.level < cfg.curriculum_levels:
                 self.level += 1
-            elif share[0] < cfg.curriculum_down and self.level > 1:
+            elif share[judged] < cfg.curriculum_down and self.level > 1:
                 self.level -= 1
         self._cur_log["Curriculum/arm_goal_level"] = float(self.level)
         n.zero_()
@@ -961,10 +979,17 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     # -- commands
     arm_goal_prob: float = 1.0
     """Once goals are enabled, the share of commands that are arm goals; the others are the rest pose."""
+    warm_start_goals: bool = True
+    """Arm goals from the first step, through the env's warm start too: the arms follow them on their base controller
+    alone (the residual's gain is goal_ramp: 0 until the warm start ends), at the goal curriculum's first level. The
+    legs so learn to walk with the arms moving, and both actors' goal and arm-joint inputs vary from the start: with
+    the arms at rest through the warm start those inputs were constant, their scalers' spread near zero, and the legs
+    fell when the first goals came (Paper200kScratch, Paper200kNoKneeScratch). False: no arm goal until the warm start
+    ends, then their share ramps in (arm_goal_ramp_start)."""
     arm_goal_ramp_start: float = 0.1
     arm_goal_ramp_steps: int = 20000
-    """Policy steps (200 s at 100 Hz): after the warm start the arm-goal share ramps from arm_goal_ramp_start to
-    arm_goal_prob over these, and the arms' residual from 0 to its full gain; 0: at once."""
+    """Policy steps (200 s at 100 Hz): after the warm start the arms' residual ramps from 0 to its full gain over
+    these, and without warm_start_goals the arm-goal share from arm_goal_ramp_start to arm_goal_prob; 0: at once."""
     rest_time_range: tuple[float, float] = (4.0, 8.0)
     """s: how long a rest pose that is not an arm goal lasts."""
     rest_goal_prob: float = 0.1
@@ -973,7 +998,8 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     reach_rot_tol: float = math.radians(5.0)
     reach_hold_s: float = 1.0
     """Reached (the bonus, the reached flag and metric): both wrists held within reach_pos_tol (m) and reach_rot_tol
-    (rad) of the goal for reach_hold_s."""
+    (rad) of the goal for reach_hold_s. The goal curriculum's test has its own tolerances and hold
+    (curriculum_reach_*)."""
 
     # -- the goals' rejection sampling (the class doc)
     goal_box: tuple[tuple[float, float], tuple[float, float], tuple[float, float]] = (
@@ -1025,12 +1051,17 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """m: the pelvis's height over the ground in the stance: the stance frame's (the class doc's goal heights)."""
     curriculum_window: int = 2000
     """Finished non-rest goals per judgement."""
+    curriculum_standing_only: bool = False
+    """False: the level moves on every finished non-rest goal. True: on the goals during which the velocity command
+    stood throughout (and the window counts those)."""
     curriculum_up: float = 0.8
     curriculum_down: float = 0.4
     curriculum_reach_pos_tol: float = 0.05
     curriculum_reach_rot_tol: float = math.radians(20.0)
-    """The curriculum's own reach test: both wrists held within these (m, rad) for reach_hold_s. Wide enough to be
-    met under training's exploration noise."""
+    curriculum_reach_hold_s: float = 0.25
+    """The curriculum's own reach test: both wrists held within curriculum_reach_pos_tol (m) and _rot_tol (rad) for
+    curriculum_reach_hold_s (its own hold: reach_hold_s is the bonus's). Wide and short enough to be met under
+    training's exploration noise and while walking."""
     curriculum_fixed_level: int = 0
     """Pin the level (evals; 0: the curriculum's own, from the saved state)."""
 

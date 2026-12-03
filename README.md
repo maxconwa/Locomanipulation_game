@@ -14,15 +14,16 @@ package.
 
 - **Commands.** The velocity command (vx, vy, yaw rate) and the wrist goals run on their own timers, 4-8 s each. The
   velocity command stays inside 0.5 m/s, 0.5 m/s and 1.0 rad/s: 25% stand, 30% uniform
-  over the box, 15% each a walk along x, along y and a turn in place. The policies and rewards see it as drawn (no
-  filter).
+  over the box, 15% each a walk along x, along y and a turn in place. The policies and the tracking rewards see it
+  through a first-order low-pass of 0.5 s.
 - **Wrist goals.** Drawn by rejection sampling in a box in the stance frame, the gripper's approach axis
   within 45 deg of forward and the wrist's z axis within 45 deg of up, kept when damped least squares reaches them without self-collision with the pelvis
   lowered by 0 to 0.3 m (5 cm steps); 10% are the rest pose. Every goal rides on the stance frame: the pelvis's
   horizontal position at the stance height (0.98 m over the ground), upright, its x axis along the pelvis's heading.
   A goal so holds its height over the ground, and only the legs lowering the pelvis reach a low one. A curriculum
   of ten levels opens the box's lower bound by up to 0.3 m, to the goals only a crouch reaches, for every goal; the
-  level moves on the share of goals reached at 5 cm / 20 deg (held 1 s): up at 0.8, down under 0.4.
+  level moves on the share of all goals, standing or walking, that are reached at 5 cm / 20 deg (both wrists, held
+  0.25 s), judged every 2000 goals: up one level at 0.8 or more, down one under 0.4.
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory
   to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual.
 - **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height or gait-template (sport_gait)
@@ -32,11 +33,17 @@ package.
 - **Reward sharing.** `r_i = max(own terms, 0) + lambda_i max(the other's task terms, 0) + fall and e-stop costs`,
   lambda_i ~ U[0, 1] per episode, observed; a two-head critic per agent (`recurrent.py`). The arms' task terms are
   per-wrist position kernels (25, 10, 5, 2, 0.5 and 0.2 cm), two rotation kernels, a capped linear position term and
-  the goal bonus. The legs' share is 0 through the warm start and ramps in with the arm goals.
-- **Warm start.** Training starts with the arms at rest until the legs follow their commands (linear error <= 0.15
-  m/s, angular error <= 0.15 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
-  arm goals and the arms' residual ramp in over 20k steps. `<run>/warm_start_gate.yaml` changes the thresholds without
-  a restart; TensorBoard shows the metrics under `Metrics/sport/`.
+  the goal bonus (paid once per goal, at 2 mm / 5 deg held 1 s). The legs' share is 0 through the warm start and
+  ramps in after it.
+- **Warm start.** Training starts with the arms following their goals on the base controller alone (no residual,
+  the goal curriculum at its first level) until the legs follow their commands (linear error <= 0.15
+  m/s, angular error <= 0.20 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
+  arms' residual, the legs' share of the arms' reward and the legs' action-acceleration penalty ramp in over 20k
+  steps and the goal curriculum starts.
+  The upper-body actor is not updated through the warm start (its residual has no gain yet; its critic is trained
+  throughout) and trains from the gate on.
+  `<run>/warm_start_gate.yaml` changes the thresholds without a restart; TensorBoard shows the metrics under
+  `Metrics/sport/`.
 - **Simulation.** 4096 envs on flat ground, 500 Hz physics, 100 Hz policies, an explicit PD at the built-in
   controller's gains, 0-20 ms of action delay, episodes of 90-300 s. Randomized: friction, torso mass, motor gains and
   strength, encoder offsets, the IMU's bias, lag and noise; a third of the episodes start from the robot's pre-pose,
@@ -57,13 +64,17 @@ with the arms at rest and no reward share; the arms on a pinned pelvis with no c
     - `locomanip_marl_env.py`: a DirectMARLEnv that runs Isaac Lab's managers, the reward share and the warm start.
     - `mdp/`: commands (velocity, wrist goals, reward-share weights), actions, observations, rewards, events,
       terminations; `mdp/arm_kinematics.py`: the arms' kinematics, goal sampling and self-collision.
-    - `recurrent.py`: the LSTM actors and recurrent MAPPO with the two-head critics; `golem_safety.py`: GOLEM's
-      e-stops; `lowstate_imu.py`, `joint_noise.py`: the sensor models; `run_files.py`: a run's saved state, task and
-      overrides.
+    - `recurrent.py`: the LSTM actors and recurrent MAPPO with the two-head critics (and the warm start's frozen
+      actor); `golem_safety.py`: GOLEM's e-stops; `lowstate_imu.py`, `joint_noise.py`, `imu_filter.py`: the sensor
+      models and the policy's gyro low-pass; `terrain.py`: the ground's height under the robot; `run_files.py`: a
+      run's saved state, task and overrides.
 - `scripts/skrl/`: `train.py`, `play.py`, `export_marl.py`. `scripts/train_candidate.sh`: train, score, export and
   check seeds. `scripts/fit_sport_gait.py`: builds the gait reference from its source recordings.
+  `scripts/list_envs.py`: the registered tasks.
 - `evals/`: every evaluation (`evals/README.md`): Isaac and MuJoCo scorecards, plots and videos for the legs and the
-  arms, and the deploy gate.
+  arms, the crouch test, the paper's suite with its tables and figures (`evals/paper/`), and the deploy gate.
+- `paper_results/`: the training runs kept for the paper, each run's whole folder with a README (its `*.pt` files
+  through git LFS).
 - `logs/`: everything the code writes (untracked). Runs go to `logs/skrl/locomanip_marl/<time>_<name>/`.
 
 ## Setup
@@ -72,8 +83,10 @@ See `environment.yml`: the conda env, Isaac Lab from source with skrl, then
 
 ```bash
 git submodule update --init --recursive   # third_party/CL_Assets: the robot's USD, URDF and MJCF
+git lfs pull                              # the *.pt files (paper_results/'s checkpoints and goal pools)
 conda activate env_isaaclab
 pip install -e source/locomanipulation_game
+python scripts/list_envs.py               # ours: the three ids that start with LocoManip-
 ```
 
 The MuJoCo evaluations and the deploy gate's CPU checks run in a second python with mujoco, torch, numpy, scipy,
@@ -82,11 +95,12 @@ pyyaml, matplotlib and tensorboard. The gate's GOLEM run needs GOLEM (`~/GOLEM`)
 ## Train, score, export
 
 ```bash
-# one run: 200k policy steps per env (4167 updates of 48), the default
+# one run from scratch: 200,016 policy steps per env (4167 updates of 48) and a checkpoint every 9,600, the defaults
 python scripts/skrl/train.py --headless --name <name> --seed 42
 # one agent's half: --task LocoManip-LegsOnly-v0 or --task LocoManip-ArmsOnly-v0
 # a fixed lambda: env.commands.reward_share.lambda_legs_range=[0.5,0.5] env.commands.reward_share.lambda_arms_range=[0.5,0.5]
-bash scripts/train_candidate.sh <name> 42 43        # train, score, export and check each seed
+# train, score, export and check each seed (its own default: 12,500 updates, 600k steps; ITERATIONS=4167 for 200k)
+bash scripts/train_candidate.sh <name> 42 43
 
 # scorecards, plots, videos (evals/README.md) -> logs/evals/<run>/
 python -m evals.isaac.legs.get_scorecard --run <name>
@@ -98,8 +112,11 @@ python -m evals.deploy.gate --checkpoint <run>/checkpoints/agent_<N>.pt
 python scripts/skrl/play.py --checkpoint <run>/checkpoints/agent_<N>.pt
 ```
 
-The evaluation and export scripts rebuild the env a run trained in: its task (`<run>/params/task.txt`), the current
-defaults and its saved overrides (`<run>/params/hydra_overrides.txt`).
+The Isaac evaluation and export scripts rebuild the env a run trained in from its task (`<run>/params/task.txt`), the
+current defaults and its saved overrides (`<run>/params/hydra_overrides.txt`): a run trained before a default changed
+is rebuilt with the new default (the task must also still be registered). The MuJoCo evaluations and the export's
+`export.yaml` read what the run trained with from its `<run>/params/env.yaml`. `train.py` saves the configuration, not
+the code: commit before a run that will be kept.
 
 ## Gotchas
 

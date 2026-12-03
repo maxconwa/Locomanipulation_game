@@ -6,12 +6,12 @@
 Reads logs/evals/<run>/paper/<N>/ and writes there:
 
   results.json                   every number below, by evaluation and (lambda_L, lambda_U)
-  tables.tex                     the paper's three tables (booktabs): Locomotion (linear and angular velocity error,
-                                 fall rate), Workspace (end-effector position and rotation error, fall rate),
-                                 LocoManipulation (all five). Rows: ours at --ours (lambda_L/lambda_U) and IK Upper
-                                 (Workspace and LocoManipulation; the locomotion evaluation runs no upper-body policy,
-                                 so IK Upper has no row of its own there); the baselines this repo does not train
-                                 (whole-body, ALMI, cold start) are left as empty rows.
+  tables.tex                     the paper's results table (tab:results, booktabs): Locomotion (linear and angular
+                                 velocity error, fall rate), Workspace (end-effector position and rotation error,
+                                 fall rate) and Loco-manipulation (all five) side by side. Rows: ours at --ours
+                                 (lambda_L/lambda_U) and IK Upper (no locomotion entries: that evaluation runs no
+                                 upper-body policy); the baselines this repo does not train (whole-body, ALMI, cold
+                                 start) are left as empty rows. Under it, the same columns for every pair scored.
   fig_lambda_locomotion.pdf      the locomotion errors and fall rate against lambda_L
   fig_lambda_workspace.pdf       lambda_L x lambda_U grids: end-effector error, goals reached, crouch gain (standing)
   fig_lambda_locomanipulation.pdf  the same grids while walking: end-effector error, linear velocity error, fall rate
@@ -113,44 +113,43 @@ def _f(v, digits=3) -> str:
 
 
 def tables(res: dict, ours: tuple[float, float]) -> str:
-    """The three tables as LaTeX, the paper's layout. ours: (lambda_L, lambda_U)."""
-    lg, am = ours
-    key, lkey = f"L{lg:g}_U{am:g}", f"L{lg:g}"
-    label = rf"Ours, $\lambda_U={am:g},\ \lambda_L={lg:g}$"
-    loco, ws, lm = res["locomotion"].get(lkey), res["workspace"].get(key), res["locomanipulation"].get(key)
-    iws, ilm = res["ik_workspace"].get(lkey), res["ik_locomanipulation"].get(lkey)
+    """The paper's results table (tab:results: Locomotion, Workspace and Loco-manipulation side by side) and, under
+    it, the same columns for every (lambda_U, lambda_L) pair scored. ours: (lambda_L, lambda_U) of the main table's
+    row for our method."""
+    def cells(lg: float, am: float) -> list[str]:
+        loco = res["locomotion"].get(f"L{lg:g}")
+        ws, lm = res["workspace"].get(f"L{lg:g}_U{am:g}"), res["locomanipulation"].get(f"L{lg:g}_U{am:g}")
+        return ([_f(loco["lin_err"]), _f(loco["ang_err"]), _f(loco["fall_rate"])] if loco else [""] * 3) + \
+               ([_f(ws["ee_pos_m"], 4), _f(ws["ee_rot_rad"]), _f(ws["fall_rate"])] if ws else [""] * 3) + \
+               ([_f(lm["lin_err"]), _f(lm["ang_err"]), _f(lm["ee_pos_m"], 4), _f(lm["ee_rot_rad"]), _f(lm["fall_rate"])]
+                if lm else [""] * 5)
 
-    def row(name, values):
+    def row(name: str, values: list[str]) -> str:
         return f"{name} & " + " & ".join(values) + r" \\"
-    empty3, empty5 = [""] * 3, [""] * 5
-    t1 = [row(r"$\pi_{wb}$", empty3), row("ALMI", empty3), row("Cold Start", empty3),
-          row(label, [_f(loco["lin_err"]), _f(loco["ang_err"]), _f(loco["fall_rate"])] if loco else empty3)]
-    t2 = [row(r"$\pi_{wb}$", empty3), row("ALMI", empty3),
-          row("IK Upper", [_f(iws["ee_pos_m"], 4), _f(iws["ee_rot_rad"]), _f(iws["fall_rate"])] if iws else empty3),
-          row(label, [_f(ws["ee_pos_m"], 4), _f(ws["ee_rot_rad"]), _f(ws["fall_rate"])] if ws else empty3)]
+    lg, am = ours
+    iws, ilm = res["ik_workspace"].get(f"L{lg:g}"), res["ik_locomanipulation"].get(f"L{lg:g}")
+    ik = ["--"] * 3 + ([_f(iws["ee_pos_m"], 4), _f(iws["ee_rot_rad"]), _f(iws["fall_rate"])] if iws else [""] * 3) + \
+        ([_f(ilm["lin_err"]), _f(ilm["ang_err"]), _f(ilm["ee_pos_m"], 4), _f(ilm["ee_rot_rad"]), _f(ilm["fall_rate"])]
+         if ilm else [""] * 5)
+    head = [r"\toprule",
+            r" & \multicolumn{3}{c}{Locomotion} & \multicolumn{3}{c}{Workspace}",
+            r" & \multicolumn{5}{c}{Loco-manipulation} \\",
+            r"\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-12}",
+            r"Model & Lin. & Ang. & Fall & Pos. & Ori. & Fall & Lin. & Ang. & Pos. & Ori. & Fall \\", r"\midrule"]
 
-    def five(r):
-        return [_f(r["lin_err"]), _f(r["ang_err"]), _f(r["ee_pos_m"], 4), _f(r["ee_rot_rad"]), _f(r["fall_rate"])]
-    t3 = [row(r"$\pi_{wb}$", empty5), row("ALMI", empty5), row("IK Upper", five(ilm) if ilm else empty5),
-          row(label, five(lm) if lm else empty5)]
-
-    def table(caption, tag, cols, header, body, sep="4pt"):
-        return "\n".join([r"\begin{table}[H]", r"\centering", rf"\caption{{{caption}}}", rf"\label{{{tag}}}",
-                          r"\footnotesize", rf"\setlength{{\tabcolsep}}{{{sep}}}", rf"\begin{{tabular}}{{{cols}}}",
-                          r"\toprule", header + r" \\", r"\midrule", *body, r"\bottomrule", r"\end{tabular}",
-                          r"\end{table}"])
-    n1 = loco["commands"] if loco else 0
-    n2 = ws["goals"] if ws else 0
-    return "\n\n".join([
-        table(f"Locomotion results in MuJoCo over ${n1}$ sampled commands.", "tab:locomotion", "l c c c",
-              r"Model & Lin.\ err (m/s) $\downarrow$ & Ang.\ err (rad/s) $\downarrow$ & Fall rate $\downarrow$", t1),
-        table(f"Workspace results while standing still, sampling the hardest range allowed by the curriculum"
-              f" (${n2}$ goals).", "tab:workspace", "l c c c",
-              r"Model & EE pos.\ err (m) $\downarrow$ & EE ori.\ err (rad) $\downarrow$ & Fall rate $\downarrow$", t2),
-        table("Loco-manipulation results in MuJoCo with locomotion and workspace metrics collected in parallel.",
-              "tab:locomanipulation", "l c c c c c",
-              r"Model & Lin.\ err $\downarrow$ & Ang.\ err $\downarrow$ & EE pos.\ $\downarrow$ & EE ori.\ $\downarrow$"
-              r" & Fall rate $\downarrow$", t3, sep="2.5pt")]) + "\n"
+    def table(caption: str, tag: str, body: list[str]) -> str:
+        return "\n".join([r"\begin{table*}[b]", r"\centering", rf"\caption{{{caption}}}", rf"\label{{{tag}}}",
+                          r"\footnotesize", r"\setlength{\tabcolsep}{4pt}", r"\begin{tabular}{l ccc ccc ccccc}", *head,
+                          *body, r"\bottomrule", r"\end{tabular}", r"\end{table*}"])
+    units = r"Lin.\ in m/s, Ang.\ in rad/s, Pos.\ in m, Ori.\ in rad; lower is better."
+    main = table(r"MuJoCo results over 1000 commands or goals per evaluation. " + units, "tab:results", [
+        row(r"$\pi_{wb}$", [""] * 11), row("ALMI", [""] * 11), row("IK Upper", ik),
+        row(r"Cold start, $\lambda_U{=}\ \ \lambda_L{=}$", [""] * 11),
+        row(rf"Ours, $\lambda_U{{=}}{am:g},\ \lambda_L{{=}}{lg:g}$", cells(lg, am))])
+    lambdas = res["lambdas"]
+    grid = table(r"Our method at each pair of reward-sharing weights. " + units, "tab:lambda_grid", [
+        row(rf"$\lambda_U{{=}}{u:g},\ \lambda_L{{=}}{l:g}$", cells(l, u)) for u in lambdas for l in lambdas])
+    return main + "\n\n" + grid + "\n"
 
 
 def _grid(ax, res: dict, lambdas: list[float], field: str, title: str, scale: float = 1.0, digits: int = 2,

@@ -71,7 +71,7 @@ dependencies:
 #
 #   pip install -e source/locomanipulation_game
 #   git submodule update --init --recursive     # third_party/CL_Assets (SSH access to correlllab)
-#   git lfs pull                                # the arm-goal tables (*.pt)
+#   git lfs pull                                # the *.pt files (paper_results/'s checkpoints and goal pools)
 #
 # Verify:
 #

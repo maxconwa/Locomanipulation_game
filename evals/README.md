@@ -11,7 +11,7 @@ evals/
   isaac/     get_video.py, reward_share_sweep.py, env.py; legs/ and arms/: get_scorecard.py, get_plot.py
              (arms/ also get_height_plot.py)
   mujoco/    get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py (arms/ also get_crouch.py); sim.py (the
-             policy loop in MuJoCo)
+             policy loop in MuJoCo); almi.py (the ALMI baseline's legs in the same scorecards)
   deploy/    gate.py + gate.yaml; golem/ (the run in GOLEM's sim); parity.py, stress_mujoco.py,
              test_sportmode_metrics.py
   paper/     run.py (the paper's MuJoCo evaluations over the reward-share grid), report.py (its tables and figures)
@@ -25,6 +25,12 @@ Three tasks, one observation layout (`source/.../tasks/locomanip_marl/`): `LocoM
 pelvis free), `LocoManip-LegsOnly-v0` (no arm goals, the arms at rest) and `LocoManip-ArmsOnly-v0` (the pelvis
 pinned, the legs held). An eval rebuilds the env its run trained in; whenever both bodies' policies run, the env is
 `LocoManip-Marl-Paper-v0`, and an arms eval without a legs policy runs in `LocoManip-ArmsOnly-v0`.
+
+What "the env its run trained in" is: an Isaac eval builds the run's task (`<run>/params/task.txt`, which must still
+be registered) from the current defaults and the run's saved overrides, plus the IMU model and the joint-velocity
+low-pass read back from `<run>/params/env.yaml`; any other default changed since the run trained (the command
+low-pass, for one) is the current one. A MuJoCo eval runs the export, whose `export.yaml` holds what the run trained
+with, from its `env.yaml`.
 
 ## Scorecards
 
@@ -63,11 +69,12 @@ scores it again.
   deg; the json also has m and rad (`end_error_m`, `end_rot_error_rad`, `mean`). Targets: 4 mm, 5 deg.
   - Pinned (no `--legs_checkpoint`): the pelvis pinned, no goal curriculum.
   - Coupled (`--legs_checkpoint`, `same` for the run's own): two phases, each from a reset. Standing, the paper's
-    workspace evaluation: zero velocity command, the goals riding on the stance frame, the goal curriculum pinned at `--level`
-    (10: height offsets uniform in -0.5 to 0.1 m). Walking, the paper's loco-manipulation evaluation: a moving
-    velocity command per goal, drawn as training draws them and held 1 s before the goal is drawn; the goals ride on
-    the pelvis, no offset. Both phases also give the legs' linear and angular velocity errors over the goals (as the
-    legs scorecard's errors against the command the policy sees).
+    workspace evaluation: zero velocity command, the goals riding on the stance frame, drawn at the goal curriculum's
+    `--level` (10: the whole pool, the box opened 0.3 m down, so about half need the legs to lower the pelvis).
+    Walking, the paper's loco-manipulation evaluation: a moving velocity command per goal, drawn as training draws
+    them and held 1 s before the goal is drawn; the goals ride on the stance frame, at `--level` too. Both phases
+    also give the legs' linear and angular velocity errors over the goals (as the legs scorecard's errors against the
+    command the policy sees).
   - Reference: the base controller alone (`--ik_only`, zero arms actions) under the same conditions: pinned,
     `scorecard_ik_only`; coupled, `scorecard_ik_only_with_<legs run>_<M>[_level<k>][_share<v>]`. A scorecard reads
     only the reference of its own conditions.
@@ -131,10 +138,25 @@ evaluation per lambda_L (1000 commands, the arms at rest with no upper-body poli
 loco-manipulation (walking) evaluations at all nine (lambda_L, lambda_U) pairs (1000 goals per phase); the IK Upper
 baseline (the base controller alone) per lambda_L; the crouch test at each pair. A scorecard that exists is not scored
 again; `--quick` runs a few robots into `<N>_quick/` to check the pipeline. `report` (run at the end of `run`) writes
-`results.json`, `tables.tex` (the paper's Locomotion, Workspace and LocoManipulation tables: our row at `--ours`
-lambda_L/lambda_U, IK Upper, and empty rows for the baselines this repo does not train), the lambda figures
+`results.json`, `tables.tex` (the paper's results table, Locomotion, Workspace and Loco-manipulation side by side:
+our row at `--ours` lambda_L/lambda_U, IK Upper, and empty rows for the baselines this repo does not train; under it
+the same columns for every pair of lambdas scored), the lambda figures
 (`fig_lambda_{locomotion,workspace,locomanipulation}.pdf`) and, with `--efficiency`, `fig_sample_efficiency.pdf` from
 each named run's training-time scorecards against environment steps.
+
+## The ALMI baseline
+
+```bash
+python -m evals.mujoco.almi export --base <an export folder of ours> --policy <policy_lstm_12800.pt> --out <dir>
+python -m evals.mujoco.almi legs --export <dir> --training_commands --reward_share 0 --out <base>
+python -m evals.mujoco.almi arms --checkpoint <ckpt> --legs_checkpoint same --ik_only --reward_share 0 --out <base>
+python -m evals.mujoco.almi check --export <dir>
+```
+
+ALMI's released lower-body policy (TeleHuman/ALMI-Open, `Data_Collection/mujoco/policy_lstm_12800.pt`; not in this
+repo) on the legs of our MuJoCo robot, driven as ALMI's own MuJoCo script drives them, under the legs and arms
+scorecards unchanged. ALMI released no upper-body policy: in the arms scorecard its arms are our base controller
+alone. The module's docstring has the observation and action layout and what differs from ALMI's own robot model.
 
 ## Plots
 
@@ -184,5 +206,7 @@ report); `parity` (lmg_deploy's controller against the training env, step by ste
 hardware-perturbation grid, 180 s stands, a small command after 60 s, the pre-pose engage grid); `golem`
 (`deploy/golem/run.sh`: the export under lmg_deploy in GOLEM's RoboCasa sim with the full bringup, THE program on
 `/cmd_vel`, scored from the sim's own recording). It uses `~/GOLEM` as it is checked out (the report records the
-commit). A check that cannot run is NOT RUN, which fails the gate. `scripts/train_candidate.sh` trains a candidate,
-scores its legs and arms and runs the gate (`GOLEM_RUN=1` adds the GOLEM run).
+commit). A check that cannot run is NOT RUN, which fails the gate: `metric_code` needs the sport-mode bags' analysis
+folder on the machine (`$SPORTMODE_ANALYSIS_DIR`, default `~/Downloads/HumanoidBags_extracted/analysis`), `parity` an
+lmg_deploy in `~/GOLEM` that imports and accepts the export's format, `golem` docker. `scripts/train_candidate.sh`
+trains a candidate, scores its legs and arms and runs the gate (`GOLEM_RUN=1` adds the GOLEM run).

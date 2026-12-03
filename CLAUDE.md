@@ -45,17 +45,27 @@ Humanoids": keep the code and the paper's text in step (README.md states the rec
   `LocoManip-Marl-Paper-v0` (the paper's task and `train.py`'s default;
   `locomanip_marl_env_cfg.py`), and its two halves `LocoManip-LegsOnly-v0` and
   `LocoManip-ArmsOnly-v0` (`legs_only_env_cfg.py`, `arms_only_env_cfg.py`), which only
-  switch one agent's side off: change the recipe in the paper task's cfg.
-- **Train:** `python scripts/skrl/train.py --headless [--task <id>]`; runs go to
-  `logs/skrl/locomanip_marl/`. The whole pipeline (train, scorecards, export,
-  checks): `scripts/train_candidate.sh`.
+  switch one agent's side off: change the recipe in the paper task's cfg. A variant
+  is a cfg subclass of the paper task's plus its line in that folder's `__init__.py`.
+- **Train:** `python scripts/skrl/train.py --headless --name <name> --seed 42
+  [--task <id>]`: from scratch, 200,016 steps per env with a checkpoint every 9,600
+  (the agent yaml's defaults); runs go to `logs/skrl/locomanip_marl/`. `train.py`
+  saves the run's configuration (`<run>/params/`), not its code: commit before a run
+  that will be kept. The whole pipeline (train, scorecards, export, checks):
+  `scripts/train_candidate.sh`, whose own default is 600k steps for seeds 42 and 43
+  (`ITERATIONS=4167` for 200k).
 - **Evaluate:** everything is in `evals/` (`evals/README.md`), run as
   `python -m evals.<...>` from the repo root: `evals/isaac/{legs,arms}/` and
   `evals/mujoco/{legs,arms}/` (`get_scorecard`, `get_plot`), `get_video` in
   `evals/isaac` and `evals/mujoco`, and `evals/deploy/gate.py` (the metric code,
   parity with GOLEM's controller, MuJoCo stress tests, GOLEM's sim: PASS/FAIL). Isaac
   ones read the run's task from `<run>/params/task.txt`; the MuJoCo and deploy ones run
-  in a separate python with mujoco. Results go to `logs/evals/<run>/`.
+  in a separate python with mujoco. Results go to `logs/evals/<run>/`. The paper's
+  numbers: `evals/paper/` (`run`: the MuJoCo suite over the lambda grid; `report`: its
+  tables and figures). The runs kept for the paper are in `paper_results/` (git LFS).
+- An Isaac eval rebuilds a run from its task, the current defaults and the run's saved
+  overrides, so the task must still be registered and a default changed since the run
+  trained is the new one; the MuJoCo evals read the run's own `params/env.yaml`.
 - The MuJoCo sim (`evals/mujoco/sim.py`) and GOLEM's `lmg_deploy` mirror the arms'
   base controller and the observation layouts term by term: a change to
   `mdp/actions.py`, `mdp/commands.py` or the observation groups needs the same change
