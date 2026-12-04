@@ -6,7 +6,10 @@ The paper task (locomanip_marl_env_cfg.py) with one agent, "whole", for all 26 j
 - its observations are both agents' combined: the shared vector once, the legs' gait phase, both bodies' last
   actions, the wrists' poses and their errors to the goals; no lambdas;
 - its reward is the sum of both bodies' rewards with lambda_U = lambda_L = 0: each body's own terms floored at 0,
-  each body's fall and e-stop costs (env cfg.agent_bodies);
+  each body's fall and e-stop costs (env cfg.agent_bodies). Through the warm start it is the legs' reward alone,
+  as the two-agent legs': the arms' reward (terms and costs) ramps in after the gate with the arms' residual
+  (env cfg.warm_start_ramp_bodies). The run with the arms' reward in the sum from the first step never passed the
+  gate (paper_results/200k_whole_body_final);
 - its critic sees the paper task's env state less the lambdas, one value head (no reward share).
 Commands, curriculum (warm start included: the arm goals on the base controller alone until the legs follow their
 commands), episodes,
@@ -73,6 +76,7 @@ class WholeBodyEnvCfg(LocoManipMarlEnvCfg):
         super().__post_init__()
         self.agent_action_terms = {"whole": [LEGS_ACTION, ARMS_ACTION]}
         self.agent_bodies = {"whole": ["legs", "arms"]}
+        self.warm_start_ramp_bodies = ["arms"]  # the legs' reward alone until the gate
         # no reward share: both bodies' rewards are their own terms
         share = self.commands.reward_share
         share.lambda_legs_range = (0.0, 0.0)

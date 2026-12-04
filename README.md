@@ -58,7 +58,9 @@ with the arms at rest and no reward share; the arms on a pinned pelvis with no c
 `LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`, `agents/skrl_mappo_wholebody_cfg.yaml`) is the paper's monolithic
 baseline: one agent for all 26 joints on the same task, warm start included. It observes both agents' observations
 combined (no lambdas), its 26 actions are interpreted as the legs' then the arms', and its reward is the sum of both
-bodies' rewards with both lambdas at 0. Its network is each player's (an LSTM of 64, [256, 128, 64]); the legs' and
+bodies' rewards with both lambdas at 0; through the warm start it is the legs' reward alone, and the arms' reward
+(their terms, fall and e-stop costs) ramps in after the gate with the arms' residual, as the legs' share does for
+the two policies. Its network is each player's (an LSTM of 64, [256, 128, 64]); the legs' and
 the arms' std bounds, initial std and entropy bonus carry over per action dimension.
 
 ## Layout

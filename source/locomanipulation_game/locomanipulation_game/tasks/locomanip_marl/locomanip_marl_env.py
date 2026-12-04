@@ -11,7 +11,8 @@ them onto the per-agent dicts:
                   steps and golem_estop_penalty on the step a GOLEM e-stop trip starts, plus lambda_i x the other
                   body's task terms (cfg.reward_share_terms, floored at 0); the per-body streams go to the learner in
                   extras["reward_share"]. An agent's reward is the sum of its bodies' (cfg.agent_bodies): one body
-                  each in the two-agent tasks, both for the whole-body agent
+                  each in the two-agent tasks, both for the whole-body agent, whose arms' reward counts times the
+                  arm goals' ramp (cfg.warm_start_ramp_bodies: 0 through the warm start)
     dones:        one TerminationManager, shared (one body, one episode)
 
 Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms follow their
@@ -264,7 +265,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self._share_sums[f"{body}/share_of_{other}_tracking"] += lam[body] * track[other]
         # for the learner (recurrent.RewardShareMAPPO): R_i = own_i + lambda_i track_j, per body
         self.extras.setdefault("reward_share", {}).update(own=own, track=track, **{"lambda": lam})
-        return {agent: sum(body_rewards[body] for body in self.cfg.agent_bodies[agent])
+        # a body in cfg.warm_start_ramp_bodies counts times the arm goals' ramp: 0 through the warm start
+        ramp = self._arm_command.goal_ramp
+        return {agent: sum(body_rewards[body] * (ramp if body in self.cfg.warm_start_ramp_bodies else 1.0)
+                           for body in self.cfg.agent_bodies[agent])
                 for agent in self.cfg.possible_agents}
 
     def _get_observations(self) -> dict[str, torch.Tensor]:

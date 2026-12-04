@@ -641,6 +641,12 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     agent_bodies: dict[str, list[str]] = {"legs": ["legs"], "arms": ["arms"]}
     """Per agent, the bodies (rewards' groups: legs, arms) whose rewards it gets, summed. One each here; the whole-body
     agent (whole_body_env_cfg.py) gets both."""
+    warm_start_ramp_bodies: list[str] = []
+    """Bodies whose reward (their terms, their fall and e-stop costs) counts in their agent's sum times the arm goals'
+    ramp (ArmTargetsCommand.goal_ramp): 0 through the warm start, then 0 -> 1 with the arms' residual; 1 outside
+    training. The whole-body agent's arms (whole_body_env_cfg.py): through the warm start its reward is the legs'
+    alone, as the two-agent legs', whose share of the arms' reward is held back the same way
+    (reward_share_ramp_agents). []: every body in full from the first step."""
     clip_actions: float = CLIP_ACTIONS
     termination_penalty: float = -20.0
     """Added to both agents' rewards on a step that ends in a fall, after the floor at 0."""
