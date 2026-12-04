@@ -70,28 +70,66 @@ As logged (TensorBoard), on training's own commands and goals: the last step, an
 ## MuJoCo, final checkpoint
 
 `python -m evals.paper.run --checkpoint <run>/checkpoints/agent_200016.pt --only locomotion,ik,crouch`, on the CPU, 4
-workers, code `928c944`; results in `logs/evals/2026-12-03_14-57-35_ik_upper/paper/200016/`. The evals read the run's
-own residual gain, so its arms are the base controller in every scorecard; the workspace scorecards with an arms
-policy would repeat the IK ones and were not run.
+workers, 2026-12-04 00:27 to 01:35; results in `logs/evals/2026-12-03_14-57-35_ik_upper/paper/200016/`, copied here as
+`mujoco_paper_suite/` (every scorecard's json, md and log, `results.json`, `tables.tex`). The evals read the run's own
+residual gain, so its arms are the base controller in every scorecard (the exports' `arm_residual_scales` are all 0);
+the workspace scorecards with an arms policy would repeat the IK ones and were not run.
+
+Code, as each scorecard stamps it: the three locomotion scorecards and the nine crouch tests on `928c944`; `ik_L0` on
+`bfd4017`, `ik_L0.5` on `53e06b0-dirty`, `ik_L1` on `c3011a2`. The repo moved under the suite while it ran (pulls, and
+the next task's change being written and committed): none of those commits changes a file under `evals/`,
+`mdp/actions.py`, `mdp/commands.py` or the observation groups; they add `paper_results/` folders and two env cfg
+fields for the whole-body task, both empty for this task.
 
 Locomotion (125 robots, 1000 commands drawn as training draws them, the arms held at 0 rad with no arms policy),
-against the lag-allowed command while stepping:
+against the lag-allowed command while stepping, and the errors against the command the policy sees (the paper
+table's Lin. and Ang.):
 
-| lambda_L | Robots that fell | Direction cosine | Turn sense | Linear error (m/s) | Angular error (rad/s) | Speed / commanded | Turn rate / commanded |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 0 | 0 of 125 | 0.959 | 0.993 | 0.090 | 0.100 | 0.858 | 0.763 |
-| 0.5 | 0 of 125 | 0.940 | 0.997 | 0.105 | 0.097 | 0.796 | 0.756 |
-| 1 | 0 of 125 | 0.885 | 0.989 | 0.129 | 0.123 | 0.784 | 0.654 |
+| lambda_L | Robots that fell | Direction cosine | Turn sense | Linear error (m/s) | Angular error (rad/s) | Speed / commanded | Turn rate / commanded | Lin. vs the command seen (m/s) | Ang. vs the command seen (rad/s) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 0 of 125 | 0.959 | 0.993 | 0.090 | 0.100 | 0.858 | 0.763 | 0.079 | 0.086 |
+| 0.5 | 0 of 125 | 0.940 | 0.997 | 0.105 | 0.097 | 0.796 | 0.756 | 0.091 | 0.082 |
+| 1 | 0 of 125 | 0.885 | 0.989 | 0.129 | 0.123 | 0.784 | 0.654 | 0.111 | 0.104 |
 
-The crouch tests and the IK Upper scorecards (the arm goals standing and walking) were still being scored when this
-was committed; their numbers are added here when they finish.
+IK Upper, standing: the workspace evaluation (125 robots x 8 goals at goal level 10, zero velocity command, the base
+controller alone on the run's legs):
+
+| lambda_L | Goals with a fall | Reached 5 cm / 20 deg | Reached 5 mm / 5 deg | End position error, mean / median (mm) | End rotation error, mean (deg) | Legs' linear / angular error (m/s, rad/s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 0.000 | 0.892 | 0.592 | 6.79 / 0.71 | 2.35 | 0.023 / 0.021 |
+| 0.5 | 0.000 | 0.925 | 0.642 | 5.05 / 0.71 | 1.62 | 0.024 / 0.026 |
+| 1 | 0.001 | 0.952 | 0.578 | 4.76 / 1.28 | 1.44 | 0.033 / 0.040 |
+
+IK Upper, walking: the loco-manipulation evaluation (the same, a moving velocity command per goal):
+
+| lambda_L | Goals with a fall | Reached 5 cm / 20 deg | Reached 5 mm / 5 deg | End position error, mean / median (mm) | End rotation error, mean (deg) | Legs' linear / angular error (m/s, rad/s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 0.000 | 0.718 | 0.000 | 18.63 / 10.29 | 5.56 | 0.107 / 0.120 |
+| 0.5 | 0.000 | 0.874 | 0.000 | 12.09 / 8.06 | 3.38 | 0.121 / 0.125 |
+| 1 | 0.000 | 0.922 | 0.000 | 10.88 / 7.84 | 2.60 | 0.142 / 0.143 |
+
+The paper table's IK Upper row as `tables.tex` writes it (lambda_L 0.5; Pos. in m, Ori. in rad): Workspace 0.0050 /
+0.028 / 0.000; Loco-manipulation Lin. 0.121, Ang. 0.125, Pos. 0.0121, Ori. 0.059, Fall 0.000.
+
+Crouch test (32 robots x 14 goals, standing still, goals balanced over the drops they need, 0 to 30 cm). The three
+scorecards of one lambda_L (lambda_U 0, 0.5, 1) have the same numbers to every digit shown:
+
+| lambda_L | Goals with a fall | Reached 5 cm / 20 deg | Crouch gain (over robots) | Lower end of its 95% interval | Pelvis on goals within the standing reach (m) | Pelvis on goals needing a 30 cm drop (m; they need 0.680) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 0.0% | 90% | 0.34 +- 0.06 | 0.276 | 0.863 | 0.755 |
+| 0.5 | 0.0% | 93% | 0.45 +- 0.06 | 0.393 | 0.889 | 0.739 |
+| 1 | 0.0% | 94% | 0.59 +- 0.05 | 0.532 | 0.935 | 0.748 |
+
+The MuJoCo video program (`evals.mujoco.get_video`, the checkpoint as `--legs` and `--arms`, 94 s) had no falls at
+checkpoints 28,800, 57,600, 96,000, 144,000 and 200,016.
 
 ## Contents
 
 `checkpoints/agent_<step>.pt` (every 9,600 steps and the last, 200,016; `best_agent.pt` is skrl's own),
 `curriculum/state_<step>.pt` (the curriculum state each checkpoint goes with), `params/` (the env and agent
 configuration as run, the task and the override), `arm_goal_pool.pt` (the arm goals' pool), the TensorBoard event
-file, `train_log.txt` (the training process's output, the progress bar's lines taken out).
+file, `train_log.txt` (the training process's output, the progress bar's lines taken out),
+`mujoco_paper_suite/` (the MuJoCo paper suite's results on the final checkpoint, above).
 
 To evaluate a checkpoint from here: `python -m evals.mujoco.legs.get_scorecard --checkpoint
 paper_results/200k_ik_upper/checkpoints/agent_200016.pt --training_commands` (results go to

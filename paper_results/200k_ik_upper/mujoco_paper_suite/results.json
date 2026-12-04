@@ -1,0 +1,175 @@
+{
+ "locomotion": {
+  "L0.5": {
+   "lin_err": 0.09136972718612366,
+   "ang_err": 0.08227885265326881,
+   "fall_rate": 0.0,
+   "robots": 125,
+   "commands": 1000
+  },
+  "L0": {
+   "lin_err": 0.07945342625383973,
+   "ang_err": 0.08612623805439641,
+   "fall_rate": 0.0,
+   "robots": 125,
+   "commands": 1000
+  },
+  "L1": {
+   "lin_err": 0.11140631535936933,
+   "ang_err": 0.10377603495514268,
+   "fall_rate": 0.0,
+   "robots": 125,
+   "commands": 1000
+  }
+ },
+ "workspace": {},
+ "locomanipulation": {},
+ "ik_workspace": {
+  "L0.5": {
+   "ee_pos_m": 0.005048760441473859,
+   "ee_rot_rad": 0.028307735919952393,
+   "fall_rate": 0.0,
+   "reached_5cm_20deg": 0.925,
+   "reached_5mm_5deg": 0.642,
+   "lin_err": 0.024321658335866032,
+   "ang_err": 0.026303000221508045,
+   "goals": 1000
+  },
+  "L0": {
+   "ee_pos_m": 0.006787357491473813,
+   "ee_rot_rad": 0.040932197123765945,
+   "fall_rate": 0.0,
+   "reached_5cm_20deg": 0.892,
+   "reached_5mm_5deg": 0.592,
+   "lin_err": 0.02328904682058867,
+   "ang_err": 0.020655995845843846,
+   "goals": 1000
+  },
+  "L1": {
+   "ee_pos_m": 0.004761812569655036,
+   "ee_rot_rad": 0.02520310878753662,
+   "fall_rate": 0.001,
+   "reached_5cm_20deg": 0.952,
+   "reached_5mm_5deg": 0.578,
+   "lin_err": 0.033436651688745156,
+   "ang_err": 0.03976767514162436,
+   "goals": 1000
+  }
+ },
+ "ik_locomanipulation": {
+  "L0.5": {
+   "ee_pos_m": 0.012092037722002714,
+   "ee_rot_rad": 0.05893510952591896,
+   "fall_rate": 0.0,
+   "reached_5cm_20deg": 0.874,
+   "reached_5mm_5deg": 0.0,
+   "lin_err": 0.12126049619975647,
+   "ang_err": 0.12454139604565931,
+   "goals": 1000
+  },
+  "L0": {
+   "ee_pos_m": 0.018631939441664143,
+   "ee_rot_rad": 0.09710434824228287,
+   "fall_rate": 0.0,
+   "reached_5cm_20deg": 0.718,
+   "reached_5mm_5deg": 0.0,
+   "lin_err": 0.10728734935651486,
+   "ang_err": 0.12000328670123861,
+   "goals": 1000
+  },
+  "L1": {
+   "ee_pos_m": 0.010882356605725363,
+   "ee_rot_rad": 0.045370232313871384,
+   "fall_rate": 0.0,
+   "reached_5cm_20deg": 0.922,
+   "reached_5mm_5deg": 0.0,
+   "lin_err": 0.14160928132917083,
+   "ang_err": 0.14288794928794882,
+   "goals": 1000
+  }
+ },
+ "crouch": {
+  "L0.5_U0.5": {
+   "crouch_gain": 0.45167225123063753,
+   "crouch_gain_ci95": 0.058234894118865656,
+   "stand_height_m": 0.8885551379864498,
+   "rise_gain": 0.393479909223983,
+   "goal_dependent": true,
+   "fall_rate": 0.0
+  },
+  "L0.5_U0": {
+   "crouch_gain": 0.45167225123063753,
+   "crouch_gain_ci95": 0.058234894118865656,
+   "stand_height_m": 0.8885551379864498,
+   "rise_gain": 0.393479909223983,
+   "goal_dependent": true,
+   "fall_rate": 0.0
+  },
+  "L0.5_U1": {
+   "crouch_gain": 0.45167225123063753,
+   "crouch_gain_ci95": 0.058234894118865656,
+   "stand_height_m": 0.8885551379864498,
+   "rise_gain": 0.393479909223983,
+   "goal_dependent": true,
+   "fall_rate": 0.0
+  },
+  "L0_U0.5": {
+   "crouch_gain": 0.3380634813976823,
+   "crouch_gain_ci95": 0.06167240400428394,
+   "stand_height_m": 0.8631834648854064,
+   "rise_gain": 0.26788833445735066,
+   "goal_dependent": true,
+   "fall_rate": 0.0
+  },
+  "L0_U0": {
+   "crouch_gain": 0.3380634813976823,
+   "crouch_gain_ci95": 0.06167240400428394,
+   "stand_height_m": 0.8631834648854064,
+   "rise_gain": 0.26788833445735066,
+   "goal_dependent": true,
+   "fall_rate": 0.0
+  },
+  "L0_U1": {
+   "crouch_gain": 0.3380634813976823,
+   "crouch_gain_ci95": 0.06167240400428394,
+   "stand_height_m": 0.8631834648854064,
+   "rise_gain": 0.26788833445735066,
+   "goal_dependent": true,
+   "fall_rate": 0.0
+  },
+  "L1_U0.5": {
+   "crouch_gain": 0.5851964219830064,
+   "crouch_gain_ci95": 0.05290588177749416,
+   "stand_height_m": 0.9348900548605358,
+   "rise_gain": 0.5411537072345509,
+   "goal_dependent": true,
+   "fall_rate": 0.0
+  },
+  "L1_U0": {
+   "crouch_gain": 0.5851964219830064,
+   "crouch_gain_ci95": 0.05290588177749416,
+   "stand_height_m": 0.9348900548605358,
+   "rise_gain": 0.5411537072345509,
+   "goal_dependent": true,
+   "fall_rate": 0.0
+  },
+  "L1_U1": {
+   "crouch_gain": 0.5851964219830064,
+   "crouch_gain_ci95": 0.05290588177749416,
+   "stand_height_m": 0.9348900548605358,
+   "rise_gain": 0.5411537072345509,
+   "goal_dependent": true,
+   "fall_rate": 0.0
+  }
+ },
+ "lambdas": [
+  0.0,
+  0.5,
+  1.0
+ ],
+ "checkpoint": "/home/correlllab/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-03_14-57-35_ik_upper/checkpoints/agent_200016.pt",
+ "ours": {
+  "lambda_L": 0.5,
+  "lambda_U": 0.5
+ }
+}
