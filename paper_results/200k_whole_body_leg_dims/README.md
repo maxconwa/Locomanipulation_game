@@ -122,7 +122,7 @@ where no video was rendered. The gate passed at 64,400.
 | 172,800 | 0.264 | 0.364 | 0.318 | 0.596 | 0.34 | 0.42 | 10 | 0.85 | 0.91 | 0.800 | 0.810 | 0.839 | 0.600 | 0.262 |  |
 | 182,400 | 0.273 | 0.365 | 0.262 | 0.578 | 0.35 | 0.42 | 10 | 0.85 | 0.91 | 0.797 | 0.810 | 0.835 | 0.600 | 0.286 |  |
 | 192,000 | 0.270 | 0.369 | 0.294 | 0.571 | 0.34 | 0.42 | 10 | 0.84 | 0.91 | 0.802 | 0.813 | 0.836 | 0.600 | 0.308 |  |
-| 200,016 | 0.270 | 0.368 | 0.266 | 0.570 | 0.29 | 0.40 | 10 | 0.85 | 0.91 | 0.802 | 0.812 | 0.834 | 0.600 | 0.329 |  |
+| 200,016 | 0.270 | 0.368 | 0.266 | 0.570 | 0.29 | 0.40 | 10 | 0.85 | 0.91 | 0.802 | 0.812 | 0.834 | 0.600 | 0.329 | 0 |
 
 Through step 64,400 the arms are on their base controller alone and every goal is from level 1, so the reach column
 there is the base controller's, and there are no goals needing a crouch.
@@ -203,8 +203,7 @@ locomotion, of goals in the other two):
   on goals needing a 30 cm drop (which need 0.68 m); reached at 5 cm / 20 deg 0.72 at 0 cm of drop, 0.92 at 10 cm,
   0.94 at 20 cm, 0.73 at 30 cm.
 - The MuJoCo video program (`evals.mujoco.get_video`, the checkpoint as `--legs` and `--arms`, 94 s) had 1 fall at
-  checkpoint 86,400 and none at 19,200, 28,800, 38,400, 57,600, 96,000 and 144,000; the video of 200,016 was still
-  rendering when this was written.
+  checkpoint 86,400 and none at 19,200, 28,800, 38,400, 57,600, 96,000, 144,000 and 200,016.
 
 ## Contents
 
