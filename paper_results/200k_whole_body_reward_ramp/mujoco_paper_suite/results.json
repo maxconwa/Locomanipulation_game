@@ -1,0 +1,77 @@
+{
+ "locomotion": {
+  "L0": {
+   "lin_err": 0.20148455132719498,
+   "ang_err": 0.27818478508015804,
+   "fall_rate": 0.384,
+   "robots": 125,
+   "commands": 1000
+  }
+ },
+ "workspace": {
+  "L0_U0": {
+   "ee_pos_m": 0.015163478474446592,
+   "ee_rot_rad": 0.10704579204320908,
+   "fall_rate": 0.006,
+   "reached_5cm_20deg": 0.766,
+   "reached_5mm_5deg": 0.061,
+   "lin_err": 0.04341550385194011,
+   "ang_err": 0.052097526221778226,
+   "goals": 1000
+  }
+ },
+ "locomanipulation": {
+  "L0_U0": {
+   "ee_pos_m": 0.023407613348637196,
+   "ee_rot_rad": 0.15910933911800385,
+   "fall_rate": 0.001,
+   "reached_5cm_20deg": 0.698,
+   "reached_5mm_5deg": 0.0,
+   "lin_err": 0.255618055781434,
+   "ang_err": 0.34848941645299986,
+   "goals": 1000
+  }
+ },
+ "ik_workspace": {
+  "L0": {
+   "ee_pos_m": 0.0353533119859211,
+   "ee_rot_rad": 0.11973346024751663,
+   "fall_rate": 0.185,
+   "reached_5cm_20deg": 0.387,
+   "reached_5mm_5deg": 0.051,
+   "lin_err": 0.11905522587017411,
+   "ang_err": 0.122562371055561,
+   "goals": 1000
+  }
+ },
+ "ik_locomanipulation": {
+  "L0": {
+   "ee_pos_m": 0.04686785387314785,
+   "ee_rot_rad": 0.1368536800146103,
+   "fall_rate": 0.163,
+   "reached_5cm_20deg": 0.175,
+   "reached_5mm_5deg": 0.001,
+   "lin_err": 0.3023154445718622,
+   "ang_err": 0.354531756781975,
+   "goals": 1000
+  }
+ },
+ "crouch": {
+  "L0_U0": {
+   "crouch_gain": 0.228912732433019,
+   "crouch_gain_ci95": 0.022757626557610593,
+   "stand_height_m": 0.8238152794606048,
+   "rise_gain": 0.238039787951423,
+   "goal_dependent": true,
+   "fall_rate": 0.004464285714285714
+  }
+ },
+ "lambdas": [
+  0.0
+ ],
+ "checkpoint": "/home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-03_23-23-47_wb_ramp/checkpoints/agent_200016.pt",
+ "ours": {
+  "lambda_L": 0.5,
+  "lambda_U": 0.5
+ }
+}

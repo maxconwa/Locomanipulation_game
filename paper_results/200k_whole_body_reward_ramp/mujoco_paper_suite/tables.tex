@@ -1,0 +1,39 @@
+\begin{table*}[b]
+\centering
+\caption{MuJoCo results over 1000 commands or goals per evaluation. Lin.\ in m/s, Ang.\ in rad/s, Pos.\ in m, Ori.\ in rad; lower is better.}
+\label{tab:results}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{l ccc ccc ccccc}
+\toprule
+ & \multicolumn{3}{c}{Locomotion} & \multicolumn{3}{c}{Workspace}
+ & \multicolumn{5}{c}{Loco-manipulation} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-12}
+Model & Lin. & Ang. & Fall & Pos. & Ori. & Fall & Lin. & Ang. & Pos. & Ori. & Fall \\
+\midrule
+$\pi_{wb}$ &  &  &  &  &  &  &  &  &  &  &  \\
+ALMI &  &  &  &  &  &  &  &  &  &  &  \\
+IK Upper & -- & -- & -- &  &  &  &  &  &  &  &  \\
+Cold start, $\lambda_U{=}\ \ \lambda_L{=}$ &  &  &  &  &  &  &  &  &  &  &  \\
+Ours, $\lambda_U{=}0.5,\ \lambda_L{=}0.5$ &  &  &  &  &  &  &  &  &  &  &  \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[b]
+\centering
+\caption{Our method at each pair of reward-sharing weights. Lin.\ in m/s, Ang.\ in rad/s, Pos.\ in m, Ori.\ in rad; lower is better.}
+\label{tab:lambda_grid}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{l ccc ccc ccccc}
+\toprule
+ & \multicolumn{3}{c}{Locomotion} & \multicolumn{3}{c}{Workspace}
+ & \multicolumn{5}{c}{Loco-manipulation} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-12}
+Model & Lin. & Ang. & Fall & Pos. & Ori. & Fall & Lin. & Ang. & Pos. & Ori. & Fall \\
+\midrule
+$\lambda_U{=}0,\ \lambda_L{=}0$ & 0.201 & 0.278 & 0.384 & 0.0152 & 0.107 & 0.006 & 0.256 & 0.348 & 0.0234 & 0.159 & 0.001 \\
+\bottomrule
+\end{tabular}
+\end{table*}

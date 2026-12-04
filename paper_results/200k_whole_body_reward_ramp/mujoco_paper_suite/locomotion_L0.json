@@ -1,0 +1,733 @@
+{
+ "stride_samples": 70,
+ "response": {
+  "vx": {
+   "tau": 0.15,
+   "delay": 0.4,
+   "bias": -0.06446228251420577,
+   "gain": 0.06953362433364244,
+   "r2": 0.010456389024578017,
+   "resid_rmse": 0.13980849183306568
+  },
+  "vy": {
+   "tau": 1.2,
+   "delay": 0.45,
+   "bias": 0.018915260937237513,
+   "gain": 0.5044378247633861,
+   "r2": 0.4498022237595357,
+   "resid_rmse": 0.10698431144819485
+  },
+  "wz": {
+   "tau": 1.15,
+   "delay": 0.0,
+   "bias": -0.0691363695941894,
+   "gain": -0.047401590344005574,
+   "r2": 0.021711596483246498,
+   "resid_rmse": 0.11857768158177362
+  }
+ },
+ "tracking_vs_lagged": {
+  "lin_err_mean": 0.21913838622992154,
+  "lin_err_p95": 0.5121405049278369,
+  "ang_err_mean": 0.29436339023455127,
+  "ang_err_p95": 0.9158365124786744,
+  "cos_v_mean": 0.48181405794432913,
+  "cos_v_p10": -0.4928373856175811,
+  "n_cos_s": 3051.4,
+  "turn_sign_agree": 0.4739860304575886,
+  "n_turn_s": 2207.66,
+  "speed_ratio_median": 0.3505148052490695,
+  "turn_ratio_median": -0.0246237258677327
+ },
+ "tracking_vs_command": {
+  "lin_err_mean": 0.23730577770979816,
+  "lin_err_p95": 0.5460819411788728,
+  "ang_err_mean": 0.3161906423826478,
+  "ang_err_p95": 0.9958908317561876,
+  "cos_v_mean": 0.4479533258106385,
+  "cos_v_p10": -0.5606759107321818,
+  "n_cos_s": 3035.4,
+  "turn_sign_agree": 0.4738290206354405,
+  "n_turn_s": 1984.45,
+  "speed_ratio_median": 0.3124138416291109,
+  "turn_ratio_median": -0.020164077986590045
+ },
+ "subsets": {
+  "step": {
+   "n_samples": 0
+  },
+  "flick": {
+   "n_samples": 0
+  },
+  "small": {
+   "n_samples": 0
+  },
+  "sampled": {
+   "lin_err_mean": 0.2305539363624723,
+   "lin_err_p95": 0.5238107486599706,
+   "ang_err_mean": 0.3126115495448897,
+   "ang_err_p95": 0.9324703209562317,
+   "cos_v_mean": 0.4828679948660402,
+   "cos_v_p10": -0.4883576257129576,
+   "n_cos_s": 2985.9,
+   "turn_sign_agree": 0.47198356976576694,
+   "n_turn_s": 2152.13,
+   "speed_ratio_median": 0.3499937108261229,
+   "turn_ratio_median": -0.02636120448142659
+  }
+ },
+ "command_tracking": {
+  "lin_err_mean": 0.20148455132719498,
+  "ang_err_mean": 0.27818478508015804,
+  "lin_err_p95": 0.5042197206529448,
+  "ang_err_p95": 0.9491572015701328,
+  "seconds": 4887.37,
+  "command_tau": 0.5,
+  "while_commanded": {
+   "lin_err_mean": 0.2561405109689758,
+   "ang_err_mean": 0.3537426464119112,
+   "lin_err_p95": 0.5434274140939478,
+   "ang_err_p95": 1.0120821748398965,
+   "seconds": 3665.86
+  }
+ },
+ "num_envs": 125,
+ "policy_dt": 0.01,
+ "gait_period": 0.7,
+ "seconds_valid": 5797.95,
+ "seconds_stepping": 4475.95,
+ "seconds_commanded": 3665.86,
+ "commanded_not_stepping_share": 0.00015003300726159756,
+ "small_not_stepping_share": 0.0,
+ "falls": 48,
+ "fall_rate": 0.384,
+ "falls_by_kind": {
+  "after_program": 2,
+  "settle": 0,
+  "step": 0,
+  "flick": 0,
+  "small": 0,
+  "sampled": 46
+ },
+ "falls_per_min": 0.49672557809026263,
+ "estop_share": 0.0,
+ "gait": {
+  "stride_T_median": 0.6999999999999993,
+  "stride_T_iqr": 0.040000000000000924,
+  "n_strides": 11501
+ },
+ "tilt": {
+  "roll_sd_deg": 2.807091888115309,
+  "pitch_sd_deg": 2.8612893633803873
+ },
+ "feet": {
+  "seconds": 3665.309999999998,
+  "steps_per_s": 2.8881595281163137,
+  "clearance_median_cm": 7.937670547578596,
+  "clearance_p10_cm": 6.483985432379158,
+  "stride_dz_median_cm": 8.682674120204393,
+  "stride_dz_p90_cm": 10.782377204072546,
+  "knee_swing_median": 0.38519299030303866,
+  "knee_peak_median": 1.7798902392387386,
+  "air_share": 0.2559551579538975,
+  "double_support_share": 0.4920293235769962,
+  "air_phases_per_s": 3.0851415023558717,
+  "air_phase_s_median": 0.16,
+  "air_lift_median_cm": 7.360903546214104,
+  "air_lift_p90_cm": 10.066517218947407
+ },
+ "backend": "mujoco",
+ "body": "legs",
+ "run": "2026-12-03_23-23-47_wb_ramp",
+ "step": 200016,
+ "checkpoint": "/home/max/Locomanipulation_game/logs/skrl/locomanip_marl/2026-12-03_23-23-47_wb_ramp/checkpoints/agent_200016.pt",
+ "export": "/home/max/Locomanipulation_game/logs/evals/2026-12-03_23-23-47_wb_ramp/mujoco/exports/export_200016",
+ "plant": "isaac",
+ "full": [
+  0.5,
+  0.5,
+  1.0
+ ],
+ "overrides": [],
+ "training_commands": true,
+ "other_policy": null,
+ "conditions": {
+  "backend": "mujoco",
+  "body": "legs",
+  "num_envs": 125,
+  "segments_per_env": 8,
+  "seed": 7,
+  "plant": "isaac",
+  "actions": "mean",
+  "arms": "zero",
+  "commands": "training",
+  "reward_share": 0.0
+ },
+ "conditions_hash": "52696738da",
+ "code_commit": "53e06b0",
+ "rows": [
+  {
+   "section": "Tracking: the lag-allowed command, while stepping",
+   "key": "cos_v_mean",
+   "label": "Direction cos(commanded, actual) xy velocity, mean",
+   "value": 0.48181405794432913,
+   "reference": "0.96 (creep removed; 0.65 raw)",
+   "target": 0.95,
+   "sense": "ge",
+   "digits": 3,
+   "met": false
+  },
+  {
+   "section": "Tracking: the lag-allowed command, while stepping",
+   "key": "turn_sign_agree",
+   "label": "Turn sense correct, commanded |wz| > 0.1 rad/s",
+   "value": 0.4739860304575886,
+   "reference": 0.994,
+   "target": 0.99,
+   "sense": "ge",
+   "digits": 3,
+   "met": false
+  },
+  {
+   "section": "Tracking: the lag-allowed command, while stepping",
+   "key": "lin_err_mean",
+   "label": "Linear velocity error, mean (m/s)",
+   "value": 0.21913838622992154,
+   "reference": 0.147,
+   "target": 0.15,
+   "sense": "le",
+   "digits": 3,
+   "met": false
+  },
+  {
+   "section": "Tracking: the lag-allowed command, while stepping",
+   "key": "ang_err_mean",
+   "label": "Angular velocity error, mean (rad/s)",
+   "value": 0.29436339023455127,
+   "reference": 0.05,
+   "target": 0.05,
+   "sense": "le",
+   "digits": 3,
+   "met": false
+  },
+  {
+   "section": "Tracking: the lag-allowed command, while stepping",
+   "key": "speed_ratio_median",
+   "label": "Linear speed achieved / commanded, median",
+   "value": 0.3505148052490695,
+   "reference": 0.93,
+   "target": 0.9,
+   "sense": "ge",
+   "digits": 3,
+   "met": false
+  },
+  {
+   "section": "Tracking: the lag-allowed command, while stepping",
+   "key": "turn_ratio_median",
+   "label": "Turn rate achieved / commanded, median",
+   "value": -0.0246237258677327,
+   "reference": 0.91,
+   "target": 0.9,
+   "sense": "ge",
+   "digits": 3,
+   "met": false
+  },
+  {
+   "section": "Tracking: the lag-allowed command, while stepping",
+   "key": "lin_err_p95",
+   "label": "Linear velocity error, p95 (m/s)",
+   "value": 0.5121405049278369,
+   "reference": 0.221,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Tracking: the lag-allowed command, while stepping",
+   "key": "ang_err_p95",
+   "label": "Angular velocity error, p95 (rad/s)",
+   "value": 0.9158365124786744,
+   "reference": 0.122,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "The command the policy sees, the whole program: stride-mean velocity error; falls",
+   "key": "cmd_lin_err_mean",
+   "label": "Linear velocity error vs the command the policy sees, mean (m/s)",
+   "value": 0.20148455132719498,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "The command the policy sees, the whole program: stride-mean velocity error; falls",
+   "key": "cmd_ang_err_mean",
+   "label": "Angular velocity error vs the command the policy sees, mean (rad/s)",
+   "value": 0.27818478508015804,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "The command the policy sees, the whole program: stride-mean velocity error; falls",
+   "key": "fall_rate",
+   "label": "Fall rate: envs that fell, share",
+   "value": 0.384,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "The command the policy sees, the whole program: stride-mean velocity error; falls",
+   "key": "falls",
+   "label": "Envs that fell",
+   "value": 48.0,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 0,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "vx_gain",
+   "label": "vx gain",
+   "value": 0.06953362433364244,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "vx_delay",
+   "label": "vx delay (s)",
+   "value": 0.4,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "vx_tau",
+   "label": "vx tau (s)",
+   "value": 0.15,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "vx_bias",
+   "label": "vx bias",
+   "value": -0.06446228251420577,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "vy_gain",
+   "label": "vy gain",
+   "value": 0.5044378247633861,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "vy_delay",
+   "label": "vy delay (s)",
+   "value": 0.45,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "vy_tau",
+   "label": "vy tau (s)",
+   "value": 1.2,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "vy_bias",
+   "label": "vy bias",
+   "value": 0.018915260937237513,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "wz_gain",
+   "label": "wz gain",
+   "value": -0.047401590344005574,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "wz_delay",
+   "label": "wz delay (s)",
+   "value": 0.0,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "wz_tau",
+   "label": "wz tau (s)",
+   "value": 1.15,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Response fit per axis",
+   "key": "wz_bias",
+   "label": "wz bias",
+   "value": -0.0691363695941894,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "stride_T_median",
+   "label": "Stride period, median (s)",
+   "value": 0.6999999999999993,
+   "reference": 0.7,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "stride_T_iqr",
+   "label": "Stride period, IQR (s)",
+   "value": 0.040000000000000924,
+   "reference": 0.01,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "steps_per_s",
+   "label": "Steps per second (knee peaks)",
+   "value": 2.8881595281163137,
+   "reference": 2.78,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "clearance_median_cm",
+   "label": "Swing clearance at the knee peak, median (cm)",
+   "value": 7.937670547578596,
+   "reference": 5.95,
+   "target": null,
+   "sense": null,
+   "digits": 1,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "clearance_p10_cm",
+   "label": "Swing clearance at the knee peak, p10 (cm)",
+   "value": 6.483985432379158,
+   "reference": 5.34,
+   "target": null,
+   "sense": null,
+   "digits": 1,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "stride_dz_median_cm",
+   "label": "Ankle height difference per stride, median (cm)",
+   "value": 8.682674120204393,
+   "reference": 6.3,
+   "target": null,
+   "sense": null,
+   "digits": 1,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "stride_dz_p90_cm",
+   "label": "Ankle height difference per stride, p90 (cm)",
+   "value": 10.782377204072546,
+   "reference": 6.8,
+   "target": null,
+   "sense": null,
+   "digits": 1,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "knee_swing_median",
+   "label": "Knee swing per stride, median (rad)",
+   "value": 0.38519299030303866,
+   "reference": 0.4,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "knee_peak_median",
+   "label": "Knee swing peak, median (rad)",
+   "value": 1.7798902392387386,
+   "reference": 1.02,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "air_share",
+   "label": "Foot in the air, share of foot-time",
+   "value": 0.2559551579538975,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "double_support_share",
+   "label": "Both feet down, share of time",
+   "value": 0.4920293235769962,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "air_phases_per_s",
+   "label": "Air phases per second",
+   "value": 3.0851415023558717,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "air_phase_s_median",
+   "label": "Air phase duration, median (s)",
+   "value": 0.16,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "air_lift_median_cm",
+   "label": "Peak lift per air phase, median (cm)",
+   "value": 7.360903546214104,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 1,
+   "met": null
+  },
+  {
+   "section": "Gait and feet (while commanded and stepping)",
+   "key": "air_lift_p90_cm",
+   "label": "Peak lift per air phase, p90 (cm)",
+   "value": 10.066517218947407,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 1,
+   "met": null
+  },
+  {
+   "section": "Posture and safety",
+   "key": "roll_sd_deg",
+   "label": "Torso roll sd while stepping (deg)",
+   "value": 2.807091888115309,
+   "reference": 0.83,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Posture and safety",
+   "key": "pitch_sd_deg",
+   "label": "Torso pitch sd while stepping (deg)",
+   "value": 2.8612893633803873,
+   "reference": 0.75,
+   "target": null,
+   "sense": null,
+   "digits": 2,
+   "met": null
+  },
+  {
+   "section": "Posture and safety",
+   "key": "falls_per_min",
+   "label": "Falls per env-minute",
+   "value": 0.49672557809026263,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Posture and safety",
+   "key": "estop_share",
+   "label": "GOLEM e-stop trips, share of steps",
+   "value": 0.0,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 4,
+   "met": null
+  },
+  {
+   "section": "Posture and safety",
+   "key": "commanded_not_stepping_share",
+   "label": "Commanded but not stepping, share",
+   "value": 0.00015003300726159756,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "Posture and safety",
+   "key": "small_not_stepping_share",
+   "label": "Small commands not stepped, share",
+   "value": 0.0,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "By segment kind",
+   "key": "sampled.cos_v_mean",
+   "label": "sampled: cos v",
+   "value": 0.4828679948660402,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "By segment kind",
+   "key": "sampled.turn_sign_agree",
+   "label": "sampled: turn sense",
+   "value": 0.47198356976576694,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "By segment kind",
+   "key": "sampled.lin_err_mean",
+   "label": "sampled: lin err",
+   "value": 0.2305539363624723,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "By segment kind",
+   "key": "sampled.ang_err_mean",
+   "label": "sampled: ang err",
+   "value": 0.3126115495448897,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "By segment kind",
+   "key": "sampled.speed_ratio_median",
+   "label": "sampled: speed ratio",
+   "value": 0.3499937108261229,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  },
+  {
+   "section": "By segment kind",
+   "key": "sampled.turn_ratio_median",
+   "label": "sampled: turn ratio",
+   "value": -0.02636120448142659,
+   "reference": null,
+   "target": null,
+   "sense": null,
+   "digits": 3,
+   "met": null
+  }
+ ],
+ "targets_met": 0,
+ "targets": 6
+}
