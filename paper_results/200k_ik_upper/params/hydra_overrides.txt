@@ -1,0 +1,1 @@
+env.actions.arm_pos.residual_gain=0.0
