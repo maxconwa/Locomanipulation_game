@@ -1,0 +1,82 @@
+diff --git a/README.md b/README.md
+index b946966..f597ca2 100644
+--- a/README.md
++++ b/README.md
+@@ -58,7 +58,9 @@ with the arms at rest and no reward share; the arms on a pinned pelvis with no c
+ `LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`, `agents/skrl_mappo_wholebody_cfg.yaml`) is the paper's monolithic
+ baseline: one agent for all 26 joints on the same task, warm start included. It observes both agents' observations
+ combined (no lambdas), its 26 actions are interpreted as the legs' then the arms', and its reward is the sum of both
+-bodies' rewards with both lambdas at 0. Its network is each player's (an LSTM of 64, [256, 128, 64]); the legs' and
++bodies' rewards with both lambdas at 0; through the warm start it is the legs' reward alone, and the arms' reward
++(their terms, fall and e-stop costs) ramps in after the gate with the arms' residual, as the legs' share does for
++the two policies. Its network is each player's (an LSTM of 64, [256, 128, 64]); the legs' and
+ the arms' std bounds, initial std and entropy bonus carry over per action dimension.
+ 
+ ## Layout
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
+index 334db13..cdf4a52 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env.py
+@@ -11,7 +11,8 @@ them onto the per-agent dicts:
+                   steps and golem_estop_penalty on the step a GOLEM e-stop trip starts, plus lambda_i x the other
+                   body's task terms (cfg.reward_share_terms, floored at 0); the per-body streams go to the learner in
+                   extras["reward_share"]. An agent's reward is the sum of its bodies' (cfg.agent_bodies): one body
+-                  each in the two-agent tasks, both for the whole-body agent
++                  each in the two-agent tasks, both for the whole-body agent, whose arms' reward counts times the
++                  arm goals' ramp (cfg.warm_start_ramp_bodies: 0 through the warm start)
+     dones:        one TerminationManager, shared (one body, one episode)
+ 
+ Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms follow their
+@@ -264,7 +265,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
+             self._share_sums[f"{body}/share_of_{other}_tracking"] += lam[body] * track[other]
+         # for the learner (recurrent.RewardShareMAPPO): R_i = own_i + lambda_i track_j, per body
+         self.extras.setdefault("reward_share", {}).update(own=own, track=track, **{"lambda": lam})
+-        return {agent: sum(body_rewards[body] for body in self.cfg.agent_bodies[agent])
++        # a body in cfg.warm_start_ramp_bodies counts times the arm goals' ramp: 0 through the warm start
++        ramp = self._arm_command.goal_ramp
++        return {agent: sum(body_rewards[body] * (ramp if body in self.cfg.warm_start_ramp_bodies else 1.0)
++                           for body in self.cfg.agent_bodies[agent])
+                 for agent in self.cfg.possible_agents}
+ 
+     def _get_observations(self) -> dict[str, torch.Tensor]:
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py
+index 11897cb..fc0ed93 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/locomanip_marl_env_cfg.py
+@@ -641,6 +641,12 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
+     agent_bodies: dict[str, list[str]] = {"legs": ["legs"], "arms": ["arms"]}
+     """Per agent, the bodies (rewards' groups: legs, arms) whose rewards it gets, summed. One each here; the whole-body
+     agent (whole_body_env_cfg.py) gets both."""
++    warm_start_ramp_bodies: list[str] = []
++    """Bodies whose reward (their terms, their fall and e-stop costs) counts in their agent's sum times the arm goals'
++    ramp (ArmTargetsCommand.goal_ramp): 0 through the warm start, then 0 -> 1 with the arms' residual; 1 outside
++    training. The whole-body agent's arms (whole_body_env_cfg.py): through the warm start its reward is the legs'
++    alone, as the two-agent legs', whose share of the arms' reward is held back the same way
++    (reward_share_ramp_agents). []: every body in full from the first step."""
+     clip_actions: float = CLIP_ACTIONS
+     termination_penalty: float = -20.0
+     """Added to both agents' rewards on a step that ends in a fall, after the floor at 0."""
+diff --git a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/whole_body_env_cfg.py b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/whole_body_env_cfg.py
+index d3043c8..27aef54 100644
+--- a/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/whole_body_env_cfg.py
++++ b/source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/whole_body_env_cfg.py
+@@ -6,7 +6,10 @@ The paper task (locomanip_marl_env_cfg.py) with one agent, "whole", for all 26 j
+ - its observations are both agents' combined: the shared vector once, the legs' gait phase, both bodies' last
+   actions, the wrists' poses and their errors to the goals; no lambdas;
+ - its reward is the sum of both bodies' rewards with lambda_U = lambda_L = 0: each body's own terms floored at 0,
+-  each body's fall and e-stop costs (env cfg.agent_bodies);
++  each body's fall and e-stop costs (env cfg.agent_bodies). Through the warm start it is the legs' reward alone,
++  as the two-agent legs': the arms' reward (terms and costs) ramps in after the gate with the arms' residual
++  (env cfg.warm_start_ramp_bodies). The run with the arms' reward in the sum from the first step never passed the
++  gate (paper_results/200k_whole_body_final);
+ - its critic sees the paper task's env state less the lambdas, one value head (no reward share).
+ Commands, curriculum (warm start included: the arm goals on the base controller alone until the legs follow their
+ commands), episodes,
+@@ -73,6 +76,7 @@ class WholeBodyEnvCfg(LocoManipMarlEnvCfg):
+         super().__post_init__()
+         self.agent_action_terms = {"whole": [LEGS_ACTION, ARMS_ACTION]}
+         self.agent_bodies = {"whole": ["legs", "arms"]}
++        self.warm_start_ramp_bodies = ["arms"]  # the legs' reward alone until the gate
+         # no reward share: both bodies' rewards are their own terms
+         share = self.commands.reward_share
+         share.lambda_legs_range = (0.0, 0.0)
