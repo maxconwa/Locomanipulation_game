@@ -10,6 +10,11 @@ The paper task (locomanip_marl_env_cfg.py) with one agent, "whole", for all 26 j
   as the two-agent legs': the arms' reward (terms and costs) ramps in after the gate with the arms' residual
   (env cfg.warm_start_ramp_bodies). The run with the arms' reward in the sum from the first step never passed the
   gate (paper_results/200k_whole_body_final);
+- through the warm start its policy is updated on its 12 leg action dimensions alone: the log-probability (the
+  rollout's and the update's ratio, clipped surrogate and KL) is summed over them, and the 14 arm dimensions, which
+  have no gain until the gate, are sampled and sent to the env but get no gradient, as the two-agent arms' frozen
+  actor's (env cfg.warm_start_policy_action_dims). From the first rollout after the warm start's end it is updated
+  on all 26;
 - its critic sees the paper task's env state less the lambdas, one value head (no reward share).
 Commands, curriculum (warm start included: the arm goals on the base controller alone until the legs follow their
 commands), episodes,
@@ -77,6 +82,8 @@ class WholeBodyEnvCfg(LocoManipMarlEnvCfg):
         self.agent_action_terms = {"whole": [LEGS_ACTION, ARMS_ACTION]}
         self.agent_bodies = {"whole": ["legs", "arms"]}
         self.warm_start_ramp_bodies = ["arms"]  # the legs' reward alone until the gate
+        # and the policy updated on the legs' action dimensions alone until the gate
+        self.warm_start_policy_action_dims = {"whole": [[1, LEG_DIMS], [0, ARM_DIMS]]}
         # no reward share: both bodies' rewards are their own terms
         share = self.commands.reward_share
         share.lambda_legs_range = (0.0, 0.0)

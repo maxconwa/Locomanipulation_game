@@ -61,7 +61,9 @@ agent:
   gae_lambda: 0.975
   learning_rate: 1.0e-03
   learning_rate_scheduler: KLAdaptiveLR
-  # The KL here is over all 26 action dimensions: the sum of the legs' and the arms' (0.01 + 0.02). The legs'
+  # The KL here is over all 26 action dimensions: the sum of the legs' and the arms' (0.01 + 0.02); through the warm
+  # start it is over the 12 leg dimensions alone (the env cfg's warm_start_policy_action_dims), the threshold as it
+  # is. The legs'
   # learning-rate range: one large update can spike the value loss and raise the falls.
   learning_rate_scheduler_kwargs:
     whole:

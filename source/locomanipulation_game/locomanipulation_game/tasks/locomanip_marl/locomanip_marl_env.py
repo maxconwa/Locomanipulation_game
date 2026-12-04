@@ -16,7 +16,8 @@ them onto the per-agent dicts:
     dones:        one TerminationManager, shared (one body, one episode)
 
 Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms follow their
-goals on the base controller alone, their actor not updated (policy_frozen), until the legs follow their commands
+goals on the base controller alone, their actor not updated (policy_frozen; the whole-body agent's policy updated on
+its leg action dimensions alone, policy_action_dims), until the legs follow their commands
 (cfg.warm_start_*, _update_warm_start); then the arms' residual and the legs' share ramp in and the goal curriculum
 starts. GolemEstopMonitor
 (golem_safety.py) checks GOLEM's e-stops after every physics substep; trips are logged and charged, never end an
@@ -361,6 +362,15 @@ class LocoManipMarlEnv(DirectMARLEnv):
         it)."""
         return (self.cfg.training and agent in self.cfg.warm_start_frozen_policies
                 and not self._arm_command.goals_enabled)
+
+    def policy_action_dims(self, agent: str) -> list | None:
+        """The action dimensions the learner updates this agent's policy on for now, as runs [[include, count], ...]
+        in action order (recurrent.RecurrentMAPPO.policy_action_dims), or None for all of them: while training,
+        cfg.warm_start_policy_action_dims' for the agent until the warm start ends (the gate, its deadline, or a
+        resumed state past it), as policy_frozen."""
+        if self.cfg.training and not self._arm_command.goals_enabled:
+            return self.cfg.warm_start_policy_action_dims.get(agent)
+        return None
 
     @property
     def shares_rewards(self) -> bool:

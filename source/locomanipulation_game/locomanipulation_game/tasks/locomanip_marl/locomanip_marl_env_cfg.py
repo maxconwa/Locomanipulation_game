@@ -593,6 +593,16 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     recurrent.RecurrentMAPPO.update): the arms' residual has zero gain until the warm start ends, so nothing their
     actor does moves the reward it would be updated on. Their critic and every observation scaler train throughout;
     from the warm start's end the actor trains as any other. []: every actor trains from the first step."""
+    warm_start_policy_action_dims: dict[str, list] = {}
+    """Per agent, the action dimensions its policy is updated on through the warm start, as runs [[include, count],
+    ...] in action order (include 1 or 0; LocoManipMarlEnv.policy_action_dims, recurrent.RecurrentMAPPO): the
+    policy's log-probability is summed over the included dimensions alone, the one stored with the rollout and the
+    update's ratio, clipped surrogate and KL (the early stop's and the adaptive learning rate's). The other
+    dimensions are sampled and sent to the env as ever and get no gradient from the policy loss. From the warm
+    start's end (the first rollout that starts after it) the policy is updated on all its dimensions. The whole-body
+    agent's (whole_body_env_cfg.py): its 12 leg dimensions, since its 14 arm outputs have no gain until the warm
+    start ends, as warm_start_frozen_policies holds the two-agent arms' actor. {}: every policy on all its
+    dimensions from the first step."""
 
     # -- training
     training: bool = True

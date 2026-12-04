@@ -60,7 +60,11 @@ baseline: one agent for all 26 joints on the same task, warm start included. It 
 combined (no lambdas), its 26 actions are interpreted as the legs' then the arms', and its reward is the sum of both
 bodies' rewards with both lambdas at 0; through the warm start it is the legs' reward alone, and the arms' reward
 (their terms, fall and e-stop costs) ramps in after the gate with the arms' residual, as the legs' share does for
-the two policies. Its network is each player's (an LSTM of 64, [256, 128, 64]); the legs' and
+the two policies. Through the warm start its policy is updated on its 12 leg action dimensions alone: the
+log-probability (the rollout's, and the update's ratio, clipped surrogate and KL) is summed over them, and the 14 arm
+dimensions, which have no gain until the gate, are sampled but get no gradient, as the two policies' arms actor is
+frozen; from the first rollout after the gate it is updated on all 26 (`warm_start_policy_action_dims`). Its network
+is each player's (an LSTM of 64, [256, 128, 64]); the legs' and
 the arms' std bounds, initial std and entropy bonus carry over per action dimension.
 
 ## Layout

@@ -13,7 +13,11 @@ O_i, head 1 that of T_i, and its advantage is the GAE of R_i on V_O_i + lambda_i
 (reward_share_streams, reward_share_targets).
 
 An actor can be held as it is while its critic trains (RecurrentMAPPO.policy_frozen, which MarlRunner takes from the
-env: LocoManipMarlEnv.policy_frozen, the env cfg's warm_start_frozen_policies).
+env: LocoManipMarlEnv.policy_frozen, the env cfg's warm_start_frozen_policies). A policy can also be updated on only
+some of its action dimensions (RecurrentMAPPO.policy_action_dims, from LocoManipMarlEnv.policy_action_dims, the env
+cfg's warm_start_policy_action_dims): its log-probability is then summed over those alone
+(LSTMGaussianPolicy.log_prob_dims), when acting and in the update. The whole-body agent's through the warm start: the
+legs' 12, while its 14 arm outputs have no gain.
 """
 
 from __future__ import annotations
@@ -48,7 +52,14 @@ class LSTMGaussianPolicy(GaussianMixin, Model):
     Inputs carry the LSTM state as inputs["rnn"] = [h, c]. Without "terminated" in the inputs (acting) the LSTM takes
     one step from it. With them (an update) the observations are sequences of sequence_length steps, the state is each
     sequence's stored first one, and it is zeroed after every step that ended an episode (terminated or truncated).
+
+    log_prob_dims ((num_actions,) bool, or None: all, skrl's sum): the action dimensions the log-probability act
+    returns is summed over. Every dimension is sampled as ever; a dimension left out is in no ratio, clipped
+    surrogate or KL computed from that log-probability, so neither its mean's output row nor its log std gets a
+    gradient from them. RecurrentMAPPO sets it once per rollout.
     """
+
+    log_prob_dims: torch.Tensor | None = None
 
     def __init__(self, *, observation_space, state_space, action_space, device, num_envs: int, sequence_length: int,
                  hidden_size: int = 64, num_layers: int = 1, skip_observations: bool = False, cell_cap: float = 0.0,
@@ -77,6 +88,14 @@ class LSTMGaussianPolicy(GaussianMixin, Model):
     def get_specification(self):
         size = (self.num_layers, self.num_envs, self.hidden_size)
         return {"rnn": {"sequence_length": self.sequence_length, "sizes": [size, size]}}
+
+    def act(self, inputs, *, role: str = ""):
+        """GaussianMixin.act, its log-probability summed over log_prob_dims when they are set."""
+        actions, outputs = super().act(inputs, role=role)
+        if self.log_prob_dims is not None:
+            log_prob = self._g_distribution.log_prob(inputs.get("taken_actions", actions))
+            outputs["log_prob"] = log_prob[..., self.log_prob_dims].sum(dim=-1, keepdim=True)
+        return actions, outputs
 
     def compute(self, inputs, role=""):
         observations = inputs["observations"]
@@ -193,6 +212,7 @@ class RecurrentMAPPO(MAPPO):
 
     def init(self, *, trainer_cfg=None) -> None:
         super().init(trainer_cfg=trainer_cfg)
+        self._action_dims_due = {uid: True for uid in self.possible_agents}  # (_latch_action_dims)
         self._rnn_names, self._rnn_states, self._rnn_next, self._sequence_length = {}, {}, {}, {}
         for uid in self.possible_agents:
             spec = self.policies[uid].get_specification().get("rnn", {})
@@ -272,9 +292,43 @@ class RecurrentMAPPO(MAPPO):
                 for s in states:
                     s[:, ids] = 0.0
 
+    policy_action_dims = None
+    """callable(uid) -> [[include, count], ...] or None, set by MarlRunner from the env
+    (LocoManipMarlEnv.policy_action_dims; None: every policy is updated on all its action dimensions). While it gives
+    runs for an agent, that policy's log-probability is summed over the included dimensions alone
+    (LSTMGaussianPolicy.log_prob_dims): the one stored with each step of the rollout and the update's (the ratio, the
+    clipped surrogate, the KL of the early stop and of the adaptive learning rate). The other dimensions are sampled
+    and sent to the env as ever, and their output rows and log std get no gradient from the policy loss. It is read
+    once per rollout, at the rollout's first act (_latch_action_dims), so an update uses the dimensions its rollout's
+    log-probabilities were stored with and a change takes effect at an update boundary."""
+
+    def _latch_action_dims(self, uid: str, timestep: int) -> None:
+        """At the first act of a rollout: set the policy's log_prob_dims for the rollout and its update from
+        policy_action_dims, and say so when they change."""
+        if not self._action_dims_due[uid]:
+            return
+        self._action_dims_due[uid] = False
+        policy = self.policies[uid]
+        if not hasattr(policy, "log_prob_dims"):
+            return
+        spec = self.policy_action_dims(uid) if self.policy_action_dims else None
+        mask = None
+        if spec is not None:
+            mask = torch.tensor([bool(v) for v in per_action_dims(spec, policy.num_actions)], device=policy.device)
+        was = policy.log_prob_dims
+        if mask is not None and (was is None or not torch.equal(mask, was)):
+            print(f"[INFO] {uid}: policy update on {int(mask.sum())} of {mask.numel()} action dimensions {spec}"
+                  f" (the log-probability's sum) applied from the rollout at timestep {timestep}")
+        elif mask is None and was is not None:
+            print(f"[INFO] {uid}: policy update on all {policy.num_actions} action dimensions: the restriction is"
+                  f" released from the rollout at timestep {timestep}")
+        policy.log_prob_dims = mask
+
     def act(self, observations, states, *, timestep: int, timesteps: int):
         actions, log_prob, outputs, current_values = {}, {}, {}, {}
         for uid in self.possible_agents:
+            if self.training:
+                self._latch_action_dims(uid, timestep)
             inputs = {
                 "observations": self._observation_preprocessor[uid](observations[uid]),
                 "states": self._state_preprocessor[uid](states[uid]),
@@ -412,6 +466,9 @@ class RecurrentMAPPO(MAPPO):
     scalers are fitted as in any update."""
 
     def update(self, *, timestep: int, timesteps: int, uid: str) -> None:
+        # the rollout is over: the next act reads the policy's action dimensions again (_latch_action_dims); this
+        # update uses the ones the rollout's log-probabilities were stored with
+        self._action_dims_due[uid] = True
         if not self._rnn_names[uid]:
             return super().update(timestep=timestep, timesteps=timesteps, uid=uid)
         policy, value, memory = self.policies[uid], self.values[uid], self.memories[uid]
@@ -607,6 +664,7 @@ class MarlRunner(Runner):
             raise NotImplementedError("the reward share is implemented for the recurrent actors only")
         super().__init__(env, cfg, **kwargs)
         self.agent.policy_frozen = getattr(env.unwrapped, "policy_frozen", None)
+        self.agent.policy_action_dims = getattr(env.unwrapped, "policy_action_dims", None)
 
     def _generate_models(self, env, cfg: dict):
         if not self._rnn_cfg:
