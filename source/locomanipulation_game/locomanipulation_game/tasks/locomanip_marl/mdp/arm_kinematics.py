@@ -126,6 +126,14 @@ class ArmKinematics:
                     stack.append((child, pc, Rc))
             masses[a, 6], coms[a, 6] = m_sum, mc_sum / m_sum
         self.masses, self.coms = masses.to(device, dtype), coms.to(device, dtype)
+        # per arm the pinch point (the URDF's <arm>_grasp_frame, fixed on the wrist_yaw_link) in the wrist frame;
+        # None when the URDF has no grasp frames
+        grasp = [joints.get(f"{arm}_grasp_frame_joint") for arm in self.ARMS]
+        self.grasp_offset = None
+        if all(j is not None for j in grasp):
+            self.grasp_offset = torch.stack([
+                torch.tensor([float(v) for v in j.find("origin").get("xyz", "0 0 0").split()], dtype=torch.float64)
+                for j in grasp]).to(device, dtype)
         # cuRobo's spheres: per sphere its link (index into links()), centre in the link, radius
         cfg = yaml.safe_load(open(curobo_yml))["robot_cfg"]["kinematics"]
         self.buffer = float(cfg["collision_sphere_buffer"])
@@ -264,11 +272,68 @@ class ArmKinematics:
         R = torch.stack([a, y, torch.cross(a, y, dim=-1)], dim=-1)
         return torch.cat([pos, quat_from_matrix(R)], dim=-1)
 
+    def propose_tabletop(self, n: int, x_range, y_range, table_range, clearance_range, stance_height: float,
+                         pitch_deg, heading_deg: float, roll_deg: float, roll_flip_prob: float,
+                         generator: torch.Generator) -> torch.Tensor:
+        """(n, 2, 7) wrist poses (position, quaternion), pelvis frame, of top-down grasps at a table, one per arm.
+
+        The pinch point (grasp_offset, the URDF's grasp frame) uniform in x_range, y_range (m, y mirrored for the
+        right arm) and at a height clearance_range over a table whose top is table_range over the ground, the pelvis
+        stance_height over it (z = top + clearance - stance_height). The gripper's approach axis (the wrist's x) pitched
+        U[pitch_deg] below horizontal and turned U[-heading_deg, heading_deg] about the vertical from forward; the roll
+        about it puts the wrist's y axis, the fingers' closing axis, within roll_deg of horizontal: U[-roll_deg,
+        roll_deg] from the roll that keeps y level, plus pi with roll_flip_prob (the gripper turned over). The wrist
+        sits at the pinch point less the grasp offset."""
+        if self.grasp_offset is None:
+            raise ValueError("the URDF has no <arm>_grasp_frame_joint: no pinch point for the tabletop goals")
+        u = torch.rand(n, 2, 8, generator=generator, device=self.device, dtype=self.dtype)
+        span = lambda r, x: r[0] + (r[1] - r[0]) * x  # noqa: E731
+        pinch = torch.stack([span(x_range, u[..., 0]), span(y_range, u[..., 1]),
+                             span(table_range, u[..., 2]) + span(clearance_range, u[..., 3]) - stance_height], dim=-1)
+        pinch[:, 1, 1] = -pinch[:, 1, 1]
+        pitch = torch.deg2rad(span(pitch_deg, u[..., 4]))
+        heading = math.radians(heading_deg) * (2.0 * u[..., 5] - 1.0)
+        a = torch.stack([torch.cos(pitch) * torch.cos(heading), torch.cos(pitch) * torch.sin(heading),
+                         -torch.sin(pitch)], dim=-1)
+        up = torch.tensor([0.0, 0.0, 1.0], device=self.device, dtype=self.dtype).expand_as(a)
+        y0 = torch.nn.functional.normalize(torch.cross(up, a, dim=-1), dim=-1)  # level, never vertical: pitch < 90
+        z0 = torch.cross(a, y0, dim=-1)
+        roll = math.radians(roll_deg) * (2.0 * u[..., 6] - 1.0) + math.pi * (u[..., 7] < roll_flip_prob).to(self.dtype)
+        y = torch.cos(roll).unsqueeze(-1) * y0 + torch.sin(roll).unsqueeze(-1) * z0
+        R = torch.stack([a, y, torch.cross(a, y, dim=-1)], dim=-1)
+        wrist = pinch - (R @ self.grasp_offset.unsqueeze(-1)).squeeze(-1)
+        return torch.cat([wrist, quat_from_matrix(R)], dim=-1)
+
+    def pinch_points(self, poses: torch.Tensor, arm: int) -> torch.Tensor:
+        """(..., 3): the pinch points (grasp_offset) of one arm's wrist poses (..., 7)."""
+        return poses[..., :3] + (matrix_from_quat(poses[..., 3:]) @ self.grasp_offset[arm].unsqueeze(-1)).squeeze(-1)
+
+    @staticmethod
+    def neighbour_table(points: torch.Tensor, quats: torch.Tensor, groups: torch.Tensor, dist_range, max_angle: float,
+                        k: int, generator: torch.Generator, chunk: int = 1024) -> torch.Tensor:
+        """(M, k) int64: per row up to k other rows (-1 pads) of its own group whose point is within dist_range (m)
+        of its point and whose orientation is within max_angle (rad) of its orientation, drawn at random among all
+        such rows. points (M, 3), quats (M, 4) w x y z, groups (M,) ints."""
+        m = len(points)
+        out = torch.full((m, k), -1, dtype=torch.long, device=points.device)
+        cos_half = math.cos(0.5 * max_angle)
+        for start in range(0, m, chunk):
+            rows = slice(start, min(start + chunk, m))
+            d = torch.cdist(points[rows], points)
+            ok = (d >= dist_range[0]) & (d <= dist_range[1])
+            ok &= (quats[rows] @ quats.T).abs() >= cos_half
+            ok &= groups[rows].unsqueeze(1) == groups.unsqueeze(0)
+            score = torch.rand(ok.shape, generator=generator, device=points.device)
+            score = torch.where(ok, score, -1.0)
+            best, idx = score.topk(k, dim=1)
+            out[rows] = torch.where(best >= 0.0, idx, -1)
+        return out
+
     def sample_reachable(self, count: int, box, cone_deg: float, q_rest: torch.Tensor, low: torch.Tensor,
                          high: torch.Tensor, generator: torch.Generator, random_starts: int = 3, iters: int = 60,
                          pos_tol: float = 0.01, rot_tol: float = math.radians(5.0), damping: float = 0.05,
                          rot_weight: float = 0.5, batch: int = 4096, max_batches: int = 2000,
-                         drops: tuple[float, ...] = (0.0,), up_cone_deg: float = 180.0
+                         drops: tuple[float, ...] = (0.0,), up_cone_deg: float = 180.0, proposer=None
                          ) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], float]:
         """Rejection sampling of each arm's reachable wrist poses, the pelvis lowered by one of drops (m, upright):
         per arm (count, 7) poses (in the frame of the pelvis not lowered), (count, 7) joint angles that reach each
@@ -276,14 +341,17 @@ class ArmKinematics:
         and the share of proposals kept. A proposal (propose, the wrist's z within up_cone_deg of up) is reached at
         drop d when damped least squares from q_rest (2, 7) or one of random_starts random configurations in
         [low, high] (2, 7) ends within pos_tol and rot_tol of it raised by d, inside [low, high], with no self-collision (the other arm at q_rest); it is kept
-        when reached at some drop. The kept poses are uniform over the reachable part of the proposal."""
+        when reached at some drop. The kept poses are uniform over the reachable part of the proposal. proposer, a
+        callable (batch) -> (batch, 2, 7) wrist poses, replaces propose (box, cone_deg and up_cone_deg are then
+        unused)."""
         q_rest = q_rest.to(self.device, self.dtype)
         if bool(self.collides(q_rest.unsqueeze(0))[0]):
             raise RuntimeError("the rest pose reads as a self-collision: the collision spheres are wrong")
         starts = 1 + random_starts
         poses, joints, masks, kept, tried = [[], []], [[], []], [[], []], [0, 0], 0
         for _ in range(max_batches):
-            goal = self.propose(batch, box, cone_deg, generator, up_cone_deg)
+            goal = (proposer(batch) if proposer is not None
+                    else self.propose(batch, box, cone_deg, generator, up_cone_deg))
             q0 = low + (high - low) * torch.rand(starts, batch, 2, 7, generator=generator, device=self.device,
                                                  dtype=self.dtype)
             q0[0] = q_rest

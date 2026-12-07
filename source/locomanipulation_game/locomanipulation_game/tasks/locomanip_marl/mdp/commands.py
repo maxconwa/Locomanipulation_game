@@ -450,6 +450,24 @@ class ArmTargetsCommand(CommandTerm):
     0.17-0.47 over 130k steps, the level at 1). With curriculum_standing_only the goals judged (and counted in the
     window) are only those during which the velocity command stood throughout (walked False); the share over those
     is logged either way. curriculum_fixed_level pins the level (evals).
+
+    **Tabletop goals, sequences, one-arm moves, long holds** (all off at the defaults, the paper task's; any of them
+    on: _extended). With tabletop_prob the pool holds a second family of tabletop_pool_size rows per arm,
+    ArmKinematics.propose_tabletop's top-down grasps at a table (the pinch point in the tabletop_* box, the approach
+    pitched down, the fingers closing level), checked as the first family's (reach at the pelvis drops, joint margins,
+    self-collision); the pool stores each row's family. A fresh goal is of that family with tabletop_prob, both arms.
+    The goal curriculum's z bound applies to the first family only: a tabletop row is open at a level when it is
+    reached at a pelvis drop the level allows. With sequence_prob, each row has up to sequence_neighbours rows of its
+    family whose pinch point is within sequence_dist_range and orientation within sequence_max_angle (built with the
+    pool). A goal that follows an arm goal (not the rest pose, not after a reset) is, with sequence_prob and fewer
+    than sequence_max_chain steps so far, a sequence step: each arm that moves goes to a neighbour of its row open at
+    the level (an arm with none, or whose candidates all collide, draws a fresh row), lasting sequence_time_range.
+    Independently, with one_arm_prob such a goal moves one arm (either, at random) and the other keeps its goal; the
+    pair is checked for collision and its common pelvis drop as any. A goal that continues (a sequence step or a
+    one-arm move) keeps the last goal's world flag and frame: a world-fixed one places the moved arm on the stance
+    frame the goal was anchored on, a riding one on the stance frame. Other goals, sequence steps aside, last
+    long_hold_time_range with long_hold_prob. The reach test, the bonus and the curriculum's test stay on both wrists:
+    a one-arm goal is reached when the moved arm reaches its goal with the other still on its own.
     """
 
     cfg: ArmTargetsCommandCfg
@@ -492,6 +510,16 @@ class ArmTargetsCommand(CommandTerm):
         self._cur_n = torch.zeros(4, device=self.device)  # finished goals: all, needs_legs, the rest, standing
         self._cur_hit = torch.zeros(4, device=self.device)
         self._cur_log: dict[str, float] = {}
+        # -- the extended goals (class doc): each arm's pool row (-1: none), the sequence's steps so far, the stance
+        # frame a world-fixed goal was anchored on, and the draws since the start
+        self.goal_rows = torch.full((self.num_envs, self.num_arms), -1, dtype=torch.long, device=self.device)
+        self.chain = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self.anchor_pos = torch.zeros(self.num_envs, 3, device=self.device)
+        self.anchor_quat = torch.zeros(self.num_envs, 4, device=self.device)
+        self.anchor_quat[:, 0] = 1.0
+        self.drawn = {key: 0 for key in ("goals", "rest", "tabletop_arms", "moved_arms", "sequence", "one_arm",
+                                         "long_hold", "world_flag")}
+        self._fixed_steps, self._goal_steps_all = zeros(), zeros()
 
         # each arm goal's closest approach (mean of both wrists' position error, m)
         self.goal_best_error = torch.full((self.num_envs,), float("inf"), device=self.device)
@@ -527,6 +555,11 @@ class ArmTargetsCommand(CommandTerm):
         self._pool_masks: list[torch.Tensor] = pool["masks"]  # per arm (pool_size,): bit i, reached at drops[i]
         self._drops = torch.as_tensor(pool["drops"], dtype=torch.float32, device=self.device)
         self._eligible: tuple[int, list[torch.Tensor], int] | None = None  # (level, rows per arm, allowed drop bits)
+        # per arm (rows,): each row's family (0 the paper's goals, 1 tabletop) and (rows, k) its sequence neighbours;
+        # None without them
+        self._pool_families: list[torch.Tensor] | None = pool.get("families")
+        self._pool_neighbours: list[torch.Tensor] | None = pool.get("neighbours")
+        self._eligible_ext: tuple | None = None
 
     def __str__(self) -> str:
         cfg = self.cfg
@@ -537,7 +570,16 @@ class ArmTargetsCommand(CommandTerm):
         msg += f" wrist z within {cfg.wrist_up_cone_deg} deg of up\n"
         msg += f"\tPool: {[len(p) for p in self._pool_poses]} reachable poses per arm, pelvis drops"
         msg += f" {[round(d, 3) for d in self._drops.tolist()]} m\n"
+        if self._extended:
+            msg += f"\tTabletop goals {cfg.tabletop_prob}, sequence steps {cfg.sequence_prob}, one-arm moves"
+            msg += f" {cfg.one_arm_prob}, long holds {cfg.long_hold_prob} ({cfg.long_hold_time_range} s)\n"
         return msg
+
+    @property
+    def _extended(self) -> bool:
+        """Any of the tabletop family, sequences, one-arm moves or long holds is on (class doc)."""
+        cfg = self.cfg
+        return cfg.tabletop_prob > 0 or cfg.sequence_prob > 0 or cfg.one_arm_prob > 0 or cfg.long_hold_prob > 0
 
     @property
     def command(self) -> torch.Tensor:
@@ -620,6 +662,13 @@ class ArmTargetsCommand(CommandTerm):
                        self._legs_n, self._legs_height, self._best_err_sum, self._best_err_n, self._crouch_n,
                        self._crouch_height, self._crouch_target, self._stand_n, self._stand_height):
             buffer[ids] = 0.0
+        if self._extended:
+            _add_weighted_mean(extras, "world_fixed_share", self._fixed_steps[ids], self._goal_steps_all[ids])
+            self._fixed_steps[ids] = 0.0
+            self._goal_steps_all[ids] = 0.0
+            extras.update({f"drawn_{key}": float(v) for key, v in self.drawn.items()})  # since the start
+        self.goal_rows[ids] = -1  # a new episode's first goal continues none
+        self.chain[ids] = 0
         self.invalidate_errors()
         extras.update(super().reset(env_ids))
         return extras
@@ -638,7 +687,22 @@ class ArmTargetsCommand(CommandTerm):
                 "reach_check_pos_tol": cfg.reach_check_pos_tol, "reach_check_rot_tol": cfg.reach_check_rot_tol,
                 "curriculum_drop": cfg.curriculum_drop, "drop_step": cfg.drop_step,
                 "low": [round(v, 6) for v in self._solve_low.flatten().tolist()],
-                "high": [round(v, 6) for v in self._solve_high.flatten().tolist()]}
+                "high": [round(v, 6) for v in self._solve_high.flatten().tolist()],
+                **self._extended_pool_settings()}
+
+    def _extended_pool_settings(self) -> dict:
+        """The tabletop family's and the neighbour table's settings, when they are on (none for the paper task)."""
+        cfg, out = self.cfg, {}
+        if cfg.tabletop_prob > 0:
+            out["tabletop"] = {"pool_size": cfg.tabletop_pool_size, "pinch_x": list(cfg.tabletop_pinch_x),
+                               "pinch_y": list(cfg.tabletop_pinch_y), "table": list(cfg.tabletop_table_height),
+                               "clearance": list(cfg.tabletop_clearance), "pitch_deg": list(cfg.tabletop_pitch_deg),
+                               "heading_deg": cfg.tabletop_heading_deg, "roll_deg": cfg.tabletop_roll_deg,
+                               "roll_flip_prob": cfg.tabletop_roll_flip_prob, "stance_height": cfg.stance_height}
+        if cfg.sequence_prob > 0:
+            out["neighbours"] = {"dist": list(cfg.sequence_dist_range), "angle": cfg.sequence_max_angle,
+                                 "k": cfg.sequence_neighbours}
+        return out
 
     def _load_or_build_pool(self, env: ManagerBasedEnv) -> dict:
         """{"poses", "joints", "masks", "drops", "rest_pose"}: loaded from <log_dir>/<pool_file> if built with the
@@ -674,10 +738,53 @@ class ArmTargetsCommand(CommandTerm):
             print(f"\t\tarm {arm}: {torch.bincount(low, minlength=len(drops)).tolist()}")
         data = {"settings": settings, "body_names": list(cfg.body_names), "poses": poses, "joints": joints,
                 "masks": masks, "drops": drops, "rest_pose": self._kin.rest_pose(self._default_arm_q)}
+        if self._extended:
+            self._extend_pool(data, generator)
         if path:
             os.makedirs(log_dir, exist_ok=True)
             torch.save(data, path)
         return data
+
+    def _extend_pool(self, data: dict, generator: torch.Generator):
+        """Add the tabletop family (tabletop_prob) and the neighbour table (sequence_prob) to a pool just built, in
+        place: rows appended per arm, data["families"] per arm (rows,), data["neighbours"] per arm (rows, k)."""
+        cfg, kin = self.cfg, self._kin
+        data["families"] = [torch.zeros(len(p), dtype=torch.long, device=self.device) for p in data["poses"]]
+        if cfg.tabletop_prob > 0:
+
+            def proposer(batch):
+                return kin.propose_tabletop(
+                    batch, cfg.tabletop_pinch_x, cfg.tabletop_pinch_y, cfg.tabletop_table_height,
+                    cfg.tabletop_clearance, cfg.stance_height, cfg.tabletop_pitch_deg, cfg.tabletop_heading_deg,
+                    cfg.tabletop_roll_deg, cfg.tabletop_roll_flip_prob, generator)
+
+            poses, joints, masks, share = kin.sample_reachable(
+                cfg.tabletop_pool_size, None, 0.0, self._default_arm_q, self._solve_low, self._solve_high, generator,
+                random_starts=cfg.reach_random_starts, pos_tol=cfg.reach_check_pos_tol,
+                rot_tol=cfg.reach_check_rot_tol, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight,
+                drops=data["drops"], proposer=proposer)
+            print(f"[INFO] ArmTargetsCommand: {cfg.tabletop_pool_size} tabletop goals per arm, {100.0 * share:.2f}% of"
+                  f" the proposals kept; rows per smallest drop {data['drops']}:")
+            for arm in range(self.num_arms):
+                low = torch.stack([(masks[arm] >> i) & 1 for i in range(len(data["drops"]))]).float().argmax(dim=0)
+                print(f"\t\tarm {arm}: {torch.bincount(low, minlength=len(data['drops'])).tolist()}")
+                data["poses"][arm] = torch.cat([data["poses"][arm], poses[arm]])
+                data["joints"][arm] = torch.cat([data["joints"][arm], joints[arm]])
+                data["masks"][arm] = torch.cat([data["masks"][arm], masks[arm]])
+                data["families"][arm] = torch.cat([data["families"][arm], torch.ones(len(poses[arm]), dtype=torch.long,
+                                                                                     device=self.device)])
+            data["tabletop_share"] = share
+        if cfg.sequence_prob > 0:
+            data["neighbours"] = []
+            for arm in range(self.num_arms):
+                poses = data["poses"][arm]
+                table = kin.neighbour_table(kin.pinch_points(poses, arm), poses[:, 3:], data["families"][arm],
+                                            cfg.sequence_dist_range, cfg.sequence_max_angle, cfg.sequence_neighbours,
+                                            generator)
+                count = (table >= 0).sum(dim=1)
+                print(f"[INFO] ArmTargetsCommand: arm {arm} sequence neighbours per row: mean {count.float().mean():.1f},"
+                      f" none for {(count == 0).float().mean() * 100:.1f}% of the rows")
+                data["neighbours"].append(table)
 
     """
     Implementation specific functions.
@@ -730,6 +837,10 @@ class ArmTargetsCommand(CommandTerm):
                 self._cur_n[i] += sel.sum()
                 self._cur_hit[i] += (hit & sel).sum()
             self._step_curriculum()
+        if self._extended:
+            goal = (self.arm_mode & ~self.rest_goal).float()
+            self._goal_steps_all += goal
+            self._fixed_steps += goal * self.world_fixed.float()
         best = torch.minimum(self.goal_best_error, pos_error.mean(dim=1))
         self.goal_best_error = torch.where(self.arm_mode, best, self.goal_best_error)
         self._best_err_sum += torch.where(ended, self.goal_best_error.clamp(max=10.0), 0.0)
@@ -739,6 +850,10 @@ class ArmTargetsCommand(CommandTerm):
         self.invalidate_errors()
         env_ids = torch.as_tensor(env_ids, device=self.device)
         n = len(env_ids)
+        if self._extended:
+            # what a continuing goal keeps (class doc), read before the flags clear
+            prev = {"cont": self.arm_mode & ~self.rest_goal & ~self.held & (self.goal_rows >= 0).all(dim=1),
+                    "flag": self.world_flag.clone(), "fixed": self.world_fixed.clone()}
         arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & self.goals_drawn
         self.arm_mode[env_ids] = arm_goal
         self.goal_best_error[env_ids] = float("inf")
@@ -760,6 +875,7 @@ class ArmTargetsCommand(CommandTerm):
             self.believed_b[hold_ids] = self.rest_pose_b
             self.goal_v[hold_ids] = self.rest_pose_b
             self.seed_q[hold_ids] = self._default_arm_q
+            self.goal_rows[hold_ids] = -1
             self.time_left[hold_ids] = 1.0e6
             env_ids, arm_goal = env_ids[~hung], arm_goal[~hung]
 
@@ -769,12 +885,141 @@ class ArmTargetsCommand(CommandTerm):
             self.believed_b[rest_ids] = self.rest_pose_b
             self.goal_v[rest_ids] = self.rest_pose_b
             self.seed_q[rest_ids] = self._default_arm_q
+            self.goal_rows[rest_ids] = -1
             self.time_left[rest_ids] = torch.empty(len(rest_ids), device=self.device).uniform_(*self.cfg.rest_time_range)
 
         arm_ids = env_ids[arm_goal]
         if len(arm_ids) > 0:
+            if self._extended:
+                self._draw_extended(arm_ids, prev["cont"][arm_ids], prev["flag"][arm_ids], prev["fixed"][arm_ids])
+                return
             for key, value in self._draw_arm_goals(arm_ids).items():
                 getattr(self, key)[arm_ids] = value
+
+    def _draw_extended(self, ids: torch.Tensor, cont: torch.Tensor, prev_flag: torch.Tensor, prev_fixed: torch.Tensor):
+        """Arm goals for ids with the tabletop family, sequences, one-arm moves and long holds (class doc), set in
+        place: cont, prev_flag, prev_fixed (len(ids),) whether each env's last goal can be continued and its world
+        flag and state."""
+        cfg, dev, m = self.cfg, self.device, len(ids)
+        cols = torch.arange(m, device=dev)
+        rest = ~cont & (torch.rand(m, device=dev) < cfg.rest_goal_prob)
+        tab = torch.rand(m, device=dev) < cfg.tabletop_prob
+        one = cont & (torch.rand(m, device=dev) < cfg.one_arm_prob)
+        moving_arm = torch.randint(self.num_arms, (m,), device=dev)
+        move = torch.ones(m, self.num_arms, dtype=torch.bool, device=dev)
+        move[one] = torch.nn.functional.one_hot(moving_arm[one], self.num_arms).bool()
+        seq_want = cont & (torch.rand(m, device=dev) < cfg.sequence_prob) & (self.chain[ids] < cfg.sequence_max_chain)
+        long = torch.rand(m, device=dev) < cfg.long_hold_prob
+        flag_new = (torch.rand(m, device=dev) < cfg.world_frame_prob) & ~rest
+
+        # candidates per arm, pair_retries more per env: the kept arm's row, a neighbour of the moved arm's row
+        # (a sequence step) or a fresh row of the drawn family; the first pair that doesn't collide and shares a
+        # pelvis drop the level allows
+        families, open_rows, allowed = self._eligible_extended()
+        k = cfg.pair_retries + 1
+        cur = self.goal_rows[ids]
+        rows, stepped = [], []
+        for a in range(self.num_arms):
+            fam = families[a]
+            fresh = fam[0][torch.randint(len(fam[0]), (k, m), device=dev)]
+            if len(fam) > 1:
+                fresh = torch.where(tab, fam[1][torch.randint(len(fam[1]), (k, m), device=dev)], fresh)
+            step = torch.zeros(k, m, dtype=torch.bool, device=dev)
+            if self._pool_neighbours is not None:
+                table = self._pool_neighbours[a][cur[:, a].clamp(min=0)]  # (m, K)
+                pick = torch.randint(table.shape[1], (m, k), device=dev)
+                cand = table.gather(1, pick).T  # (k, m)
+                step = (cand >= 0) & seq_want & move[:, a]
+                step &= open_rows[a][cand.clamp(min=0)]
+                fresh = torch.where(step, cand, fresh)
+            rows.append(torch.where(move[:, a], fresh, cur[:, a].clamp(min=0)))
+            stepped.append(step)
+        q_pair = torch.stack([joints[r] for joints, r in zip(self._pool_joints, rows)], dim=2)  # (k, m, arms, 7)
+        common = self._pool_masks[0][rows[0]] & self._pool_masks[1][rows[1]] & allowed
+        bad = self._kin.collides(q_pair.view(k * m, self.num_arms, 7).to(self._kin.dtype)).view(k, m) | (common == 0)
+        pick = torch.where(bad.all(dim=0), k - 1, (~bad).float().argmax(dim=0))
+        sel = torch.stack([r[pick, cols] for r in rows], dim=1)  # (m, arms)
+        seq = torch.stack([st[pick, cols] for st in stepped], dim=1).any(dim=1) & ~rest
+        picked = [self._pool_masks[a][sel[:, a]] for a in range(self.num_arms)]
+        both = common[pick, cols]
+        drop = torch.where(both > 0, self._lowest_drop(both),
+                           torch.maximum(self._lowest_drop(picked[0]), self._lowest_drop(picked[1])))
+        drop = torch.where(rest, torch.zeros_like(drop), drop)
+
+        # the frames: a continuing goal keeps its flag, state and anchor; a fresh one draws them (the paper's)
+        flag = torch.where(cont, prev_flag, flag_new)
+        fixed = torch.where(cont, prev_fixed, flag_new & self.still()[ids])
+        root_pos, root_quat = self.robot.data.root_pos_w[ids], self.robot.data.root_quat_w[ids]
+        keep_anchor = (cont & prev_fixed).unsqueeze(1)
+        anchor_pos = torch.where(keep_anchor, self.anchor_pos[ids], self._stance_frame(ids))
+        anchor_quat = torch.where(keep_anchor, self.anchor_quat[ids], yaw_quat(root_quat))
+        targets_b = torch.stack([pool[sel[:, a]] for a, pool in enumerate(self._pool_poses)], dim=1)
+        targets_b = targets_b.to(self.believed_b.dtype)
+        new = (move | ~cont.unsqueeze(1)).unsqueeze(-1)  # the arms that take the drawn row
+        goal_v = torch.where(new, targets_b, self.goal_v[ids])
+        goal_w = torch.where(new, _apply(anchor_pos, anchor_quat, targets_b), self.goal_w[ids])
+        if rest.any():
+            goal_v[rest] = self.rest_pose_b
+            goal_w[rest] = _apply(root_pos[rest], root_quat[rest], goal_v[rest])
+        self.goal_v[ids], self.goal_w[ids] = goal_v, goal_w
+        self.anchor_pos[ids], self.anchor_quat[ids] = anchor_pos, anchor_quat
+        self.world_flag[ids], self.world_fixed[ids] = flag, fixed
+        self.rest_goal[ids] = rest
+        self.needs_legs[ids] = drop > 1e-6
+        self.z_offset[ids] = -drop
+        self.goal_rows[ids] = torch.where(rest.unsqueeze(1), -1, sel)
+        self.chain[ids] = torch.where(seq, self.chain[ids] + 1, 0)
+        # durations: a sequence step's, else a long hold's with long_hold_prob, else the resampling time already drawn
+        time_left = self.time_left[ids]
+        time_left = torch.where(seq, torch.empty(m, device=dev).uniform_(*cfg.sequence_time_range), time_left)
+        long &= ~seq & ~rest
+        time_left = torch.where(long, torch.empty(m, device=dev).uniform_(*cfg.long_hold_time_range), time_left)
+        self.time_left[ids] = time_left
+        # the command in the pelvis frame; the joint solution from the pool row's (the moved arms) or the last one
+        self.believed_b[ids[rest]] = self.rest_pose_b
+        believed = _relative(root_pos, root_quat, self.targets_w()[ids])
+        self.believed_b[ids] = believed
+        start_q = torch.stack([joints[sel[:, a]] for a, joints in enumerate(self._pool_joints)], dim=1)
+        start_q = torch.where(new, start_q.to(self.seed_q.dtype), self.seed_q[ids])
+        seed = self._solve(believed, start_q, cfg.draw_solve_iters)
+        seed[rest] = self._default_arm_q
+        self.seed_q[ids] = seed
+        # the draws since the start
+        goal = ~rest
+        drawn = self.drawn
+        drawn["goals"] += m
+        drawn["rest"] += int(rest.sum())
+        moved = new.squeeze(-1) & goal.unsqueeze(1)
+        drawn["moved_arms"] += int(moved.sum())
+        if self._pool_families is not None:
+            fam = torch.stack([f[sel[:, a]] for a, f in enumerate(self._pool_families)], dim=1)
+            drawn["tabletop_arms"] += int((moved & (fam == 1)).sum())
+        drawn["sequence"] += int(seq.sum())
+        drawn["one_arm"] += int((one & goal).sum())
+        drawn["long_hold"] += int(long.sum())
+        drawn["world_flag"] += int(flag.sum())
+
+    def _eligible_extended(self) -> tuple[list[list[torch.Tensor]], list[torch.Tensor], int]:
+        """Per arm the level's open rows per family, and a (rows,) mask of them; the drops the level allows. As
+        _eligible_rows, with goal_box's z bound on the first family only (class doc)."""
+        level = self.level if (self.cfg.curriculum or self.cfg.curriculum_fixed_level) else 1
+        if self._eligible_ext is None or self._eligible_ext[0] != level:
+            cfg = self.cfg
+            max_drop = (level - 1) / max(cfg.curriculum_levels - 1, 1) * cfg.curriculum_drop
+            allowed = sum(1 << i for i, d in enumerate(self._drops.tolist()) if d <= max_drop + 1e-6)
+            z_low = cfg.goal_box[2][0] - max_drop - 1e-6
+            families, masks = [], []
+            for arm, (poses, drops) in enumerate(zip(self._pool_poses, self._pool_masks)):
+                fam = (self._pool_families[arm] if self._pool_families is not None
+                       else torch.zeros(len(poses), dtype=torch.long, device=self.device))
+                mask = ((poses[:, 2] >= z_low) | (fam == 1)) & ((drops & allowed) != 0)
+                per = [torch.nonzero(mask & (fam == f)).flatten() for f in range(int(fam.max()) + 1)]
+                if min(len(r) for r in per) == 0:
+                    raise RuntimeError(f"no pool rows of some family at level {level}")
+                families.append(per)
+                masks.append(mask)
+            self._eligible_ext = (level, families, masks, allowed)
+        return self._eligible_ext[1], self._eligible_ext[2], self._eligible_ext[3]
 
     def _draw_arm_goals(self, arm_ids: torch.Tensor) -> dict[str, torch.Tensor]:
         """Arm goals for arm_ids, not yet set: a pool row per arm open at the curriculum's level, placed on the
@@ -895,7 +1140,8 @@ class ArmTargetsCommand(CommandTerm):
             entering = want & ~self.world_fixed
             if entering.any():  # anchored in the world where the riding goal is now
                 ids = entering.nonzero(as_tuple=True)[0]
-                self.goal_w[ids] = _apply(self._stance_frame(ids), yaw_quat(root_quat[ids]), self.goal_v[ids])
+                self.anchor_pos[ids], self.anchor_quat[ids] = self._stance_frame(ids), yaw_quat(root_quat[ids])
+                self.goal_w[ids] = _apply(self.anchor_pos[ids], self.anchor_quat[ids], self.goal_v[ids])
             leaving = self.world_fixed & ~want
             if leaving.any():  # riding on from where the world-fixed goal is now
                 ids = leaving.nonzero(as_tuple=True)[0]
@@ -1074,6 +1320,46 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     training's exploration noise and while walking."""
     curriculum_fixed_level: int = 0
     """Pin the level (evals; 0: the curriculum's own, from the saved state)."""
+
+    # -- the tabletop goals, sequences, one-arm moves and long holds (the class doc); 0: off, the paper task
+    tabletop_prob: float = 0.0
+    """Share of the fresh arm goals drawn from the tabletop family (both arms); 0: no tabletop family in the pool."""
+    tabletop_pool_size: int = 100_000
+    """Tabletop rows per arm."""
+    tabletop_pinch_x: tuple[float, float] = (0.25, 0.60)
+    tabletop_pinch_y: tuple[float, float] = (-0.10, 0.45)
+    """m, pelvis frame: the pinch point's (the URDF's grasp frame) x and y ranges, the left arm's (the right's y
+    mirrored): from 10 cm across the midline outward."""
+    tabletop_table_height: tuple[float, float] = (0.70, 1.00)
+    """m over the ground: the virtual table's top."""
+    tabletop_clearance: tuple[float, float] = (0.02, 0.30)
+    """m: the pinch point's height over the table's top."""
+    tabletop_pitch_deg: tuple[float, float] = (45.0, 85.0)
+    """deg: the approach axis below horizontal."""
+    tabletop_heading_deg: float = 45.0
+    """deg: the approach axis's turn about the vertical from forward, either way."""
+    tabletop_roll_deg: float = 10.0
+    """deg: the fingers' closing axis (the wrist's y) within this of horizontal."""
+    tabletop_roll_flip_prob: float = 0.5
+    """Share of the proposals with the gripper turned over about its approach axis (the closing axis level too)."""
+    sequence_prob: float = 0.0
+    """Share of the goals following an arm goal that are a sequence step (0: no neighbour table)."""
+    sequence_dist_range: tuple[float, float] = (0.02, 0.15)
+    """m: a neighbour's pinch point from the row's."""
+    sequence_max_angle: float = math.radians(20.0)
+    """rad: a neighbour's orientation from the row's."""
+    sequence_neighbours: int = 16
+    """Neighbours kept per row, drawn among all that qualify."""
+    sequence_time_range: tuple[float, float] = (1.0, 4.0)
+    """s: a sequence step's duration."""
+    sequence_max_chain: int = 8
+    """Sequence steps in a row at most."""
+    one_arm_prob: float = 0.0
+    """Share of the goals following an arm goal that move one arm only."""
+    long_hold_prob: float = 0.0
+    """Share of the arm goals that are not sequence steps held for long_hold_time_range."""
+    long_hold_time_range: tuple[float, float] = (20.0, 60.0)
+    """s."""
 
     goal_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_goal_pose", 0.1)
     current_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_body_pose", 0.1)
