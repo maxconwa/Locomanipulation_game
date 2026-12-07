@@ -391,6 +391,7 @@ class golem_limits(ManagerTermBase):
     - "velocity", "torque": how far |dq| or the motor's PD torque is beyond `margin` x the threshold, as a share of
       the threshold.
     - "velocity_l2", "torque_l2": (dq / threshold)^2 or (tau / threshold)^2; margin unused.
+    With command_name, "position" pays only while that velocity command is standing (the stand/walk gate).
 
     Torque is the motor's PD demand at the measured state with the motor's own damping, as GolemEstopMonitor computes
     it (GOLEM reads the motor's torque estimate).
@@ -420,11 +421,13 @@ class golem_limits(ManagerTermBase):
         self._q_margin = torch.tensor(margins, device=env.device)
 
     def __call__(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, quantity: str, margin: float = 0.0,
-                 joint_margins: dict[str, float] | None = None):
+                 joint_margins: dict[str, float] | None = None, command_name: str | None = None):
         data, ids = self._asset.data, self._ids
         if quantity == "position":
             q, m = data.joint_pos[:, ids], self._q_margin
             inside = (self._q_low + m - q).clamp(min=0.0) + (q - (self._q_high - m)).clamp(min=0.0)
+            if command_name is not None:  # only while standing is commanded
+                return inside.sum(dim=1) * standing_command(env, env.command_manager.get_command(command_name)).float()
             return inside.sum(dim=1)
         if quantity.startswith("velocity"):
             ratio = data.joint_vel[:, ids].abs() / self._dq_max
