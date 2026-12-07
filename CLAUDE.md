@@ -47,6 +47,9 @@ Humanoids": keep the code and the paper's text in step (README.md states the rec
   `LocoManip-ArmsOnly-v0` (`legs_only_env_cfg.py`, `arms_only_env_cfg.py`), which only
   switch one agent's side off: change the recipe in the paper task's cfg. A variant
   is a cfg subclass of the paper task's plus its line in that folder's `__init__.py`.
+  `LocoManip-Marl-Tabletop-v0` (`tabletop_env_cfg.py`) is the paper task with the commands, rewards and disturbances
+  of pick and place at a table (README.md's "The Tabletop task"); its additions are fields of the shared modules that
+  default to off.
   `LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`) is the monolithic baseline: one agent
   for all 26 joints; the env keeps a reward manager per body (`cfg.agent_bodies`).
 - **Train:** `python scripts/skrl/train.py --headless --name <name> --seed 42
