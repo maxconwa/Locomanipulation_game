@@ -1111,7 +1111,8 @@ class ArmTargetsCommand(CommandTerm):
         flag and state."""
         cfg, dev, m = self.cfg, self.device, len(ids)
         cols = torch.arange(m, device=dev)
-        rest = ~cont & (torch.rand(m, device=dev) < cfg.rest_goal_prob)
+        rest = torch.rand(m, device=dev) < cfg.rest_goal_prob
+        cont = cont & ~rest  # a rest pose continues nothing
         tab = torch.rand(m, device=dev) < cfg.tabletop_prob
         one = cont & (torch.rand(m, device=dev) < cfg.one_arm_prob)
         moving_arm = torch.randint(self.num_arms, (m,), device=dev)
