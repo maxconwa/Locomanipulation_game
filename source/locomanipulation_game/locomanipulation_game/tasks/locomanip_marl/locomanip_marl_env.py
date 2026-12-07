@@ -356,6 +356,12 @@ class LocoManipMarlEnv(DirectMARLEnv):
             lam *= self._arm_command.goal_ramp
         return lam
 
+    @property
+    def warm_start_over(self) -> bool:
+        """The warm start has ended (the arm command's goals_enabled; always outside training): the velocity
+        command's late modes start (mdp.ModalVelocityCommand)."""
+        return self._arm_command.goals_enabled
+
     def policy_frozen(self, agent: str) -> bool:
         """The learner leaves this agent's actor as it is for now: while training, the agents in
         cfg.warm_start_frozen_policies until the warm start ends (the gate, its deadline, or a resumed state past
@@ -407,10 +413,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         the first policy step at the default pose, the pre-pose's hold, not the measured one."""
         ids = env_ids[self._prepose.active[env_ids]]
         if len(ids) > 0:
-            velocity = self.command_manager.get_term("base_velocity")
-            velocity.vel_command_b[ids] = 0.0
-            velocity.vel_command_filtered[ids] = 0.0
-            velocity.is_standing_env[ids] = True
+            self.command_manager.get_term("base_velocity").stand(ids)
             default = self._robot.data.default_joint_pos[ids]
             for term, history in zip(self._delay_terms, self._target_history):
                 history[ids] = default[:, term._joint_ids].unsqueeze(1)

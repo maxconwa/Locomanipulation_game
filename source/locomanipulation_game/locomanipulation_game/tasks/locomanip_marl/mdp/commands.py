@@ -115,6 +115,25 @@ class ModalVelocityCommand(UniformVelocityCommand):
 
     **Logs.** Per episode: the tracking error, the walking cos-sim of the commanded and the true xy
     velocity (|v_cmd| >= min_cos_speed), and the mean knee angle while standing and while walking.
+
+    **After the warm start** (the env's warm_start_over; always outside training), the late_* fields, where set,
+    replace the stand share and the pure modes' shares, and two more modes start (with wait_for_warm_start; else from
+    the first step):
+    - long stands: a stand is held for long_stand_time_range with long_stand_prob;
+    - pulses (pulse_prob of the moving commands): a hidden displacement (x, y or yaw alone with
+      pulse_single_axis_prob, else two or three of them), each axis's magnitude log-uniform in pulse_lin_range (m) or
+      pulse_yaw_range (rad), so the small end dominates, realised as a constant command at a speed drawn from
+      pulse_lin_speed / pulse_yaw_speed for the time that gives it (the axes together: the slowest axis's time, the
+      others slower), then zero for at least pulse_settle_range s more. The policies see only the low-passed command.
+    Pulses are left out of the tracking metrics (the warm-start gate's) and of the kernel curriculum's segments.
+
+    **Pose target.** With pose_target, a stand or pulse command carries a virtual target for the pelvis's horizontal
+    pose (x, y, yaw in the world): the pelvis's pose at the command's first step, advanced every step by the
+    low-passed command (what the policies and tracking rewards see) integrated in the target's own heading, as a base
+    would. A stand that follows a walk so allows the low-pass's stopping distance and no more. pose_target_error()
+    gives the pelvis's distance and yaw error to it (mdp.pose_target_exp / pose_target_linear). Logged when each
+    command ends on its timer: a pulse's final position and yaw error (and the displacement it asked for), a stand's
+    drift, and for a stand after a walk the pelvis's travel over it.
     """
 
     cfg: ModalVelocityCommandCfg
@@ -150,6 +169,21 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self._rings = {key: [torch.zeros(cfg.sport_metric_samples, 2, device=self.device), 0, 0]
                        for key in ("all", "lin", "ang")}
         self.stops_after_walk = 0  # stands drawn after a walk (stop_after_walk_prob), since the start
+        # -- modes: 0 walk, 1 stand, 2 pulse; the pulse's velocity, duration and time so far, its displacement
+        self.mode = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self.pulse_vel = torch.zeros(self.num_envs, 3, device=self.device)
+        self.pulse_time, self.pulse_elapsed = zeros(), zeros()
+        self.pulse_disp = torch.zeros(self.num_envs, 3, device=self.device)
+        self.after_walk = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)  # a stand that follows a walk
+        # draws since the start: walk, stand, long stand, pulse (before and after the warm start)
+        self.drawn = {key: 0 for key in ("walk", "stand", "long_stand", "pulse", "late_walk", "late_stand",
+                                         "late_long_stand", "late_pulse")}
+        # -- the pose target (x, y, yaw, world), the pose at the command's start, set at its first step (fresh)
+        self.pose_target = torch.zeros(self.num_envs, 3, device=self.device)
+        self.pose_start = torch.zeros(self.num_envs, 3, device=self.device)
+        self._pose_fresh = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        self._pose_sums = {key: zeros() for key in ("pulse_n", "pulse_pos", "pulse_yaw", "pulse_disp", "stand_n",
+                                                     "stand_pos", "stand_yaw", "walkstop_n", "walkstop_travel")}
 
     @property
     def command(self) -> torch.Tensor:
@@ -176,7 +210,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
             ("lin", self._seg_err_xy, torch.norm(cmd[:, :2], dim=-1) >= min_speed, self.lin_vel_std),
             ("ang", self._seg_err_yaw, torch.abs(cmd[:, 2]) >= min_speed, self.ang_vel_std),
         ):
-            judged = had & commanded
+            judged = had & commanded & (self.mode[env_ids] != 2)
             hit = judged & ~fell & (err[env_ids] / steps.clamp(min=1.0) < std)
             self._kernel_counts[key] += torch.stack([hit.sum(), judged.sum()]).float()
         self._seg_steps[env_ids] = 0.0
@@ -207,19 +241,104 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.lin_kernel_stage = min(max(int(state["lin_kernel_stage"]), 0), len(self.cfg.lin_vel_stds) - 1)
         self.ang_kernel_stage = min(max(int(state["ang_kernel_stage"]), 0), len(self.cfg.ang_vel_stds) - 1)
 
+    @property
+    def late(self) -> bool:
+        """The warm start is over (the env's warm_start_over; True for an env without one)."""
+        return bool(getattr(self._env, "warm_start_over", True))
+
+    def _extra_modes(self) -> bool:
+        """Long stands and pulses may be drawn now (wait_for_warm_start: once the warm start is over)."""
+        return self.late or not self.cfg.wait_for_warm_start
+
+    def pelvis_pose(self) -> torch.Tensor:
+        """(num_envs, 3): the pelvis's horizontal pose in the world, x, y (m) and yaw (rad)."""
+        data = self.robot.data
+        q = data.root_quat_w
+        yaw = torch.atan2(2.0 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1.0 - 2.0 * (q[:, 2] ** 2 + q[:, 3] ** 2))
+        return torch.cat([data.root_pos_w[:, :2], yaw.unsqueeze(1)], dim=1)
+
+    def pose_target_error(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Per env the pelvis's horizontal distance (m) and absolute yaw error (rad) to the pose target, and whether
+        the target applies (pose_target, a stand or pulse command, set)."""
+        pose = self.pelvis_pose()
+        dist = torch.norm(pose[:, :2] - self.pose_target[:, :2], dim=1)
+        yaw = torch.atan2(torch.sin(pose[:, 2] - self.pose_target[:, 2]), torch.cos(pose[:, 2] - self.pose_target[:, 2]))
+        active = (self.mode > 0) & ~self._pose_fresh if self.cfg.pose_target else torch.zeros_like(self._pose_fresh)
+        return dist, yaw.abs(), active
+
+    def _judge_pose_targets(self, ids: torch.Tensor):
+        """At the timer's end of the commands of ids: a pulse's final error, a stand's drift, a stand-after-walk's
+        travel (the class doc's pose target), added to the episode sums."""
+        if not self.cfg.pose_target or len(ids) == 0:
+            return
+        dist, yaw, active = self.pose_target_error()
+        dist, yaw, active = dist[ids], yaw[ids], active[ids]
+        mode, sums = self.mode[ids], self._pose_sums
+        pulse, stand = (active & (mode == 2)).float(), (active & (mode == 1)).float()
+        sums["pulse_n"][ids] += pulse
+        sums["pulse_pos"][ids] += dist * pulse
+        sums["pulse_yaw"][ids] += yaw * pulse
+        sums["pulse_disp"][ids] += torch.norm(self.pulse_disp[ids, :2], dim=1) * pulse
+        sums["stand_n"][ids] += stand
+        sums["stand_pos"][ids] += dist * stand
+        sums["stand_yaw"][ids] += yaw * stand
+        walkstop = stand * self.after_walk[ids].float()
+        travel = torch.norm(self.pelvis_pose()[ids, :2] - self.pose_start[ids, :2], dim=1)
+        sums["walkstop_n"][ids] += walkstop
+        sums["walkstop_travel"][ids] += travel * walkstop
+
+    def stand(self, env_ids: torch.Tensor):
+        """A zero command (and low-pass) for env_ids until their next resample: a stand, any pulse dropped."""
+        self.vel_command_b[env_ids] = 0.0
+        self.vel_command_filtered[env_ids] = 0.0
+        self.is_standing_env[env_ids] = True
+        self.mode[env_ids] = 1
+
+    def _draw_pulses(self, ids: torch.Tensor):
+        """Pulse commands for ids (the class doc): their velocity, duration, displacement and timer."""
+        cfg, n, dev = self.cfg, len(ids), self.device
+        single = torch.rand(n, device=dev) < cfg.pulse_single_axis_prob
+        one = torch.nn.functional.one_hot(torch.randint(3, (n,), device=dev), 3).bool()
+        combos = torch.tensor([[1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]], dtype=torch.bool, device=dev)
+        axes = torch.where(single.unsqueeze(1), one, combos[torch.randint(4, (n,), device=dev)])
+        lo = torch.tensor([cfg.pulse_lin_range[0]] * 2 + [cfg.pulse_yaw_range[0]], device=dev)
+        hi = torch.tensor([cfg.pulse_lin_range[1]] * 2 + [cfg.pulse_yaw_range[1]], device=dev)
+        magnitude = lo * (hi / lo) ** torch.rand(n, 3, device=dev)  # log-uniform: the small end dominates
+        sign = torch.where(torch.rand(n, 3, device=dev) < 0.5, -1.0, 1.0)
+        disp = magnitude * sign * axes.float()
+        slo = torch.tensor([cfg.pulse_lin_speed[0]] * 2 + [cfg.pulse_yaw_speed[0]], device=dev)
+        shi = torch.tensor([cfg.pulse_lin_speed[1]] * 2 + [cfg.pulse_yaw_speed[1]], device=dev)
+        speed = slo + (shi - slo) * torch.rand(n, 3, device=dev)
+        duration = torch.where(axes, disp.abs() / speed, 0.0).amax(dim=1)
+        self.pulse_disp[ids] = disp
+        self.pulse_vel[ids] = disp / duration.unsqueeze(1)
+        self.pulse_time[ids] = duration
+        self.pulse_elapsed[ids] = 0.0
+        self.vel_command_b[ids] = self.pulse_vel[ids]
+        settle = torch.empty(n, device=dev).uniform_(*cfg.pulse_settle_range)
+        self.time_left[ids] = torch.maximum(self.time_left[ids], duration + settle)
+        self.mode[ids] = 2
+
     def _resample_command(self, env_ids: Sequence[int]):
         all_ids = torch.as_tensor(env_ids, device=self.device)
+        self._judge_pose_targets(all_ids)
         self._end_segments(all_ids)
         self._since_cmd[env_ids] = 0.0
         walked = self.vel_command_b[all_ids].norm(dim=1) > self.cfg.stop_after_walk_speed  # the command ending now
         super()._resample_command(env_ids)  # uniform over the ranges; the standing share
         cfg = self.cfg
+        late = self.late
+        if late and cfg.late_rel_standing_envs is not None:
+            self.is_standing_env[all_ids] = torch.rand(len(all_ids), device=self.device) < cfg.late_rel_standing_envs
+        probs = (cfg.pure_longitudinal_prob, cfg.pure_lateral_prob, cfg.pure_turn_prob)
+        if late and cfg.late_pure_probs is not None:
+            probs = cfg.late_pure_probs
         ids = all_ids[~self.is_standing_env[all_ids]]
         u = torch.rand(len(ids), device=self.device)
         edge = 0.0
-        for axis, prob, speed in ((0, cfg.pure_longitudinal_prob, cfg.pure_longitudinal_speed),
-                                  (1, cfg.pure_lateral_prob, cfg.pure_lateral_speed),
-                                  (2, cfg.pure_turn_prob, cfg.pure_turn_speed)):
+        for axis, prob, speed in ((0, probs[0], cfg.pure_longitudinal_speed),
+                                  (1, probs[1], cfg.pure_lateral_speed),
+                                  (2, probs[2], cfg.pure_turn_speed)):
             sub = ids[(u >= edge) & (u < edge + prob)]
             edge += prob
             if len(sub) == 0:
@@ -233,11 +352,62 @@ class ModalVelocityCommand(UniformVelocityCommand):
             self.vel_command_b[stop] = 0.0
             self.time_left[stop] = torch.empty(len(stop), device=self.device).uniform_(*cfg.stop_time_range)
             self.stops_after_walk += len(stop)
+        if not self._modal_extras():
+            return
+        # the modes (class doc), pulses from the moving commands' next band, long stands, the pose target's start
+        self.mode[all_ids] = self.is_standing_env[all_ids].long()
+        extra = self._extra_modes()
+        pulse = ids[(u >= edge) & (u < edge + cfg.pulse_prob)] if extra and cfg.pulse_prob > 0 else ids[:0]
+        pulse = pulse[~self.is_standing_env[pulse]]
+        if len(pulse) > 0:
+            self._draw_pulses(pulse)
+        standing = all_ids[self.is_standing_env[all_ids]]
+        long = standing[:0]
+        if extra and cfg.long_stand_prob > 0 and len(standing) > 0:
+            long = standing[torch.rand(len(standing), device=self.device) < cfg.long_stand_prob]
+            self.time_left[long] = torch.empty(len(long), device=self.device).uniform_(*cfg.long_stand_time_range)
+        self.after_walk[all_ids] = walked & self.is_standing_env[all_ids]
+        self._pose_fresh[all_ids] = True
+        prefix = "late_" if late else ""
+        self.drawn[prefix + "pulse"] += len(pulse)
+        self.drawn[prefix + "long_stand"] += len(long)
+        self.drawn[prefix + "stand"] += len(standing)
+        self.drawn[prefix + "walk"] += len(all_ids) - len(standing) - len(pulse)
+
+    def _modal_extras(self) -> bool:
+        """Any of the modes and the pose target beyond the paper's (pulses, long stands, a late mixture)."""
+        cfg = self.cfg
+        return bool(cfg.pulse_prob > 0 or cfg.long_stand_prob > 0 or cfg.pose_target
+                    or cfg.late_rel_standing_envs is not None or cfg.late_pure_probs is not None)
 
     def _update_command(self):
         super()._update_command()
+        pulsing = self.mode == 2
+        if self.cfg.pulse_prob > 0 and pulsing.any():
+            # the pulse's velocity for its duration, the last step's share of it, then zero
+            dt = self._env.step_dt
+            share = ((self.pulse_time - self.pulse_elapsed) / dt).clamp(0.0, 1.0)
+            self.vel_command_b[pulsing] = (self.pulse_vel * share.unsqueeze(1))[pulsing]
+            self.pulse_elapsed[pulsing] += dt
         if self.cfg.command_filter_tau > 0:
             self.vel_command_filtered += self._filter_alpha * (self.vel_command_b - self.vel_command_filtered)
+        if self.cfg.pose_target:
+            self._advance_pose_target()
+
+    def _advance_pose_target(self):
+        """Start the fresh pose targets at the pelvis's pose; advance every target by one step of the low-passed
+        command, in the target's heading (class doc)."""
+        fresh = self._pose_fresh
+        if fresh.any():
+            pose = self.pelvis_pose()
+            self.pose_target[fresh] = pose[fresh]
+            self.pose_start[fresh] = pose[fresh]
+            self._pose_fresh[:] = False
+        dt, c, yaw = self._env.step_dt, self.command, self.pose_target[:, 2]
+        cos, sin = torch.cos(yaw), torch.sin(yaw)
+        self.pose_target[:, 0] += (cos * c[:, 0] - sin * c[:, 1]) * dt
+        self.pose_target[:, 1] += (sin * c[:, 0] + cos * c[:, 1]) * dt
+        self.pose_target[:, 2] += c[:, 2] * dt
 
     def _update_metrics(self):
         super()._update_metrics()
@@ -278,6 +448,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
         valid = (self._count >= self._window) & (self._since_cmd >= self._settle_steps)
         valid &= (self._env_ids + step) % cfg.sport_metric_stride == 0
         valid &= (cmd[:, :2].abs().max(dim=1).values > 0.05) | (cmd[:, 2].abs() > 0.05)
+        valid &= self.mode != 2  # pulses: not the tracking the gate measures
         if not valid.any():
             return
         cmd, vel = cmd[valid], vel[valid]
@@ -331,6 +502,15 @@ class ModalVelocityCommand(UniformVelocityCommand):
         _add_weighted_mean(extras, "stand_knee", self._stand_knee[ids], self._stand_steps[ids])
         _add_weighted_mean(extras, "walk_knee", self._move_knee[ids], self._move_steps[ids])
         extras["stops_after_walk"] = float(self.stops_after_walk)  # since the start (stop_after_walk_prob)
+        if self._modal_extras():
+            sums = self._pose_sums
+            for key, n in (("pulse_pos", "pulse_n"), ("pulse_yaw", "pulse_n"), ("pulse_disp", "pulse_n"),
+                           ("stand_pos", "stand_n"), ("stand_yaw", "stand_n"), ("walkstop_travel", "walkstop_n")):
+                _add_weighted_mean(extras, f"pose_{key}", sums[key][ids], sums[n][ids])
+            for total in sums.values():
+                total[ids] = 0.0
+            extras.update({f"drawn_{key}": float(v) for key, v in self.drawn.items()})  # since the start
+            self.mode[ended] = 0  # an episode's end judges no pose target
         for buffer in (self._nav_steps, self._nav_err_xy, self._nav_err_yaw, self._walk_steps, self._walk_cos,
                        self._stand_steps, self._stand_knee, self._move_steps, self._move_knee, self._since_cmd,
                        self._count):
@@ -382,6 +562,35 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     """A sample from each env every this many steps (staggered over the envs)."""
     sport_settle_s: float = 1.0
     """s: left out after a resample or reset."""
+    # -- the modes after the warm start (the class doc); the defaults are the paper task's: none
+    wait_for_warm_start: bool = True
+    """Long stands and pulses only once the warm start is over (its gate measures the paper task's commands)."""
+    late_rel_standing_envs: float | None = None
+    """The stand share after the warm start; None: rel_standing_envs throughout."""
+    late_pure_probs: tuple[float, float, float] | None = None
+    """The shares of the moving commands that are a walk along x, along y and a turn in place after the warm start;
+    None: pure_longitudinal_prob, pure_lateral_prob, pure_turn_prob throughout."""
+    long_stand_prob: float = 0.0
+    """Share of the stands held for long_stand_time_range instead of the resampling time."""
+    long_stand_time_range: tuple[float, float] = (20.0, 90.0)
+    """s."""
+    pulse_prob: float = 0.0
+    """Share of the moving commands that are pulses (the band after the pure modes')."""
+    pulse_single_axis_prob: float = 0.7
+    """Share of the pulses along one axis (x, y or yaw, uniform); the others two or three axes, uniform over the four
+    combinations."""
+    pulse_lin_range: tuple[float, float] = (0.03, 0.30)
+    """m: a pulse's displacement along x or y, log-uniform."""
+    pulse_yaw_range: tuple[float, float] = (0.09, 0.45)
+    """rad: a pulse's turn, log-uniform."""
+    pulse_lin_speed: tuple[float, float] = (0.08, 0.30)
+    """m/s: the commanded speed of a pulse along x or y (the slowest axis's sets the duration)."""
+    pulse_yaw_speed: tuple[float, float] = (0.2, 0.6)
+    """rad/s."""
+    pulse_settle_range: tuple[float, float] = (2.0, 4.0)
+    """s of zero command at least after a pulse's motion (the command lasts at least its motion plus this)."""
+    pose_target: bool = False
+    """The pose target of stand and pulse commands (the class doc), for mdp.pose_target_exp / pose_target_linear."""
 
 
 class ArmTargetsCommand(CommandTerm):
