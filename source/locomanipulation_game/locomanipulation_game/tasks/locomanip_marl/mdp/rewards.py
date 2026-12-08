@@ -161,7 +161,8 @@ class _CycleMean(ManagerTermBase):
 
 
 class track_velocity_cycle_exp(_CycleMean):
-    """exp(-err^2 / std^2) of the velocity command against the pelvis velocity's gait-cycle mean. component "lin_xy":
+    """exp(-err^2 / std^2) of the velocity command (its tracking_reference where the command has one) against the
+    pelvis velocity's gait-cycle mean. component "lin_xy":
     (vx, vy) in the pelvis frame, std the command's lin_vel_std; "ang_z": the yaw rate, std its ang_vel_std (the
     command's tracking-kernel curriculum)."""
 
@@ -170,10 +171,12 @@ class track_velocity_cycle_exp(_CycleMean):
 
     def __call__(self, env: ManagerBasedRLEnv, command_name: str, component: str) -> torch.Tensor:
         data, term = env.scene["robot"].data, env.command_manager.get_term(command_name)
+        # the command, or with the command's tracking feedback its reference (ModalVelocityCommand.tracking_reference)
+        reference = term.tracking_reference() if hasattr(term, "tracking_reference") else term.command
         if component == "lin_xy":
-            velocity, command, std = data.root_lin_vel_b[:, :2], term.command[:, :2], term.lin_vel_std
+            velocity, command, std = data.root_lin_vel_b[:, :2], reference[:, :2], term.lin_vel_std
         else:
-            velocity, command, std = data.root_ang_vel_b[:, 2:3], term.command[:, 2:3], term.ang_vel_std
+            velocity, command, std = data.root_ang_vel_b[:, 2:3], reference[:, 2:3], term.ang_vel_std
         mean = self._push(velocity)
         return torch.exp(-torch.sum(torch.square(command - mean), dim=1) / std**2)
 

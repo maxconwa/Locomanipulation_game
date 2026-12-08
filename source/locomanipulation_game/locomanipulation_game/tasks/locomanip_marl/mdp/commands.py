@@ -134,6 +134,20 @@ class ModalVelocityCommand(UniformVelocityCommand):
     gives the pelvis's distance and yaw error to it (mdp.pose_target_exp / pose_target_linear). Logged when each
     command ends on its timer: a pulse's final position and yaw error (and the displacement it asked for), a stand's
     drift, and for a stand after a walk the pelvis's travel over it.
+
+    **Pose observation.** With pose_obs, pose_target_obs (num_envs, 3) is the target relative to the pelvis in its
+    heading frame (dx, dy in m, dyaw in rad; zero outside stand and pulse commands), as an odometry source would report
+    it: sampled every pose_obs_period_steps (a 10 Hz lidar odometry) with a phase drawn per env, pose_obs_latency_steps
+    late (drawn per env at each reset), plus an offset drawn per command (the odometry's drift since the command's
+    start: pose_obs_bias_pos m and pose_obs_bias_yaw rad, Gaussian std) and white noise (pose_obs_noise_pos,
+    pose_obs_noise_yaw). The latency and the hold turn the body's sway into a few cm of transient error.
+    pose_target_error_b() is the true one (the critic's).
+
+    **Tracking feedback.** With pose_feedback_gain > 0, tracking_reference() (what the tracking rewards compare the
+    pelvis's velocity to) is, in stand and pulse commands, the low-passed command plus pose_feedback_gain x the true
+    pose error in the pelvis's heading frame, clipped to pose_feedback_max_lin (each of x, y) and pose_feedback_max_yaw:
+    stepping back onto the target pays as tracking does. The policies, the gait clock and the tracking metrics (the
+    warm-start gate's) see the low-passed command alone. Elsewhere, or with the gain 0, it is the command.
     """
 
     cfg: ModalVelocityCommandCfg
@@ -182,6 +196,17 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.pose_target = torch.zeros(self.num_envs, 3, device=self.device)
         self.pose_start = torch.zeros(self.num_envs, 3, device=self.device)
         self._pose_fresh = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        # -- the pose observation (pose_obs): the true error's recent samples (newest first), each env's latency and
+        # sampling phase, the command's odometry offset, the held reading
+        if cfg.pose_obs:
+            depth = int(cfg.pose_obs_latency_steps[1]) + 1
+            self._pose_hist = torch.zeros(self.num_envs, depth, 3, device=self.device)
+            self._pose_latency = torch.randint(int(cfg.pose_obs_latency_steps[0]), depth, (self.num_envs,),
+                                               device=self.device)
+            self._pose_phase = torch.randint(cfg.pose_obs_period_steps, (self.num_envs,), device=self.device)
+            self._pose_bias = torch.zeros(self.num_envs, 3, device=self.device)
+            self.pose_target_obs = torch.zeros(self.num_envs, 3, device=self.device)
+            self._pose_step = 0
         self._pose_sums = {key: zeros() for key in ("pulse_n", "pulse_pos", "pulse_yaw", "pulse_disp", "stand_n",
                                                      "stand_pos", "stand_yaw", "walkstop_n", "walkstop_travel")}
 
@@ -265,6 +290,47 @@ class ModalVelocityCommand(UniformVelocityCommand):
         yaw = torch.atan2(torch.sin(pose[:, 2] - self.pose_target[:, 2]), torch.cos(pose[:, 2] - self.pose_target[:, 2]))
         active = (self.mode > 0) & ~self._pose_fresh if self.cfg.pose_target else torch.zeros_like(self._pose_fresh)
         return dist, yaw.abs(), active
+
+    def pose_target_error_b(self) -> torch.Tensor:
+        """(num_envs, 3): the pose target relative to the pelvis in its heading frame, dx, dy (m) and dyaw (rad); zero
+        where the target does not apply (pose_target_error)."""
+        pose = self.pelvis_pose()
+        d = self.pose_target[:, :2] - pose[:, :2]
+        c, s = torch.cos(pose[:, 2]), torch.sin(pose[:, 2])
+        dyaw = torch.atan2(torch.sin(self.pose_target[:, 2] - pose[:, 2]), torch.cos(self.pose_target[:, 2] - pose[:, 2]))
+        out = torch.stack([c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1], dyaw], dim=1)
+        _, _, active = self.pose_target_error()
+        return out * active.unsqueeze(1).float()
+
+    def tracking_reference(self) -> torch.Tensor:
+        """(num_envs, 3): the velocity the tracking rewards compare the pelvis's to (class doc's tracking feedback)."""
+        cfg = self.cfg
+        if cfg.pose_feedback_gain <= 0:
+            return self.command
+        e = self.pose_target_error_b() * cfg.pose_feedback_gain
+        cap = torch.tensor([cfg.pose_feedback_max_lin, cfg.pose_feedback_max_lin, cfg.pose_feedback_max_yaw],
+                           device=self.device)
+        return self.command + torch.maximum(torch.minimum(e, cap), -cap)
+
+    def _update_pose_obs(self):
+        """One step of the pose observation (class doc): the true error into the history, the held reading refreshed
+        on each env's sampling steps from its latency's sample, with the command's offset and white noise."""
+        cfg, n = self.cfg, self.num_envs
+        fresh = self._pose_starting
+        if fresh.any():
+            k = int(fresh.sum())
+            std = torch.tensor([cfg.pose_obs_bias_pos, cfg.pose_obs_bias_pos, cfg.pose_obs_bias_yaw], device=self.device)
+            self._pose_bias[fresh] = torch.randn(k, 3, device=self.device) * std
+        self._pose_hist = self._pose_hist.roll(1, dims=1)
+        self._pose_hist[:, 0] = self.pose_target_error_b()
+        self._pose_step += 1
+        due = (self._pose_step + self._pose_phase) % cfg.pose_obs_period_steps == 0
+        rows = torch.arange(n, device=self.device)
+        noise = torch.randn(n, 3, device=self.device) * torch.tensor(
+            [cfg.pose_obs_noise_pos, cfg.pose_obs_noise_pos, cfg.pose_obs_noise_yaw], device=self.device)
+        reading = self._pose_hist[rows, self._pose_latency] + self._pose_bias + noise
+        _, _, active = self.pose_target_error()
+        self.pose_target_obs = torch.where(due.unsqueeze(1), reading, self.pose_target_obs) * active.unsqueeze(1).float()
 
     def _judge_pose_targets(self, ids: torch.Tensor):
         """At the timer's end of the commands of ids: a pulse's final error, a stand's drift, a stand-after-walk's
@@ -392,7 +458,10 @@ class ModalVelocityCommand(UniformVelocityCommand):
         if self.cfg.command_filter_tau > 0:
             self.vel_command_filtered += self._filter_alpha * (self.vel_command_b - self.vel_command_filtered)
         if self.cfg.pose_target:
+            self._pose_starting = self._pose_fresh.clone()
             self._advance_pose_target()
+            if self.cfg.pose_obs:
+                self._update_pose_obs()
 
     def _advance_pose_target(self):
         """Start the fresh pose targets at the pelvis's pose; advance every target by one step of the low-passed
@@ -511,6 +580,11 @@ class ModalVelocityCommand(UniformVelocityCommand):
                 total[ids] = 0.0
             extras.update({f"drawn_{key}": float(v) for key, v in self.drawn.items()})  # since the start
             self.mode[ended] = 0  # an episode's end judges no pose target
+            if self.cfg.pose_obs:
+                self._pose_hist[ended] = 0.0
+                self.pose_target_obs[ended] = 0.0
+                low, high = self.cfg.pose_obs_latency_steps
+                self._pose_latency[ended] = torch.randint(int(low), int(high) + 1, (len(ended),), device=self.device)
         for buffer in (self._nav_steps, self._nav_err_xy, self._nav_err_yaw, self._walk_steps, self._walk_cos,
                        self._stand_steps, self._stand_knee, self._move_steps, self._move_knee, self._since_cmd,
                        self._count):
@@ -591,6 +665,24 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     """s of zero command at least after a pulse's motion (the command lasts at least its motion plus this)."""
     pose_target: bool = False
     """The pose target of stand and pulse commands (the class doc), for mdp.pose_target_exp / pose_target_linear."""
+    pose_obs: bool = False
+    """The pose observation (the class doc), for mdp.pose_target_obs; needs pose_target."""
+    pose_obs_period_steps: int = 10
+    """Policy steps between odometry readings (10: 10 Hz, a lidar odometry's rate)."""
+    pose_obs_latency_steps: tuple[int, int] = (2, 6)
+    """Policy steps a reading is late, drawn per env at each reset (20-60 ms)."""
+    pose_obs_bias_pos: float = 0.01
+    pose_obs_bias_yaw: float = math.radians(0.5)
+    """m, rad: the std of each command's odometry offset (its drift since the command began)."""
+    pose_obs_noise_pos: float = 0.003
+    pose_obs_noise_yaw: float = math.radians(0.2)
+    """m, rad: the std of each reading's white noise."""
+    pose_feedback_gain: float = 0.0
+    """1/s: the tracking feedback on the pose error (the class doc); 0: the tracking rewards see the command."""
+    pose_feedback_max_lin: float = 0.2
+    """m/s: its bound on x and y."""
+    pose_feedback_max_yaw: float = 0.4
+    """rad/s: its bound on the yaw rate."""
 
 
 class ArmTargetsCommand(CommandTerm):

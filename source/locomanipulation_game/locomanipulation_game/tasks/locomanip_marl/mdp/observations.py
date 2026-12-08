@@ -111,3 +111,16 @@ def _target_errors(term: ArmTargetsCommand, targets_b: torch.Tensor) -> torch.Te
         pos_err, rot_err = compute_pose_error(pos_b, quat_b, target[:, :3], target[:, 3:], rot_error_type="axis_angle")
         errors.append(torch.cat([pos_err, rot_err], dim=-1))
     return torch.cat(errors, dim=-1)
+
+
+def pose_target_obs(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+    """The legs' pose target as odometry reports it: dx, dy (m), dyaw (rad) of the velocity command's pose target in
+    the pelvis's heading frame, zero outside stand and pulse commands (ModalVelocityCommand's pose observation).
+    Shape (num_envs, 3)."""
+    return env.command_manager.get_term(command_name).pose_target_obs
+
+
+def true_pose_target_error(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+    """The pose target relative to the pelvis, true (ModalVelocityCommand.pose_target_error_b). Privileged: for the
+    critic. Shape (num_envs, 3)."""
+    return env.command_manager.get_term(command_name).pose_target_error_b()
