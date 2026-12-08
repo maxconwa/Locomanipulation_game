@@ -18,6 +18,11 @@ export.yaml over it):
                       set_arm_goal (riding on the stance frame, the pelvis at stance_height over the floor, or fixed
                       in the world while the velocity command is still)
                       or clear_arm_goal (each wrist's rest pose), with its joint solution re-solved every step
+    pose target       mdp.ModalVelocityCommand's pose target (LocoManip-Marl-TabletopPose-v0's legs observe it):
+                      start_pose_target / stop_pose_target by the caller (the command's stand and pulse modes), the
+                      pelvis's horizontal pose at the start advanced by the low-passed command in the target's heading;
+                      observed (term pose_target) as dx, dy, dyaw in the pelvis's heading frame with white noise,
+                      without the training's 10 Hz hold, latency and per-command offset
     observations      each actor's terms in the export's order (legs_obs_terms, arms_obs_terms): the torso IMU with
                       its gyro low-pass sampled at every MuJoCo step, the gait phase's sin and cos, the agent's own
                       reward-share lambda (set_reward_share)
@@ -214,6 +219,7 @@ class MarlMujoco:
     # the training's observation noise: uniform +- on the gyro (the IMU model's per-sample noise after its low-pass),
     # on gravity (its quaternion's 0.05 deg per-step noise rotation) and on the joint angles; the joint speeds' is the
     # encoders' (joint_noise.py: Gaussian, its std growing with the speed; jvel scales it, 0 off)
+    POSE_NOISE = np.array([0.003, 0.003, math.radians(0.2)])  # the pose target's white noise (m, m, rad)
     NOISE = {"ang_vel": 0.03, "grav": 0.00087, "jpos": JN.JOINT_POS_NOISE, "jvel": 1.0}
     JVEL_FLOOR = np.array(JN.per_joint(ALL_NAMES, JN.JOINT_VEL_NOISE_FLOOR, JN.JOINT_VEL_NOISE_FLOOR_DEFAULT))
     JVEL_PER_SPEED = np.array(JN.per_joint(ALL_NAMES, JN.JOINT_VEL_NOISE_PER_SPEED, JN.JOINT_VEL_NOISE_PER_SPEED_DEFAULT))
@@ -371,6 +377,7 @@ class MarlMujoco:
         self.vel_cmd = np.zeros(3)
         self.cmd_filtered = np.zeros(3)
         self.steps = 0
+        self.stop_pose_target()
 
     def set_reward_share(self, legs: float, arms: float):
         """Each agent's reward-share lambda, which its actor observes."""
@@ -621,6 +628,37 @@ class MarlMujoco:
         if self.cmd_alpha is not None:
             self.cmd_filtered += self.cmd_alpha * (np.asarray(self.vel_cmd, float) - self.cmd_filtered)
 
+    def _horizontal_pose(self) -> np.ndarray:
+        p, q = self.root()
+        yaw = math.atan2(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] ** 2 + q[3] ** 2))
+        return np.array([p[0], p[1], yaw])
+
+    def start_pose_target(self):
+        """The pose target from the pelvis's horizontal pose now (a stand or pulse command starts)."""
+        self.pose_target = self._horizontal_pose()
+
+    def stop_pose_target(self):
+        """No pose target (a walking command): its observation reads zero."""
+        self.pose_target = None
+
+    def _advance_pose_target(self):
+        """One step of the low-passed command, integrated in the target's heading."""
+        if self.pose_target is None:
+            return
+        c, y, dt = self.observed_cmd(), self.pose_target[2], self.policy_dt
+        self.pose_target += np.array([math.cos(y) * c[0] - math.sin(y) * c[1], math.sin(y) * c[0] + math.cos(y) * c[1],
+                                      c[2]]) * dt
+
+    def pose_target_error_b(self) -> np.ndarray:
+        """(3,): the pose target relative to the pelvis in its heading frame, dx, dy (m), dyaw (rad); 0 without one."""
+        if self.pose_target is None:
+            return np.zeros(3)
+        x, y, yaw = self._horizontal_pose()
+        d = self.pose_target[:2] - np.array([x, y])
+        c, s = math.cos(yaw), math.sin(yaw)
+        dyaw = math.atan2(math.sin(self.pose_target[2] - yaw), math.cos(self.pose_target[2] - yaw))
+        return np.array([c * d[0] + s * d[1], -s * d[0] + c * d[1], dyaw])
+
     def gait(self) -> tuple[np.ndarray, np.ndarray]:
         """Each leg's phase sin and cos, both legs at phase 0 under a command below zero_cmd_eps."""
         if self.still():
@@ -648,7 +686,9 @@ class MarlMujoco:
                  "velocity_commands": self.observed_cmd(),
                  "ee_targets": np.concatenate([xyzw(b) for b in self.believed]),
                  "joint_pos": u(self.measured_q() - self.default, n["jpos"]), "joint_vel": self.noisy_dq(n["jvel"]),
-                 "gait_phase": sin, "gait_phase_cos": cos}
+                 "gait_phase": sin, "gait_phase_cos": cos,
+                 "pose_target": (self.pose_target_error_b() + r.normal(0.0, 1.0, 3) * self.POSE_NOISE
+                                 if self.pose_target is not None else np.zeros(3))}
         # a leg scale of 0 holds the default pose (LocoManip-ArmsOnly-v0's legs): its action reads 0, as in the env
         held = self.leg_scale == 0.0
         legs_action = (self.applied[self.leg_idx] - self.default[self.leg_idx]) / np.where(held, 1.0, self.leg_scale)
@@ -680,6 +720,7 @@ class MarlMujoco:
         self.physics_step()
         self.steps += 1                    # the env's episode_length_buf counts the step before its observations
         self._filter_command()
+        self._advance_pose_target()
         self._update_arm_command()
         return self.observations()
 
