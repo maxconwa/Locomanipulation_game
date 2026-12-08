@@ -96,6 +96,35 @@ paper task's; every addition below is a field of the shared modules whose defaul
   down. The arms' base controller's gravity offset knows the URDF's masses only: its integral and the residual carry
   the payload.
 
+## The TabletopPose task
+
+`LocoManip-Marl-TabletopPose-v0` (`tasks/locomanip_marl/tabletop_pose_env_cfg.py`) is the Tabletop task with the
+legs' pose target made observable. Trained on Tabletop, the legs did not learn it (the pelvis drifted 10-15 cm and
+7-12 deg from the target over a stand): nothing they observe locates it.
+
+- **Observation.** The legs' last observation term (`pose_target`) is the target relative to the pelvis in its heading
+  frame, dx, dy (m) and dyaw (rad), zero in the walking modes, as a lidar odometry would give it: read at 10 Hz,
+  20-60 ms late, with an offset per command of 1 cm and 0.5 deg (std; the odometry's drift since the command began)
+  and white noise of 3 mm and 0.2 deg. The critics' last state term is the true one. The legs' observation layout is
+  the paper's plus these three values.
+- **Tracking.** In stand and pulse commands the tracking rewards' reference is the low-passed command plus 1.5 /s
+  times the pose error, bounded at 0.2 m/s and 0.4 rad/s: stepping back onto the target pays instead of costing. The
+  policies, the gait clock and the warm-start gate's metrics keep the low-passed command.
+- **From a Tabletop run.** `scripts/skrl/widen_checkpoint.py` widens a Tabletop checkpoint: zero weights for the new
+  inputs (the legs' LSTM input and skip columns, both critics' first layer), the scalers extended with a prior spread,
+  Adam's moments widened, the curriculum state copied. The widened policy acts exactly as the old one until training
+  moves the new weights; the arms' actor is untouched.
+
+```bash
+python scripts/skrl/widen_checkpoint.py --checkpoint <tabletop run>/checkpoints/agent_<N>.pt --out <dir>
+python scripts/skrl/train.py --headless --task LocoManip-Marl-TabletopPose-v0 --name <name> --seed 42 \
+    --checkpoint <dir>/checkpoints/agent_<N>.pt --max_iterations <updates> \
+    env.commands.arm_targets.pool_file=<tabletop run>/arm_goal_pool.pt
+```
+
+The deploy must build the new term: `evals/mujoco/sim.py` does (`start_pose_target` / `stop_pose_target` by the
+caller, the target advanced by the low-passed command, white noise only); GOLEM's `lmg_deploy` does not yet.
+
 `LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`, `agents/skrl_mappo_wholebody_cfg.yaml`) is the paper's monolithic
 baseline: one agent for all 26 joints on the same task, warm start included. It observes both agents' observations
 combined (no lambdas), its 26 actions are interpreted as the legs' then the arms', and its reward is the sum of both
@@ -114,10 +143,10 @@ the arms' std bounds, initial std and entropy bonus carry over per action dimens
   - `assets/h1_2.py`: the robot: names, stance, PD actuators and their matched action scales.
   - `data/sport_gait_reference.npz`: the built-in controller's leg swing by gait phase and command (the legs'
     sport_gait term, off in the paper task).
-  - `tasks/locomanip_marl/`: the five tasks, on one env.
+  - `tasks/locomanip_marl/`: the six tasks, on one env.
     - `locomanip_marl_env_cfg.py`: the paper task, everything configurable; `legs_only_env_cfg.py`,
       `arms_only_env_cfg.py`: its two halves; `whole_body_env_cfg.py`: the whole-body baseline;
-      `tabletop_env_cfg.py`: the Tabletop task; `scene_cfg.py`: the scene.
+      `tabletop_env_cfg.py`, `tabletop_pose_env_cfg.py`: the Tabletop tasks; `scene_cfg.py`: the scene.
     - `locomanip_marl_env.py`: a DirectMARLEnv that runs Isaac Lab's managers, the reward share and the warm start.
     - `mdp/`: commands (velocity, wrist goals, reward-share weights), actions, observations, rewards, events,
       terminations; `mdp/arm_kinematics.py`: the arms' kinematics, goal sampling and self-collision;
@@ -144,7 +173,7 @@ git submodule update --init --recursive   # third_party/CL_Assets: the robot's U
 git lfs pull                              # the *.pt files (paper_results/'s checkpoints and goal pools)
 conda activate env_isaaclab
 pip install -e source/locomanipulation_game
-python scripts/list_envs.py               # ours: the five ids that start with LocoManip-
+python scripts/list_envs.py               # ours: the six ids that start with LocoManip-
 ```
 
 The MuJoCo evaluations and the deploy gate's CPU checks run in a second python with mujoco, torch, numpy, scipy,
