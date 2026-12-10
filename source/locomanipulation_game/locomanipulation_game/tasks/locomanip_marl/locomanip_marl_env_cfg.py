@@ -1,9 +1,11 @@
 """The paper's task, LocoManip-Marl-Paper-v0: two agents on one free-standing H1-2, trained with MAPPO (skrl).
 
 The lower-body agent drives the 12 leg joints to follow a velocity command (vx, vy, yaw rate) and keep the robot
-upright; the upper-body agent drives the 14 arm joints to track a wrist pose per arm. The torso joint belongs to
-neither and is held at its default angle. Each agent has its own command, on its own timer (mdp/commands.py), its own
-observations and its own reward; the two share the robot, a fall, and a share of each other's task reward:
+upright; the upper-body agent drives the 15 upper-body joints (torso_joint + both 7-DoF arms) to track a wrist pose per
+arm. Both commands use the expanded unified, non-branching sampling distributions (covering OMPL/skills arm poses,
+tabletop pick/place, /skill/step, Nav2, and everything in between). Each agent has its own command, on its own timer
+(mdp/commands.py), its own observations and its own reward; the two share the robot, a fall, and a share of each
+other's task reward:
 
     r_i = max(own terms, 0) + lambda_i max(the other's task terms, 0) + fall and e-stop costs
 
@@ -59,6 +61,8 @@ from locomanipulation_game.assets.h1_2 import (
     LOWER_LINK_NAMES,
     PELVIS_LINK_NAME,
     STANCE_KNEE_DISTANCE,
+    TORSO_LINK_NAME,
+    UPPER_JOINT_NAMES,
 )
 
 from . import mdp
@@ -78,7 +82,7 @@ ARMS_KINEMATICS_SPHERES = str(CL_ASSETS_DIR / "curobo_assets" / "h1_2_magpie_cur
 
 # Each agent is charged for the self-contact pairs that include one of its links.
 LEGS_OWN_LINKS = [PELVIS_LINK_NAME] + LOWER_LINK_NAMES
-ARMS_OWN_LINKS = ARM_LINK_NAMES + FINGER_LINK_NAMES
+ARMS_OWN_LINKS = [TORSO_LINK_NAME] + ARM_LINK_NAMES + FINGER_LINK_NAMES
 
 LEGS_ACTION = "joint_pos"
 ARMS_ACTION = "arm_pos"
@@ -154,16 +158,19 @@ class MarlCommandsCfg:
     base_velocity = mdp.ModalVelocityCommandCfg(
         asset_name="robot",
         resampling_time_range=(4.0, 8.0),
-        rel_standing_envs=0.25,
+        rel_standing_envs=0.35,
         heading_command=False,  # a yaw rate, like a joystick
         debug_vis=True,
         ranges=mdp.ModalVelocityCommandCfg.Ranges(
             lin_vel_x=(-COMMAND_LIMITS[0], COMMAND_LIMITS[0]), lin_vel_y=(-COMMAND_LIMITS[1], COMMAND_LIMITS[1]),
             ang_vel_z=(-COMMAND_LIMITS[2], COMMAND_LIMITS[2])),
-        # of all commands: 25% stand, 30% uniform over the box, 15% each a walk along x, along y and a turn in place
-        pure_longitudinal_prob=0.2, pure_longitudinal_speed=(0.1, COMMAND_LIMITS[0]),
-        pure_lateral_prob=0.2, pure_lateral_speed=(0.1, COMMAND_LIMITS[1]),
-        pure_turn_prob=0.2, pure_turn_speed=(0.2, COMMAND_LIMITS[2]),
+        # single unified non-branching velocity distribution covering /skill/step, Nav2, and paper ranges
+        unified_velocity=True,
+        stop_after_walk_prob=0.5,
+        unified_min_speed=(0.05, 0.05, 0.08),
+        unified_move_time_range=(0.3, 10.0),
+        unified_stand_time_range=(1.5, 60.0),
+        unified_pose_target_max_s=3.0,
         command_filter_tau=0.5,  # s: the policies and the tracking rewards see the command through this low-pass
         lin_vel_stds=LIN_VEL_STDS,
         ang_vel_stds=ANG_VEL_STDS,
@@ -177,6 +184,22 @@ class MarlCommandsCfg:
         kinematics_spheres=ARMS_KINEMATICS_SPHERES,
         resampling_time_range=(4.0, 8.0),
         debug_vis=True,
+        # single unified non-branching arm distribution covering OMPL, tabletop, and paper poses (15-DoF with torso)
+        use_torso=True,
+        unified_arm_dist=True,
+        pool_size=200_000,
+        unified_pinch_x=(0.05, 0.65),
+        unified_pinch_y=(-0.20, 0.65),
+        unified_pinch_z=(-0.28, 0.85),
+        unified_pitch_deg=(-45.0, 89.0),
+        unified_heading_deg=90.0,
+        unified_roll_deg=180.0,
+        unified_goal_time_range=(1.0, 60.0),
+        tabletop_prob=0.0,
+        long_hold_prob=0.0,
+        sequence_prob=0.5,
+        one_arm_prob=0.5,
+        world_frame_prob=0.8,
     )
     reward_share = mdp.RewardShareCommandCfg()
 
@@ -196,7 +219,7 @@ class MarlActionsCfg:
     )
     arm_pos = mdp.IKPostureArmActionCfg(
         asset_name="robot",
-        joint_names=ARM_JOINT_NAMES,
+        joint_names=UPPER_JOINT_NAMES,
         scale=ARMS_RESIDUAL_SCALE,
         use_default_offset=False,
         preserve_order=True,
@@ -407,7 +430,7 @@ def _tracking(func, arm: int, weight: float = 1.0, **params) -> RewTerm:
 
 
 def _arm_joints(func, weight: float) -> RewTerm:
-    return RewTerm(func=func, weight=weight, params={"asset_cfg": SceneEntityCfg("robot", joint_names=ARM_JOINT_NAMES)})
+    return RewTerm(func=func, weight=weight, params={"asset_cfg": SceneEntityCfg("robot", joint_names=UPPER_JOINT_NAMES)})
 
 
 @configclass
@@ -441,13 +464,13 @@ class ArmsRewardsCfg:
     hold_still = RewTerm(func=mdp.arm_hold_still, weight=2.0, params={
         "command_name": ARM_COMMAND, "tolerance": 1e-4, "scale": 2e-3, "pos_tol": 0.005, "rot_tol": 0.1})
     # --- effort: torque and speed as shares of GOLEM's e-stop thresholds, squared
-    effort = _golem(ARM_JOINT_NAMES, "torque_l2", -1.0)
-    speed = _golem(ARM_JOINT_NAMES, "velocity_l2", -2.0)
+    effort = _golem(UPPER_JOINT_NAMES, "torque_l2", -1.0)
+    speed = _golem(UPPER_JOINT_NAMES, "velocity_l2", -2.0)
     dof_acc = _arm_joints(mdp.joint_acc_l2, -2.5e-7)
     # --- smoothness: the raw action's rate and the joint targets' rate
     action_rate = RewTerm(func=mdp.action_term_rate_l2, weight=-0.05, params={"action_name": ARMS_ACTION})
     target_rate = RewTerm(func=mdp.arm_joint_target_rate_l2, weight=-80.0, params={
-        "asset_cfg": SceneEntityCfg("robot", joint_names=ARM_JOINT_NAMES, preserve_order=True),
+        "asset_cfg": SceneEntityCfg("robot", joint_names=UPPER_JOINT_NAMES, preserve_order=True),
         "arm_command_name": ARM_COMMAND})
     # --- safety
     alive = RewTerm(func=mdp.is_alive, weight=0.15)
@@ -455,9 +478,9 @@ class ArmsRewardsCfg:
     self_collision = RewTerm(
         func=mdp.self_contacts_involving, weight=-1.0, params={**_SELF_CONTACT_PARAMS, "own_links": ARMS_OWN_LINKS}
     )
-    golem_position = _golem(ARM_JOINT_NAMES, "position", -20.0, GOLEM_POSITION_MARGIN)
-    golem_velocity = _golem(ARM_JOINT_NAMES, "velocity", -10.0, GOLEM_RATE_MARGIN)
-    golem_torque = _golem(ARM_JOINT_NAMES, "torque", -10.0, GOLEM_RATE_MARGIN)
+    golem_position = _golem(UPPER_JOINT_NAMES, "position", -20.0, GOLEM_POSITION_MARGIN)
+    golem_velocity = _golem(UPPER_JOINT_NAMES, "velocity", -10.0, GOLEM_RATE_MARGIN)
+    golem_torque = _golem(UPPER_JOINT_NAMES, "torque", -10.0, GOLEM_RATE_MARGIN)
 
 
 @configclass
@@ -488,7 +511,7 @@ class MarlEventCfg:
                            "roll": (-0.1, 0.1), "pitch": (-0.1, 0.1), "yaw": (-0.1, 0.1)},
     })
     reset_joints = EventTerm(func=mdp.reset_joints_by_offset, mode="reset", params={
-        "asset_cfg": SceneEntityCfg("robot", joint_names=LOWER_JOINT_NAMES + ARM_JOINT_NAMES, preserve_order=True),
+        "asset_cfg": SceneEntityCfg("robot", joint_names=LOWER_JOINT_NAMES + UPPER_JOINT_NAMES, preserve_order=True),
         "position_range": (-0.05, 0.05), "velocity_range": (-0.1, 0.1)})
     # a share of the resets (PREPOSE_PROB) redrawn from the states the deploy hands the real robot to the policy in:
     # its pre-pose, settled or not, on the floor, sagged under a hoist or hung from it (mdp/prepose.py). After
@@ -545,7 +568,7 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """s: the longest episode; each one's length is drawn (episode_length_range_s)."""
     possible_agents = ["legs", "arms"]
     # placeholders: the env sets all three from the managers
-    action_spaces = {"legs": 12, "arms": 14}
+    action_spaces = {"legs": 12, "arms": 15}
     observation_spaces = {"legs": 1, "arms": 1}
     state_space = 1
 

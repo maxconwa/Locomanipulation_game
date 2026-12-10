@@ -39,7 +39,7 @@ from .locomanip_marl_env_cfg import (
     _WRISTS,
 )
 
-LEG_DIMS, ARM_DIMS = 12, 14
+LEG_DIMS, ARM_DIMS = 12, 15
 # the legs' log std bounds (agents/skrl_mappo_cfg.yaml: std 0.05 .. 0.6), the arms' (std ARMS_MIN_STD .. 1.0)
 LEGS_LOG_STD_BOUNDS = (-3.0, -0.51)
 ARMS_LOG_STD_BOUNDS = (math.log(ARMS_MIN_STD), 0.0)

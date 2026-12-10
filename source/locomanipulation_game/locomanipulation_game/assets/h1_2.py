@@ -49,6 +49,7 @@ ARM_LINK_NAMES = [
 ]
 TORSO_JOINT_NAME = "torso_joint"
 TORSO_LINK_NAME = "torso_link"
+UPPER_JOINT_NAMES = [TORSO_JOINT_NAME] + ARM_JOINT_NAMES
 PELVIS_LINK_NAME = "pelvis"
 FINGER_LINK_NAMES = ["lg_left_finger", "lg_right_finger", "rg_left_finger", "rg_right_finger"]
 
@@ -161,9 +162,9 @@ _ACTUATORS = {
 # torque on every joint of a group.
 LEGS_ACTION_SCALE = {".*_hip_.*_joint": 0.2, ".*_knee_joint": 0.1875, ".*_ankle_pitch_joint": 0.125,
                      ".*_ankle_roll_joint": 0.25}
-# the arms' residual on their base controller's target
-ARMS_RESIDUAL_SCALE = {".*_shoulder_pitch_joint": 0.048, ".*_shoulder_roll_joint": 0.03, ".*_shoulder_yaw_joint": 0.15,
-                       ".*_elbow_joint": 0.1, ".*_wrist_.*_joint": 0.2}
+# the upper body's (torso + arms) residual on its base controller's target
+ARMS_RESIDUAL_SCALE = {"torso_joint": 0.04, ".*_shoulder_pitch_joint": 0.048, ".*_shoulder_roll_joint": 0.03,
+                       ".*_shoulder_yaw_joint": 0.15, ".*_elbow_joint": 0.1, ".*_wrist_.*_joint": 0.2}
 
 H1_2_MAGPIE_CFG = ArticulationCfg(
     spawn=_SPAWN_CFG,

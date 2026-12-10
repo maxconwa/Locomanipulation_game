@@ -1,18 +1,11 @@
-"""Pick and place at a table: LocoManip-Marl-Tabletop-v0, the paper task (locomanip_marl_env_cfg.py) with the
-commands, rewards and disturbances that stacking blocks on a table asks of the two policies.
+"""Pick, place, and loco-manipulation: LocoManip-Marl-Tabletop-v0, the paper task (locomanip_marl_env_cfg.py) plus
+tabletop rewards and contact/payload disturbances.
 
-The policies' observations, actions, networks, lambdas, warm start, simulation and randomization are the paper
-task's. The differences:
-- arm goals (mdp.ArmTargetsCommand): half the fresh goals are top-down grasps at a virtual table (the tabletop
-  family: the pinch point 2-30 cm over a table 0.70-1.00 m high, from 10 cm across the midline outward, the approach
-  pitched 45-85 deg down and turned up to 45 deg, the fingers closing level), 80% are held fixed in the world while
-  the velocity command is still, half of the goals that follow a goal are a small step from it (a sequence: 2-15 cm,
-  1-4 s), half move one arm while the other holds, and long holds of 20-60 s;
-- velocity commands (mdp.ModalVelocityCommand), once the warm start is over (its gate measures the paper task's
-  commands): 45% stands, 40% of them held 20-90 s, and pulses: small displacements of the base realised as a slow
-  constant command and a stop;
-- the legs' reward: a pose target in stand and pulse commands (the pelvis's horizontal pose against the integral of
-  the low-passed command), and a light cost on a leg joint near GOLEM's position e-stop while standing;
+The policies' observations, actions, unified arm/velocity command distributions, 15-DoF upper body (with torso_joint),
+networks, lambdas, warm start, simulation and randomization are inherited directly from the paper task. The tabletop
+additions:
+- velocity pose target tracking (`base_velocity.pose_target = True`) and the legs' pose-target and standing joint
+  margin rewards (`TabletopLegsRewardsCfg`);
 - disturbances: a payload in each gripper (half the envs none, else up to 1 kg) and pushes on a wrist while an arm
   goal is held (set-down contacts).
 """
@@ -40,12 +33,6 @@ from .locomanip_marl_env_cfg import (
 # m, the wrist_yaw_link's frame: the Magpie gripper's pinch point, the URDF's <arm>_grasp_frame_joint (GOLEM's
 # golem_upper_ik grasp_frames); the payload and the contact pushes act there
 GRASP_OFFSET = (0.231991, 0.0, 0.000625)
-# the velocity mixture after the warm start: of all commands 45% stands, 15% pulses and the paper's walking modes
-# scaled to the other 40% (16% uniform over the box, 8% each along x, along y and a turn in place); the pure modes'
-# and the pulses' shares are of the moving commands
-LATE_STANDING = 0.45
-LATE_PURE = 0.08 / (1.0 - LATE_STANDING)
-LATE_PULSE = 0.15 / (1.0 - LATE_STANDING)
 
 
 @configclass
@@ -94,17 +81,5 @@ class TabletopEnvCfg(LocoManipMarlEnvCfg):
 
     def __post_init__(self):
         super().__post_init__()
-        velocity = self.commands.base_velocity
-        velocity.late_rel_standing_envs = LATE_STANDING
-        velocity.late_pure_probs = (LATE_PURE, LATE_PURE, LATE_PURE)
-        velocity.pulse_prob = LATE_PULSE
-        velocity.long_stand_prob = 0.4
-        velocity.pose_target = True
-        arm = self.commands.arm_targets
-        arm.tabletop_prob = 0.5
-        arm.sequence_prob = 0.5
-        arm.one_arm_prob = 0.5
-        # of the goals that are not sequence steps: about 10% of all goals
-        arm.long_hold_prob = 0.2
-        arm.world_frame_prob = 0.8
+        self.commands.base_velocity.pose_target = True
         self.sync_derived()

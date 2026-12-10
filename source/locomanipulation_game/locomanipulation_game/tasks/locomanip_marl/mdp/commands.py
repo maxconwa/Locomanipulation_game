@@ -175,6 +175,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.pulse_time, self.pulse_elapsed = zeros(), zeros()
         self.pulse_disp = torch.zeros(self.num_envs, 3, device=self.device)
         self.after_walk = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)  # a stand that follows a walk
+        self._cmd_duration = zeros()  # s: sampled duration of the current command (for unified pose-target gating)
         # draws since the start: walk, stand, long stand, pulse (before and after the warm start)
         self.drawn = {key: 0 for key in ("walk", "stand", "long_stand", "pulse", "late_walk", "late_stand",
                                          "late_long_stand", "late_pulse")}
@@ -259,11 +260,17 @@ class ModalVelocityCommand(UniformVelocityCommand):
 
     def pose_target_error(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Per env the pelvis's horizontal distance (m) and absolute yaw error (rad) to the pose target, and whether
-        the target applies (pose_target, a stand or pulse command, set)."""
+        the target applies (pose_target, a stand/pulse command or short unified move, set)."""
         pose = self.pelvis_pose()
         dist = torch.norm(pose[:, :2] - self.pose_target[:, :2], dim=1)
         yaw = torch.atan2(torch.sin(pose[:, 2] - self.pose_target[:, 2]), torch.cos(pose[:, 2] - self.pose_target[:, 2]))
-        active = (self.mode > 0) & ~self._pose_fresh if self.cfg.pose_target else torch.zeros_like(self._pose_fresh)
+        if not self.cfg.pose_target:
+            active = torch.zeros_like(self._pose_fresh)
+        elif self.cfg.unified_velocity:
+            short_move = (self.mode == 0) & (self._cmd_duration <= self.cfg.unified_pose_target_max_s)
+            active = ((self.mode > 0) | short_move) & ~self._pose_fresh
+        else:
+            active = (self.mode > 0) & ~self._pose_fresh
         return dist, yaw.abs(), active
 
     def _judge_pose_targets(self, ids: torch.Tensor):
@@ -319,12 +326,65 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.time_left[ids] = torch.maximum(self.time_left[ids], duration + settle)
         self.mode[ids] = 2
 
+    def _log_uniform(self, n: int, lo: float, hi: float) -> torch.Tensor:
+        """Return n log-uniform samples in [lo, hi] (or constant lo if lo == hi)."""
+        if hi <= lo:
+            return torch.full((n,), float(lo), device=self.device)
+        return lo * (hi / lo) ** torch.rand(n, device=self.device)
+
+    def _resample_unified(self, all_ids: torch.Tensor, walked: torch.Tensor):
+        """Draw from one unified non-branching velocity distribution covering /skill/step, Nav2, and paper ranges:
+        stands with log-uniform duration, and moving commands over all 7 non-empty subsets of {vx, vy, wz} with
+        log-uniform speeds from unified_min_speed to cfg.ranges and log-uniform durations."""
+        cfg, n, dev = self.cfg, len(all_ids), self.device
+        stand = torch.rand(n, device=dev) < cfg.rel_standing_envs
+        stop_after = walked & (torch.rand(n, device=dev) < cfg.stop_after_walk_prob)
+        is_stand = stand | stop_after
+        self.is_standing_env[all_ids] = is_stand
+        self.mode[all_ids] = is_stand.long()
+        self.after_walk[all_ids] = walked & is_stand
+        self.stops_after_walk += int(stop_after.sum())
+
+        stand_ids = all_ids[is_stand]
+        if len(stand_ids) > 0:
+            self.vel_command_b[stand_ids] = 0.0
+            dur_s = self._log_uniform(len(stand_ids), *cfg.unified_stand_time_range)
+            self.time_left[stand_ids] = dur_s
+            self._cmd_duration[stand_ids] = dur_s
+
+        move_ids = all_ids[~is_stand]
+        m = len(move_ids)
+        if m > 0:
+            # uniform over all 7 non-empty subsets of {vx, vy, wz}: 1-axis (step), 2-axis (Nav2 curves), 3-axis (omni)
+            bits = torch.randint(1, 8, (m, 1), device=dev)
+            axes = ((bits >> torch.arange(3, device=dev)) & 1).bool()
+            r = cfg.ranges
+            r_lo = torch.tensor([r.lin_vel_x[0], r.lin_vel_y[0], r.ang_vel_z[0]], device=dev)
+            r_hi = torch.tensor([r.lin_vel_x[1], r.lin_vel_y[1], r.ang_vel_z[1]], device=dev)
+            hi = torch.maximum(r_lo.abs(), r_hi.abs())
+            lo = torch.minimum(torch.tensor(cfg.unified_min_speed, device=dev), hi)
+            mag = lo * (hi / lo.clamp(min=1e-6)) ** torch.rand(m, 3, device=dev)
+            sign = torch.where(torch.rand(m, 3, device=dev) < 0.5, -1.0, 1.0)
+            vel = torch.maximum(torch.minimum(mag * sign, r_hi), r_lo) * axes.float()
+            self.vel_command_b[move_ids] = vel
+            dur_m = self._log_uniform(m, *cfg.unified_move_time_range)
+            self.time_left[move_ids] = dur_m
+            self._cmd_duration[move_ids] = dur_m
+
+        self._pose_fresh[all_ids] = True
+        prefix = "late_" if self.late else ""
+        self.drawn[prefix + "stand"] += len(stand_ids)
+        self.drawn[prefix + "walk"] += m
+
     def _resample_command(self, env_ids: Sequence[int]):
         all_ids = torch.as_tensor(env_ids, device=self.device)
         self._judge_pose_targets(all_ids)
         self._end_segments(all_ids)
         self._since_cmd[env_ids] = 0.0
         walked = self.vel_command_b[all_ids].norm(dim=1) > self.cfg.stop_after_walk_speed  # the command ending now
+        if self.cfg.unified_velocity:
+            self._resample_unified(all_ids, walked)
+            return
         super()._resample_command(env_ids)  # uniform over the ranges; the standing share
         cfg = self.cfg
         late = self.late
@@ -375,9 +435,9 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.drawn[prefix + "walk"] += len(all_ids) - len(standing) - len(pulse)
 
     def _modal_extras(self) -> bool:
-        """Any of the modes and the pose target beyond the paper's (pulses, long stands, a late mixture)."""
+        """Any of the modes and the pose target beyond the paper's (unified, pulses, long stands, a late mixture)."""
         cfg = self.cfg
-        return bool(cfg.pulse_prob > 0 or cfg.long_stand_prob > 0 or cfg.pose_target
+        return bool(cfg.unified_velocity or cfg.pulse_prob > 0 or cfg.long_stand_prob > 0 or cfg.pose_target
                     or cfg.late_rel_standing_envs is not None or cfg.late_pure_probs is not None)
 
     def _update_command(self):
@@ -591,6 +651,18 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     """s of zero command at least after a pulse's motion (the command lasts at least its motion plus this)."""
     pose_target: bool = False
     """The pose target of stand and pulse commands (the class doc), for mdp.pose_target_exp / pose_target_linear."""
+    # -- unified non-branching velocity distribution (covers /skill/step, Nav2, and paper ranges continuously)
+    unified_velocity: bool = False
+    """True: replace all discrete velocity branches (pure_*, pulse_*, long_stand_*, late_*) with one continuous
+    distribution over all 7 non-empty subsets of {vx, vy, wz}, log-uniform speeds and durations."""
+    unified_min_speed: tuple[float, float, float] = (0.05, 0.05, 0.08)
+    """Smallest active-axis speed (m/s, m/s, rad/s) of the unified log-uniform velocity draw."""
+    unified_move_time_range: tuple[float, float] = (0.3, 10.0)
+    """s: moving command duration drawn log-uniformly (0.3-1 s step pulses through 3-10 s Nav2 walks)."""
+    unified_stand_time_range: tuple[float, float] = (1.5, 60.0)
+    """s: stand duration drawn log-uniformly (1.5-4 s post-step settles through 20-60 s tabletop stands)."""
+    unified_pose_target_max_s: float = 3.0
+    """s: moving commands at or below this duration also carry the integrated pose target (alongside all stands)."""
 
 
 class ArmTargetsCommand(CommandTerm):
@@ -744,18 +816,28 @@ class ArmTargetsCommand(CommandTerm):
         self._crouch_n, self._crouch_height, self._crouch_target = zeros(), zeros(), zeros()
         self._stand_n, self._stand_height = zeros(), zeros()
 
-        # -- the URDF's arms from the pelvis, the torso at its default
+        # -- the URDF's upper body from the pelvis (15-DoF with torso_joint unlocked, or legacy 14-DoF)
         for arm, names in zip(ArmKinematics.ARMS, cfg.joint_names):
             if list(names) != [f"{arm}_{j}_joint" for j in ArmKinematics.JOINTS]:
                 raise ValueError(f"joint_names {names} are not ArmKinematics' order")
-        torso = self.robot.data.default_joint_pos[0, self.robot.find_joints("torso_joint")[0][0]].item()
+        torso_id = self.robot.find_joints([cfg.torso_joint_name], preserve_order=True)[0][0]
+        torso = self.robot.data.default_joint_pos[0, torso_id].item()
         self._kin = ArmKinematics(cfg.kinematics_urdf, cfg.kinematics_spheres, device=self.device, torso_q=torso)
         self._arm_joint_ids = [self.robot.find_joints(names, preserve_order=True)[0] for names in cfg.joint_names]
-        self._default_arm_q = torch.stack([self.robot.data.default_joint_pos[0, ids] for ids in self._arm_joint_ids])
-        limits = torch.stack([self.robot.data.soft_joint_pos_limits[0, ids] for ids in self._arm_joint_ids])
-        self._solve_low = limits[..., 0] + cfg.joint_range_margin
-        self._solve_high = limits[..., 1] - cfg.joint_range_margin
-        self.seed_q = self._default_arm_q.unsqueeze(0).repeat(self.num_envs, 1, 1)
+        self._use_torso = bool(cfg.use_torso)
+        if self._use_torso:
+            self._upper_joint_ids = [torso_id] + [j for ids in self._arm_joint_ids for j in ids]
+            self._default_arm_q = self.robot.data.default_joint_pos[0, self._upper_joint_ids]  # (15,)
+            limits = self.robot.data.soft_joint_pos_limits[0, self._upper_joint_ids]  # (15, 2)
+            self._solve_low = limits[:, 0] + cfg.joint_range_margin
+            self._solve_high = limits[:, 1] - cfg.joint_range_margin
+            self.seed_q = self._default_arm_q.unsqueeze(0).repeat(self.num_envs, 1)  # (N, 15)
+        else:
+            self._default_arm_q = torch.stack([self.robot.data.default_joint_pos[0, ids] for ids in self._arm_joint_ids])
+            limits = torch.stack([self.robot.data.soft_joint_pos_limits[0, ids] for ids in self._arm_joint_ids])
+            self._solve_low = limits[..., 0] + cfg.joint_range_margin
+            self._solve_high = limits[..., 1] - cfg.joint_range_margin
+            self.seed_q = self._default_arm_q.unsqueeze(0).repeat(self.num_envs, 1, 1)
 
         pool = self._load_or_build_pool(env)
         self._pool_poses: list[torch.Tensor] = pool["poses"]  # per arm (pool_size, 7), pelvis frame
@@ -786,9 +868,10 @@ class ArmTargetsCommand(CommandTerm):
 
     @property
     def _extended(self) -> bool:
-        """Any of the tabletop family, sequences, one-arm moves or long holds is on (class doc)."""
+        """Any of the unified/tabletop pool, sequences, one-arm moves or long holds is on (class doc)."""
         cfg = self.cfg
-        return cfg.tabletop_prob > 0 or cfg.sequence_prob > 0 or cfg.one_arm_prob > 0 or cfg.long_hold_prob > 0
+        return (cfg.unified_arm_dist or cfg.tabletop_prob > 0 or cfg.sequence_prob > 0 or cfg.one_arm_prob > 0
+                or cfg.long_hold_prob > 0 or cfg.unified_goal_time_range is not None)
 
     @property
     def command(self) -> torch.Tensor:
@@ -889,20 +972,26 @@ class ArmTargetsCommand(CommandTerm):
     def _pool_settings(self) -> dict:
         """The cfg fields a saved pool depends on; a file saved with others is rebuilt, not loaded."""
         cfg = self.cfg
-        return {"body_names": list(cfg.body_names), "goal_box": [list(b) for b in cfg.goal_box],
-                "approach_cone_deg": cfg.approach_cone_deg, "wrist_up_cone_deg": cfg.wrist_up_cone_deg,
+        base = {"body_names": list(cfg.body_names), "use_torso": self._use_torso,
                 "pool_size": cfg.pool_size,
                 "joint_range_margin": cfg.joint_range_margin, "reach_random_starts": cfg.reach_random_starts,
                 "reach_check_pos_tol": cfg.reach_check_pos_tol, "reach_check_rot_tol": cfg.reach_check_rot_tol,
                 "curriculum_drop": cfg.curriculum_drop, "drop_step": cfg.drop_step,
                 "low": [round(v, 6) for v in self._solve_low.flatten().tolist()],
-                "high": [round(v, 6) for v in self._solve_high.flatten().tolist()],
-                **self._extended_pool_settings()}
+                "high": [round(v, 6) for v in self._solve_high.flatten().tolist()]}
+        if cfg.unified_arm_dist:
+            base["unified"] = {"pinch_x": list(cfg.unified_pinch_x), "pinch_y": list(cfg.unified_pinch_y),
+                               "pinch_z": list(cfg.unified_pinch_z), "pitch_deg": list(cfg.unified_pitch_deg),
+                               "heading_deg": cfg.unified_heading_deg, "roll_deg": cfg.unified_roll_deg}
+        else:
+            base.update({"goal_box": [list(b) for b in cfg.goal_box],
+                         "approach_cone_deg": cfg.approach_cone_deg, "wrist_up_cone_deg": cfg.wrist_up_cone_deg})
+        return {**base, **self._extended_pool_settings()}
 
     def _extended_pool_settings(self) -> dict:
         """The tabletop family's and the neighbour table's settings, when they are on (none for the paper task)."""
         cfg, out = self.cfg, {}
-        if cfg.tabletop_prob > 0:
+        if not cfg.unified_arm_dist and cfg.tabletop_prob > 0:
             out["tabletop"] = {"pool_size": cfg.tabletop_pool_size, "pinch_x": list(cfg.tabletop_pinch_x),
                                "pinch_y": list(cfg.tabletop_pinch_y), "table": list(cfg.tabletop_table_height),
                                "clearance": list(cfg.tabletop_clearance), "pitch_deg": list(cfg.tabletop_pitch_deg),
@@ -915,9 +1004,7 @@ class ArmTargetsCommand(CommandTerm):
 
     def _load_or_build_pool(self, env: ManagerBasedEnv) -> dict:
         """{"poses", "joints", "masks", "drops", "rest_pose"}: loaded from <log_dir>/<pool_file> if built with the
-        same settings. The proposals' box is goal_box with its lower z bound curriculum_drop lower; a row is kept when
-        reached with the pelvis lowered by one of drops (0 to curriculum_drop, drop_step apart), masks marking
-        which."""
+        same settings."""
         cfg = self.cfg
         log_dir = getattr(env.cfg, "log_dir", None)
         path = os.path.join(log_dir, cfg.pool_file) if log_dir else None
@@ -933,13 +1020,27 @@ class ArmTargetsCommand(CommandTerm):
         drops = [round(i * cfg.drop_step, 6) for i in range(steps + 1)]
         if len(drops) > 62:
             raise ValueError(f"{len(drops)} pelvis drops: the masks hold 62")
-        (x, y, (z0, z1)) = cfg.goal_box
-        box = (x, y, (z0 - cfg.curriculum_drop, z1))
-        poses, joints, masks, share = self._kin.sample_reachable(
-            cfg.pool_size, box, cfg.approach_cone_deg, self._default_arm_q, self._solve_low,
-            self._solve_high, generator, random_starts=cfg.reach_random_starts, pos_tol=cfg.reach_check_pos_tol,
-            rot_tol=cfg.reach_check_rot_tol, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight, drops=drops,
-            up_cone_deg=cfg.wrist_up_cone_deg)
+        if cfg.unified_arm_dist:
+            z_range = (cfg.unified_pinch_z[0] - cfg.curriculum_drop, cfg.unified_pinch_z[1])
+
+            def proposer(batch):
+                return self._kin.propose_unified(
+                    batch, cfg.unified_pinch_x, cfg.unified_pinch_y, z_range, cfg.unified_pitch_deg,
+                    cfg.unified_heading_deg, cfg.unified_roll_deg, generator)
+
+            poses, joints, masks, share = self._kin.sample_reachable(
+                cfg.pool_size, None, 0.0, self._default_arm_q, self._solve_low, self._solve_high, generator,
+                random_starts=cfg.reach_random_starts, pos_tol=cfg.reach_check_pos_tol,
+                rot_tol=cfg.reach_check_rot_tol, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight,
+                drops=drops, proposer=proposer)
+        else:
+            (x, y, (z0, z1)) = cfg.goal_box
+            box = (x, y, (z0 - cfg.curriculum_drop, z1))
+            poses, joints, masks, share = self._kin.sample_reachable(
+                cfg.pool_size, box, cfg.approach_cone_deg, self._default_arm_q, self._solve_low,
+                self._solve_high, generator, random_starts=cfg.reach_random_starts, pos_tol=cfg.reach_check_pos_tol,
+                rot_tol=cfg.reach_check_rot_tol, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight,
+                drops=drops, up_cone_deg=cfg.wrist_up_cone_deg)
         print(f"[INFO] ArmTargetsCommand: {cfg.pool_size} reachable goals per arm, {100.0 * share:.1f}% of the"
               f" proposals kept; rows per smallest drop {drops}:")
         for arm, m in enumerate(masks):
@@ -955,11 +1056,11 @@ class ArmTargetsCommand(CommandTerm):
         return data
 
     def _extend_pool(self, data: dict, generator: torch.Generator):
-        """Add the tabletop family (tabletop_prob) and the neighbour table (sequence_prob) to a pool just built, in
-        place: rows appended per arm, data["families"] per arm (rows,), data["neighbours"] per arm (rows, k)."""
+        """Add the tabletop family (when not unified_arm_dist) and the neighbour table (sequence_prob) to a pool just
+        built, in place."""
         cfg, kin = self.cfg, self._kin
         data["families"] = [torch.zeros(len(p), dtype=torch.long, device=self.device) for p in data["poses"]]
-        if cfg.tabletop_prob > 0:
+        if not cfg.unified_arm_dist and cfg.tabletop_prob > 0:
 
             def proposer(batch):
                 return kin.propose_tabletop(
@@ -1105,26 +1206,32 @@ class ArmTargetsCommand(CommandTerm):
             for key, value in self._draw_arm_goals(arm_ids).items():
                 getattr(self, key)[arm_ids] = value
 
+    def _combine_pool_q(self, q_left: torch.Tensor, q_right: torch.Tensor) -> torch.Tensor:
+        """Combine left and right pool joint rows into (..., 15) when use_torso else (..., 2, 7)."""
+        if self._use_torso:
+            q_torso = 0.5 * (q_left[..., 0:1] + q_right[..., 0:1])
+            return torch.cat([q_torso, q_left[..., 1:], q_right[..., 1:]], dim=-1)
+        return torch.stack([q_left, q_right], dim=-2)
+
     def _draw_extended(self, ids: torch.Tensor, cont: torch.Tensor, prev_flag: torch.Tensor, prev_fixed: torch.Tensor):
-        """Arm goals for ids with the tabletop family, sequences, one-arm moves and long holds (class doc), set in
-        place: cont, prev_flag, prev_fixed (len(ids),) whether each env's last goal can be continued and its world
-        flag and state."""
+        """Arm goals for ids with the unified/tabletop pool, sequences, one-arm moves and durations, set in place."""
         cfg, dev, m = self.cfg, self.device, len(ids)
         cols = torch.arange(m, device=dev)
         rest = torch.rand(m, device=dev) < cfg.rest_goal_prob
         cont = cont & ~rest  # a rest pose continues nothing
-        tab = torch.rand(m, device=dev) < cfg.tabletop_prob
+        tab = (torch.rand(m, device=dev) < cfg.tabletop_prob) if not cfg.unified_arm_dist else torch.zeros(
+            m, dtype=torch.bool, device=dev)
         one = cont & (torch.rand(m, device=dev) < cfg.one_arm_prob)
         moving_arm = torch.randint(self.num_arms, (m,), device=dev)
         move = torch.ones(m, self.num_arms, dtype=torch.bool, device=dev)
         move[one] = torch.nn.functional.one_hot(moving_arm[one], self.num_arms).bool()
         seq_want = cont & (torch.rand(m, device=dev) < cfg.sequence_prob) & (self.chain[ids] < cfg.sequence_max_chain)
-        long = torch.rand(m, device=dev) < cfg.long_hold_prob
+        long = (torch.rand(m, device=dev) < cfg.long_hold_prob) if cfg.unified_goal_time_range is None else torch.zeros(
+            m, dtype=torch.bool, device=dev)
         flag_new = (torch.rand(m, device=dev) < cfg.world_frame_prob) & ~rest
 
         # candidates per arm, pair_retries more per env: the kept arm's row, a neighbour of the moved arm's row
-        # (a sequence step) or a fresh row of the drawn family; the first pair that doesn't collide and shares a
-        # pelvis drop the level allows
+        # (a sequence step) or a fresh row; the first pair that doesn't collide and shares a pelvis drop the level allows
         families, open_rows, allowed = self._eligible_extended()
         k = cfg.pair_retries + 1
         cur = self.goal_rows[ids]
@@ -1144,9 +1251,10 @@ class ArmTargetsCommand(CommandTerm):
                 fresh = torch.where(step, cand, fresh)
             rows.append(torch.where(move[:, a], fresh, cur[:, a].clamp(min=0)))
             stepped.append(step)
-        q_pair = torch.stack([joints[r] for joints, r in zip(self._pool_joints, rows)], dim=2)  # (k, m, arms, 7)
+        q_pair = self._combine_pool_q(self._pool_joints[0][rows[0]], self._pool_joints[1][rows[1]])
+        q_flat = q_pair.reshape(k * m, *q_pair.shape[2:]).to(self._kin.dtype)
         common = self._pool_masks[0][rows[0]] & self._pool_masks[1][rows[1]] & allowed
-        bad = self._kin.collides(q_pair.view(k * m, self.num_arms, 7).to(self._kin.dtype)).view(k, m) | (common == 0)
+        bad = self._kin.collides(q_flat).view(k, m) | (common == 0)
         pick = torch.where(bad.all(dim=0), k - 1, (~bad).float().argmax(dim=0))
         sel = torch.stack([r[pick, cols] for r in rows], dim=1)  # (m, arms)
         seq = torch.stack([st[pick, cols] for st in stepped], dim=1).any(dim=1) & ~rest
@@ -1179,18 +1287,33 @@ class ArmTargetsCommand(CommandTerm):
         self.z_offset[ids] = -drop
         self.goal_rows[ids] = torch.where(rest.unsqueeze(1), -1, sel)
         self.chain[ids] = torch.where(seq, self.chain[ids] + 1, 0)
-        # durations: a sequence step's, else a long hold's with long_hold_prob, else the resampling time already drawn
-        time_left = self.time_left[ids]
-        time_left = torch.where(seq, torch.empty(m, device=dev).uniform_(*cfg.sequence_time_range), time_left)
-        long &= ~seq & ~rest
-        time_left = torch.where(long, torch.empty(m, device=dev).uniform_(*cfg.long_hold_time_range), time_left)
-        self.time_left[ids] = time_left
+        # durations: unified continuous log-uniform when configured, else sequence/long_hold/resampling
+        if cfg.unified_goal_time_range is not None:
+            lo_t, hi_t = cfg.unified_goal_time_range
+            dur = lo_t * (hi_t / lo_t) ** torch.rand(m, device=dev)
+            self.time_left[ids] = torch.where(rest, self.time_left[ids], dur)
+        else:
+            time_left = self.time_left[ids]
+            time_left = torch.where(seq, torch.empty(m, device=dev).uniform_(*cfg.sequence_time_range), time_left)
+            long &= ~seq & ~rest
+            time_left = torch.where(long, torch.empty(m, device=dev).uniform_(*cfg.long_hold_time_range), time_left)
+            self.time_left[ids] = time_left
         # the command in the pelvis frame; the joint solution from the pool row's (the moved arms) or the last one
         self.believed_b[ids[rest]] = self.rest_pose_b
         believed = _relative(root_pos, root_quat, self.targets_w()[ids])
         self.believed_b[ids] = believed
-        start_q = torch.stack([joints[sel[:, a]] for a, joints in enumerate(self._pool_joints)], dim=1)
-        start_q = torch.where(new, start_q.to(self.seed_q.dtype), self.seed_q[ids])
+        if self._use_torso:
+            pool_q = self._combine_pool_q(self._pool_joints[0][sel[:, 0]], self._pool_joints[1][sel[:, 1]]).to(
+                self.seed_q.dtype)
+            cur_seed = self.seed_q[ids]
+            new_l, new_r = new[:, 0], new[:, 1]
+            q_torso = torch.where(new_l & new_r, pool_q[:, 0:1], cur_seed[:, 0:1])
+            q_l = torch.where(new_l, pool_q[:, 1:8], cur_seed[:, 1:8])
+            q_r = torch.where(new_r, pool_q[:, 8:15], cur_seed[:, 8:15])
+            start_q = torch.cat([q_torso, q_l, q_r], dim=1)
+        else:
+            start_q = torch.stack([joints[sel[:, a]] for a, joints in enumerate(self._pool_joints)], dim=1)
+            start_q = torch.where(new, start_q.to(self.seed_q.dtype), self.seed_q[ids])
         seed = self._solve(believed, start_q, cfg.draw_solve_iters)
         seed[rest] = self._default_arm_q
         self.seed_q[ids] = seed
@@ -1222,7 +1345,10 @@ class ArmTargetsCommand(CommandTerm):
             for arm, (poses, drops) in enumerate(zip(self._pool_poses, self._pool_masks)):
                 fam = (self._pool_families[arm] if self._pool_families is not None
                        else torch.zeros(len(poses), dtype=torch.long, device=self.device))
-                mask = ((poses[:, 2] >= z_low) | (fam == 1)) & ((drops & allowed) != 0)
+                if cfg.unified_arm_dist:
+                    mask = (drops & allowed) != 0
+                else:
+                    mask = ((poses[:, 2] >= z_low) | (fam == 1)) & ((drops & allowed) != 0)
                 per = [torch.nonzero(mask & (fam == f)).flatten() for f in range(int(fam.max()) + 1)]
                 if min(len(r) for r in per) == 0:
                     raise RuntimeError(f"no pool rows of some family at level {level}")
@@ -1246,13 +1372,15 @@ class ArmTargetsCommand(CommandTerm):
         eligible, allowed = self._eligible_rows()
         k = cfg.pair_retries + 1
         rows = [rows_a[torch.randint(len(rows_a), (k, m), device=self.device)] for rows_a in eligible]
-        q_pair = torch.stack([joints[r] for joints, r in zip(self._pool_joints, rows)], dim=2)  # (k, m, arms, 7)
+        q_pair = self._combine_pool_q(self._pool_joints[0][rows[0]], self._pool_joints[1][rows[1]])
+        q_flat = q_pair.reshape(k * m, *q_pair.shape[2:]).to(self._kin.dtype)
         common = self._pool_masks[0][rows[0]] & self._pool_masks[1][rows[1]] & allowed  # (k, m)
-        bad = self._kin.collides(q_pair.view(k * m, self.num_arms, 7).to(self._kin.dtype)).view(k, m) | (common == 0)
+        bad = self._kin.collides(q_flat).view(k, m) | (common == 0)
         pick = torch.where(bad.all(dim=0), k - 1, (~bad).float().argmax(dim=0))
         cols = torch.arange(m, device=self.device)
         targets_b = torch.stack([pool[r[pick, cols]] for pool, r in zip(self._pool_poses, rows)], dim=1)
-        start_q = torch.stack([joints[r[pick, cols]] for joints, r in zip(self._pool_joints, rows)], dim=1)
+        start_q = self._combine_pool_q(self._pool_joints[0][rows[0][pick, cols]],
+                                       self._pool_joints[1][rows[1][pick, cols]]).to(self.seed_q.dtype)
         # the pair's pelvis drop: the smallest both arms reach at (no common one: the larger of the two smallest)
         picked = [self._pool_masks[a][rows[a][pick, cols]] for a in range(self.num_arms)]
         both = common[pick, cols]
@@ -1437,6 +1565,10 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """One body per arm whose pose is commanded."""
     joint_names: list[list[str]] = MISSING
     """Per arm, its joints in ArmKinematics' order."""
+    use_torso: bool = True
+    """Include torso_joint as joint 0 of the 15-DoF upper body IK and goal pool."""
+    torso_joint_name: str = "torso_joint"
+    """Shared torso joint name when use_torso is True."""
     kinematics_urdf: str = MISSING
     """The robot's URDF (mdp.arm_kinematics)."""
     kinematics_spheres: str = MISSING
@@ -1570,6 +1702,23 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """Share of the arm goals that are not sequence steps held for long_hold_time_range."""
     long_hold_time_range: tuple[float, float] = (20.0, 60.0)
     """s."""
+    # -- unified non-branching arm distribution (covers OMPL, tabletop, and paper poses continuously)
+    unified_arm_dist: bool = False
+    """True: build one single unified pool via ArmKinematics.propose_unified instead of branching paper vs tabletop."""
+    unified_pinch_x: tuple[float, float] = (0.05, 0.65)
+    """m, stance frame: pinch point x range covering close prep/staging through extended tabletop and paper reaches."""
+    unified_pinch_y: tuple[float, float] = (-0.20, 0.65)
+    """m, stance frame (left arm, mirrored for right): 20 cm across midline (handovers) out to full lateral reach."""
+    unified_pinch_z: tuple[float, float] = (-0.28, 0.85)
+    """m, stance frame: table surface (~0.70 m above floor) through overhead reach (curriculum opens curriculum_drop lower)."""
+    unified_pitch_deg: tuple[float, float] = (-45.0, 89.0)
+    """deg below horizontal: upward reaches (-45), horizontal (0), angled (15-45), and top-down grasps (45-89)."""
+    unified_heading_deg: float = 90.0
+    """deg: approach heading about vertical in [-heading_deg, +heading_deg]."""
+    unified_roll_deg: float = 180.0
+    """deg: continuous roll about approach axis in [-roll_deg, +roll_deg] (full circle: upright, staging, flipped)."""
+    unified_goal_time_range: tuple[float, float] | None = None
+    """s: when set, all non-rest goal durations are drawn log-uniformly from this range (no discrete hold branches)."""
 
     goal_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_goal_pose", 0.1)
     current_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_body_pose", 0.1)

@@ -175,6 +175,13 @@ class IKPostureArmAction(_BoundedTargets):
             self._jac_cols.append([j + root_cols for j in joint_ids])
             self._body_ids.append(robot.find_bodies(body)[0][0])
             self._jac_body_ids.append(self._body_ids[-1] - root_rows)
+        self._torso_col = (names.index(cfg.torso_joint_name)
+                           if cfg.torso_joint_name and cfg.torso_joint_name in names else None)
+        if self._torso_col is not None:
+            torso_jid = robot.find_joints([cfg.torso_joint_name], preserve_order=True)[0][0]
+            self._torso_jac_col = torso_jid + root_cols
+            self._upper_cols = [self._torso_col] + [c for cols in self._arm_cols for c in cols]
+            self._upper_jac_cols = [self._torso_jac_col] + [c for cols in self._jac_cols for c in cols]
         self._residual = torch.zeros_like(self._raw_actions)  # the integrated residual, action units
         self._rest = robot.data.default_joint_pos[:, self._joint_ids].clone()
         self._ik_lower = self._lower + cfg.limit_margin
@@ -182,6 +189,11 @@ class IKPostureArmAction(_BoundedTargets):
         self._row_weight = torch.tensor([1.0, 1.0, 1.0, cfg.rot_weight, cfg.rot_weight, cfg.rot_weight],
                                         device=self.device)
         self._eye6 = torch.eye(6, device=self.device) * cfg.integral_damping ** 2
+        if self._torso_col is not None:
+            self._row_weight12 = self._row_weight.repeat(len(cfg.body_names))
+            self._eye12 = torch.eye(6 * len(cfg.body_names), device=self.device) * cfg.integral_damping ** 2
+            self._upper_joint_weights = torch.ones(len(self._upper_cols), device=self.device)
+            self._upper_joint_weights[0] = cfg.torso_integral_weight
         self._posture = self._rest.clone()  # where the trajectory goes
         self._ik_q = robot.data.joint_pos[:, self._joint_ids].clone()  # the trajectory's target, its own last value
         self._traj_v = torch.zeros_like(self._ik_q)  # the trajectory's velocity (rad/s)
@@ -226,10 +238,14 @@ class IKPostureArmAction(_BoundedTargets):
         return ee_pos, ee_quat, torch.cat([torch.bmm(to_root, jac[:, :3]), torch.bmm(to_root, jac[:, 3:])], dim=1)
 
     def _gravity_offset(self, term, q: torch.Tensor) -> torch.Tensor:
-        """(N, joints): minus each arm joint's gravity torque at q over its nominal kp."""
+        """(N, joints): minus each upper-body joint's gravity torque at q over its nominal kp."""
         gravity_b = self._asset.data.projected_gravity_b * abs(self._env.sim.cfg.gravity[2])
-        q_arms = torch.stack([q[:, cols] for cols in self._arm_cols], dim=1)
         kin = term._kin
+        if self._torso_col is not None:
+            tau = kin.gravity_torques(q[:, self._upper_cols].to(kin.dtype), gravity_b).to(q.dtype)
+            self._gravity[:, self._upper_cols] = -tau / self._kp_nominal[:, self._upper_cols]
+            return self._gravity
+        q_arms = torch.stack([q[:, cols] for cols in self._arm_cols], dim=1)
         tau = kin.gravity_torques(q_arms.to(kin.dtype), gravity_b).to(q.dtype)
         for arm, cols in enumerate(self._arm_cols):
             self._gravity[:, cols] = -tau[:, arm] / self._kp_nominal[:, cols]
@@ -248,8 +264,11 @@ class IKPostureArmAction(_BoundedTargets):
         term = self._env.command_manager.get_term(cfg.command_name)
         gain = (term.goal_ramp if cfg.residual_ramp else 1.0) * cfg.residual_gain
         base = self._rest.clone()
-        for arm, cols in enumerate(self._arm_cols):
-            base[:, cols] = term.seed_q[:, arm]
+        if self._torso_col is not None and term.seed_q.ndim == 2:
+            base[:, self._upper_cols] = term.seed_q
+        else:
+            for arm, cols in enumerate(self._arm_cols):
+                base[:, cols] = term.seed_q[:, arm]
         self._posture = torch.maximum(torch.minimum(base, self._ik_upper), self._ik_lower)
         root_pos, root_quat = robot.data.root_pos_w, robot.data.root_quat_w
         self._ik_q = torch.maximum(torch.minimum(self._synchronized_step(), self._upper), self._lower)
@@ -285,29 +304,48 @@ class IKPostureArmAction(_BoundedTargets):
         self._frozen |= self._settled_steps >= self._settle_steps
 
     def _update_integral(self, command, arrived, jacobians, to_root, root_pos, root_quat):
-        """Leak the pose-error integral, add integral_gain x each arm's weighted DLS step on its measured wrist's error
+        """Leak the pose-error integral, add integral_gain x the weighted DLS step on the measured wrists' error
         where the trajectory has arrived, clamp (class doc)."""
         cfg = self.cfg
         arrived = arrived.float().unsqueeze(1)
         self._integral *= self._integral_leak
-        for arm, cols in enumerate(self._arm_cols):
-            ee_pos, ee_quat, jac = self._wrist_and_jacobian(arm, jacobians, to_root, root_pos, root_quat)
-            jac_w = jac * self._row_weight.view(1, 6, 1)
-            pos_err, rot_err = compute_pose_error(ee_pos, ee_quat, command[:, arm, :3], command[:, arm, 3:],
-                                                  rot_error_type="axis_angle")
-            err_w = (torch.cat([pos_err, rot_err], dim=1) * self._row_weight).unsqueeze(2)
-            step = (jac_w.transpose(1, 2) @ torch.linalg.solve(jac_w @ jac_w.transpose(1, 2) + self._eye6, err_w))
-            self._integral[:, cols] += cfg.integral_gain * step.squeeze(2) * arrived
+        if self._torso_col is not None:
+            robot = self._asset
+            jacs, errs = [], []
+            for arm, body in enumerate(self._body_ids):
+                ee_pos, ee_quat = subtract_frame_transforms(
+                    root_pos, root_quat, robot.data.body_pos_w[:, body], robot.data.body_quat_w[:, body])
+                jac = jacobians[:, self._jac_body_ids[arm]][:, :, self._upper_jac_cols]
+                jac_b = torch.cat([torch.bmm(to_root, jac[:, :3]), torch.bmm(to_root, jac[:, 3:])], dim=1)
+                jacs.append(jac_b)
+                pos_err, rot_err = compute_pose_error(ee_pos, ee_quat, command[:, arm, :3], command[:, arm, 3:],
+                                                      rot_error_type="axis_angle")
+                errs.append(torch.cat([pos_err, rot_err], dim=1))
+            jac_w = torch.cat(jacs, dim=1) * self._row_weight12.view(1, -1, 1)
+            jac_q = jac_w * self._upper_joint_weights.view(1, 1, -1)
+            err_w = (torch.cat(errs, dim=1) * self._row_weight12).unsqueeze(2)
+            step = (jac_q.transpose(1, 2) @ torch.linalg.solve(jac_q @ jac_w.transpose(1, 2) + self._eye12, err_w))
+            self._integral[:, self._upper_cols] += cfg.integral_gain * step.squeeze(2) * arrived
+        else:
+            for arm, cols in enumerate(self._arm_cols):
+                ee_pos, ee_quat, jac = self._wrist_and_jacobian(arm, jacobians, to_root, root_pos, root_quat)
+                jac_w = jac * self._row_weight.view(1, 6, 1)
+                pos_err, rot_err = compute_pose_error(ee_pos, ee_quat, command[:, arm, :3], command[:, arm, 3:],
+                                                      rot_error_type="axis_angle")
+                err_w = (torch.cat([pos_err, rot_err], dim=1) * self._row_weight).unsqueeze(2)
+                step = (jac_w.transpose(1, 2) @ torch.linalg.solve(jac_w @ jac_w.transpose(1, 2) + self._eye6, err_w))
+                self._integral[:, cols] += cfg.integral_gain * step.squeeze(2) * arrived
         self._integral.clamp_(-cfg.integral_clamp, cfg.integral_clamp)
 
     def _synchronized_step(self) -> torch.Tensor:
-        """(N, joints): the trajectory's next target: per arm, all joints along the straight joint-space line to the
-        posture, the fastest at trajectory_max_vel, slowed to stop at the posture and the velocity changed by at most
-        trajectory_max_acc (the fastest-changing joint's)."""
+        """(N, joints): the trajectory's next target: all coordinated upper-body joints (torso + both arms when torso
+        is unlocked, else per arm) along the straight joint-space line to the posture, the fastest at
+        trajectory_max_vel, slowed to stop at the posture and velocity changed by at most trajectory_max_acc."""
         cfg, dt = self.cfg, self._env.step_dt
         vmax, amax = cfg.trajectory_max_vel, cfg.trajectory_max_acc
         ik = self._ik_q.clone()
-        for cols in self._arm_cols:
+        groups = [self._upper_cols] if self._torso_col is not None else self._arm_cols
+        for cols in groups:
             delta = self._posture[:, cols] - self._ik_q[:, cols]
             dist = delta.abs().amax(dim=1, keepdim=True).clamp(min=1e-9)
             cap = (2.0 * amax * dist).sqrt().clamp(max=vmax)
@@ -341,6 +379,8 @@ class IKPostureArmActionCfg(JointPositionActionCfg):
     """One end-effector body per arm, in the order of the arm command's bodies."""
     arm_joint_names: list[list[str]] = MISSING
     """Per arm, its joints, in kinematic order."""
+    torso_joint_name: str | None = "torso_joint"
+    """Optional shared torso joint included in joint_names; when present, solved and integrated jointly with both arms."""
     command_name: str = "arm_targets"
     target_margin: float = MISSING
     joint_limits: dict[str, tuple[float, float]] | None = None
@@ -374,6 +414,8 @@ class IKPostureArmActionCfg(JointPositionActionCfg):
     """The integral's damped-least-squares lambda."""
     rot_weight: float = 0.3
     """The pose-error integral's rotation error's and Jacobian rotation rows' weight against position's (1 per m)."""
+    torso_integral_weight: float = 0.1
+    """Inverse-cost weight on torso_joint in the coupled 15-DoF integral DLS step (1.0 for arm joints)."""
 
     # -- the residual
     residual_integrate_gain: float = 0.02
