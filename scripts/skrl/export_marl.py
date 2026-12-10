@@ -129,30 +129,60 @@ for agent in agents:
     print(f"{agent}: {n} obs -> LSTM {layers}x{hidden}{' + skip' if actor.skip_observations else ''}"
           f"{f' (c capped at {actor.cell_cap:g})' if actor.cell_cap > 0 else ''} -> {net[-1].out_features} actions")
 
-# the run's goal pool (mdp.ArmTargetsCommand: pool_file, under the run folder unless absolute)
+# Legacy runs saved an arm_goal_pool.pt; online-IK runs have no pose table and derive rest_pose & solve limits directly
 POOL_NPZ = "arm_goal_pool.npz"
-pool_path = os.path.join(run_dir, env_cfg["commands"]["arm_targets"]["pool_file"])
-if not os.path.isfile(pool_path):
-    raise SystemExit(f"{pool_path}: the run's arm goal pool is missing")
-pool = torch.load(pool_path, map_location="cpu", weights_only=False)
-np.savez_compressed(os.path.join(args.out, POOL_NPZ),
-                    **{f"poses_{i}": p.numpy() for i, p in enumerate(pool["poses"])},
-                    **{f"joints_{i}": q.numpy() for i, q in enumerate(pool["joints"])},
-                    **{f"masks_{i}": m.numpy() for i, m in enumerate(pool["masks"])},
-                    drops=np.asarray(pool["drops"], dtype=float))
+arm_cmd = env_cfg["commands"]["arm_targets"]
+pool_file = arm_cmd.get("pool_file")
+pool_path = os.path.join(run_dir, pool_file) if pool_file else None
+deploy_settings = read_deploy_settings(Path(run_dir))
+if pool_path and os.path.isfile(pool_path):
+    pool = torch.load(pool_path, map_location="cpu", weights_only=False)
+    np.savez_compressed(os.path.join(args.out, POOL_NPZ),
+                        **{f"poses_{i}": p.numpy() for i, p in enumerate(pool["poses"])},
+                        **{f"joints_{i}": q.numpy() for i, q in enumerate(pool["joints"])},
+                        **{f"masks_{i}": m.numpy() for i, m in enumerate(pool["masks"])},
+                        drops=np.asarray(pool["drops"], dtype=float))
+    rest_pose = [[round(float(v), 6) for v in pose] for pose in pool["rest_pose"]]
+    solve_low, solve_high = pool["settings"]["low"], pool["settings"]["high"]
+    source_extra = {"goal_pool": pool_path}
+    pool_out = POOL_NPZ
+else:
+    import importlib.util
+
+    ak_path = REPO / "source/locomanipulation_game/locomanipulation_game/tasks/locomanip_marl/mdp/arm_kinematics.py"
+    spec = importlib.util.spec_from_file_location("arm_kinematics", ak_path)
+    ak = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ak)
+    default_q = deploy_settings["default_joint_pos"]
+    use_torso = bool(arm_cmd.get("use_torso", True))
+    kin = ak.ArmKinematics(arm_cmd["kinematics_urdf"], arm_cmd["kinematics_spheres"],
+                           device="cpu", torso_q=float(default_q[12]))
+    q_rest = torch.tensor(default_q[12:] if use_torso else default_q[13:], dtype=kin.dtype)
+    if not use_torso:
+        q_rest = q_rest.view(2, 7)
+    rest_pose = [[round(float(v), 6) for v in pose] for pose in kin.rest_pose(q_rest)]
+    soft_factor = float(env_cfg["scene"]["robot"].get("soft_joint_pos_limit_factor", 0.9))
+    margin = float(arm_cmd["joint_range_margin"])
+    lim = kin.urdf_limits if use_torso else kin.urdf_limits[1:]
+    mid = 0.5 * (lim[:, 0] + lim[:, 1])
+    half = 0.5 * (lim[:, 1] - lim[:, 0]) * soft_factor
+    solve_low = [round(float(v), 6) for v in (mid - half + margin).tolist()]
+    solve_high = [round(float(v), 6) for v in (mid + half - margin).tolist()]
+    source_extra = {}
+    pool_out = None
 
 export = {
-    "rest_pose": [[round(float(v), 6) for v in pose] for pose in pool["rest_pose"]],
+    "rest_pose": rest_pose,
     "target_limits": {name: [round(low, 6), round(high, 6)] for name, (low, high) in
                       read_target_limits(Path(run_dir)).items()},
     "imu": read_imu(Path(run_dir)),
-    **read_deploy_settings(Path(run_dir)),
-    "source": {"checkpoint": ckpt_path, "goal_pool": pool_path, "task": task,
+    **deploy_settings,
+    "source": {"checkpoint": ckpt_path, **source_extra, "task": task,
                "exported": datetime.now().isoformat(timespec="seconds")},
 }
-# the joint solve's limits, as the pool was built with them (the soft limits less joint_range_margin)
-export["arm_ik"]["solve"].update(low=pool["settings"]["low"], high=pool["settings"]["high"])
-export["arm_goal_sampler"]["pool"] = POOL_NPZ
+export["arm_ik"]["solve"].update(low=solve_low, high=solve_high)
+if pool_out is not None:
+    export["arm_goal_sampler"]["pool"] = pool_out
 with open(os.path.join(args.out, "export.yaml"), "w") as f:
     yaml.safe_dump(export, f, sort_keys=False)
 name = os.path.basename(os.path.normpath(args.out))
@@ -169,4 +199,5 @@ for agent, (n_obs, n_act) in sizes.items():
     text = text[:block.start()] + part + text[block.end():]
 with open(os.path.join(args.out, f"{name}.yaml"), "w") as f:
     f.write(text)
-print(f"wrote {args.out}: {' '.join(f'{a}.pt' for a in agents)} {name}.yaml export.yaml {POOL_NPZ}")
+extras_str = f" {pool_out}" if pool_out else ""
+print(f"wrote {args.out}: {' '.join(f'{a}.pt' for a in agents)} {name}.yaml export.yaml{extras_str}")

@@ -127,14 +127,21 @@ def _pd(joint_names_expr, effort, velocity, stiffness, damping) -> IdealPDActuat
                               damping=damping, armature=0.01)
 
 
-# Sport mode's PD gains on every joint (stiffness Nm/rad, damping Nm s/rad), from its /lowcmd.
+# Torque-matched RL PD gains (stiffness Nm/rad, damping Nm s/rad), tuned from Unitree sport mode's /lowcmd via a
+# 50k-step (seed=42) sequential sweep (sweep0_baseline vs sweep1_soft_arms vs sweep2_soft_arms_and_legs vs
+# sweep3_refined):
+#   - legs/feet softened ~20-25% with slightly higher damping (hip 200/5.5, knee 300/7.5, ankle pitch 60/1.8) to cut
+#     stepping torso roll sd by ~29% (1.93 vs 2.71 deg), improve yaw turn ratio (0.930 vs 0.714) and walking arm
+#     tracking, and reduce training fall rate by ~30% without sweep2's (150/200/50) knee sag or standing wobble;
+#   - 40 Nm shoulders softened from 250/400 to 160/4.5 to cut arm torque e-stop trips by ~45% (5.92 vs 10.67/step)
+#     without sweep1's (100/2.5) gravity-sag and walking-sway regression.
 _ACTUATORS = {
     "legs": _pd(LOWER_JOINT_NAMES[:4] + LOWER_JOINT_NAMES[6:10],
                 {".*_hip_.*_joint": 200.0, ".*_knee_joint": 300.0}, {".*_hip_.*_joint": 23.0, ".*_knee_joint": 14.0},
-                {".*_hip_.*_joint": 250.0, ".*_knee_joint": 400.0}, {".*_hip_.*_joint": 6.5, ".*_knee_joint": 10.0}),
+                {".*_hip_.*_joint": 200.0, ".*_knee_joint": 300.0}, {".*_hip_.*_joint": 5.5, ".*_knee_joint": 7.5}),
     "feet": _pd(ANKLE_JOINT_NAMES, {".*_ankle_pitch_joint": 60.0, ".*_ankle_roll_joint": 40.0}, 9.0,
-                {".*_ankle_pitch_joint": 80.0, ".*_ankle_roll_joint": 40.0},
-                {".*_ankle_pitch_joint": 1.5, ".*_ankle_roll_joint": 0.4}),
+                {".*_ankle_pitch_joint": 60.0, ".*_ankle_roll_joint": 40.0},
+                {".*_ankle_pitch_joint": 1.8, ".*_ankle_roll_joint": 0.4}),
     # torso kp 500, not sport mode's 600: golem_safety's kp_max is 500, so the robot runs it at 500 anyway
     "torso": _pd([TORSO_JOINT_NAME], 200.0, 23.0, {"torso_joint": 500.0}, {"torso_joint": 6.0}),
     "arms": _pd(ARM_JOINT_NAMES,
@@ -142,9 +149,9 @@ _ACTUATORS = {
                  ".*_elbow_joint": 18.0, ".*_wrist_.*_joint": 19.0},
                 {".*_shoulder_pitch_joint": 9.0, ".*_shoulder_roll_joint": 9.0, ".*_shoulder_yaw_joint": 20.0,
                  ".*_elbow_joint": 20.0, ".*_wrist_.*_joint": 31.4},
-                {".*_shoulder_pitch_joint": 250.0, ".*_shoulder_roll_joint": 400.0, ".*_shoulder_yaw_joint": 80.0,
+                {".*_shoulder_pitch_joint": 160.0, ".*_shoulder_roll_joint": 160.0, ".*_shoulder_yaw_joint": 80.0,
                  ".*_elbow_joint": 80.0, ".*_wrist_.*_joint": 20.0},
-                {".*_shoulder_pitch_joint": 6.0, ".*_shoulder_roll_joint": 10.0, ".*_shoulder_yaw_joint": 2.0,
+                {".*_shoulder_pitch_joint": 4.5, ".*_shoulder_roll_joint": 4.5, ".*_shoulder_yaw_joint": 2.0,
                  ".*_elbow_joint": 2.0, ".*_wrist_.*_joint": 1.0}),  # wrist kd 1.0, not 0.5: suspected of the arms' pre-pose shake
     # Locked open by stiff implicit drives, which hold each hinge at default in place of the missing linkage
     # constraint (an explicit PD at 2 ms would not hold them stably).
@@ -158,12 +165,12 @@ _ACTUATORS = {
     ),
 }
 
-# Action scales (rad of joint target per action unit), matched to those gains: a given action asks for about the same
-# torque on every joint of a group.
-LEGS_ACTION_SCALE = {".*_hip_.*_joint": 0.2, ".*_knee_joint": 0.1875, ".*_ankle_pitch_joint": 0.125,
+# Action scales (rad of joint target per action unit), proportionally matched to _ACTUATORS so kp * scale preserves
+# exact torque authority (hip 50 Nm, knee 75 Nm, ankle pitch/roll 10 Nm; shoulders 12 Nm, elbow 8 Nm, wrists 4 Nm).
+LEGS_ACTION_SCALE = {".*_hip_.*_joint": 0.25, ".*_knee_joint": 0.25, ".*_ankle_pitch_joint": 1.0 / 6.0,
                      ".*_ankle_roll_joint": 0.25}
 # the upper body's (torso + arms) residual on its base controller's target
-ARMS_RESIDUAL_SCALE = {"torso_joint": 0.04, ".*_shoulder_pitch_joint": 0.048, ".*_shoulder_roll_joint": 0.03,
+ARMS_RESIDUAL_SCALE = {"torso_joint": 0.04, ".*_shoulder_pitch_joint": 0.075, ".*_shoulder_roll_joint": 0.075,
                        ".*_shoulder_yaw_joint": 0.15, ".*_elbow_joint": 0.1, ".*_wrist_.*_joint": 0.2}
 
 H1_2_MAGPIE_CFG = ArticulationCfg(

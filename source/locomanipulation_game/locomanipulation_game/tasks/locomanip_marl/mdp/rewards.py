@@ -469,8 +469,7 @@ class arm_joint_target_rate_l2(ManagerTermBase):
 
 def pose_target_exp(env: ManagerBasedRLEnv, command_name: str, pos_std: float, yaw_std: float) -> torch.Tensor:
     """exp(-(d / pos_std)^2 - (yaw / yaw_std)^2) of the pelvis's horizontal distance d (m) and yaw error (rad) to the
-    velocity command's pose target, while it applies (a stand or pulse command: ModalVelocityCommand's pose target),
-    0 otherwise."""
+    velocity command's pose target, while it applies (a stand or short-move command), 0 otherwise."""
     dist, yaw, active = env.command_manager.get_term(command_name).pose_target_error()
     return torch.exp(-(dist / pos_std).square() - (yaw / yaw_std).square()) * active.float()
 

@@ -55,46 +55,28 @@ package.
 `LocoManip-LegsOnly-v0` and `LocoManip-ArmsOnly-v0` are the same task with one agent's side switched off: the legs
 with the arms at rest and no reward share; the arms on a pinned pelvis with no curriculum (the standing reach only).
 
-## The Tabletop task
+## Unified Sampling, Pose Targets, and Manipulation Disturbances
 
-`LocoManip-Marl-Tabletop-v0` (`tasks/locomanip_marl/tabletop_env_cfg.py`) is the paper task with the commands,
-rewards and disturbances of pick and place at a table (stacking blocks: a top-down grasp, a hand held still in the
-world while the pelvis sways, one arm holding while the other works, minutes of standing, small base moves that end
-where they should). Its observations, actions, networks, lambdas, warm start, simulation and randomization are the
-paper task's; every addition below is a field of the shared modules whose default is off.
+`LocoManip-Marl-Paper-v0` (`tasks/locomanip_marl/locomanip_marl_env_cfg.py`) unlocks `torso_joint` (15-DoF upper body
+with torso-centered IK) and includes the unified sampling distributions, pose-target rewards, and manipulation
+disturbances directly:
 
-- **Wrist goals.** The pool holds a second family of 100k rows per arm beside the paper's: top-down grasps at a virtual
-  table. The pinch point (the URDF's `<arm>_grasp_frame`, 0.232 m along the wrist_yaw_link's x) uniform in x 0.25-0.60
-  m and y -0.10 to 0.45 m of the stance frame (10 cm across the midline; the right arm mirrored), 2-30 cm over a table
-  whose top is 0.70-1.00 m over the ground; the approach axis pitched 45-85 deg below horizontal and turned up to 45
-  deg either way; the fingers' closing axis (the wrist's y) level within 10 deg (and the gripper turned over half the
-  time). Its rows pass the paper's reach, joint-margin and self-collision checks at the pelvis drops; the curriculum
-  opens a tabletop row at the level that allows its drop (the paper's z bound is the first family's only). Half the
-  fresh goals are tabletop goals (both arms), the rest the paper's.
-- **World-fixed goals.** 80% of the fresh goals are held fixed in the world while the velocity command is still.
-- **Sequences and one-arm moves.** A goal that follows an arm goal is, half the time, a sequence step: each arm that
-  moves goes to a pool row of its family 2-15 cm (pinch point) and within 20 deg of its last one (a neighbour table
-  built with the pool), for 1-4 s, up to 8 steps in a row. Independently, half of them move one arm and the other
-  keeps its goal (the pair checked for collision). A continuing goal keeps the last one's world flag and frame. The
-  reach test, the bonus and the curriculum's test stay on both wrists.
-- **Durations.** Goals 4-8 s as the paper's, sequence steps 1-4 s, and 20% of the other goals held 20-60 s.
-- **Velocity commands.** Through the warm start the paper's mixture (the gate measures the same commands). After it:
-  45% stands, 40% of them held 20-90 s; 15% pulses; the paper's walking modes scaled to the other 40% (16% uniform
-  over the box, 8% each along x, along y and a turn). A pulse is a hidden displacement, one axis 70% of the time
-  (else two or three), log-uniform 0.03-0.30 m or 0.09-0.45 rad, commanded as a constant 0.08-0.30 m/s (0.2-0.6
-  rad/s) for the time that gives it, then zero for at least 2-4 s. Pulses are left out of the tracking metrics and the
-  kernel curriculum.
-- **Legs.** In stand and pulse commands a pose target: the pelvis's horizontal pose at the command's start, advanced by
-  the low-passed command (what the policies see) integrated in the target's heading. A kernel of 4 cm and 5 deg
-  (`pose_target`, weight 2) and a slope outside it capped at 30 cm and 0.5 rad (`pose_target_linear`, -2) pay the
-  pelvis for staying on it: a stand after a walk allows the low-pass's stopping distance and charges walking on.
-  Standing, each leg joint within 0.10 rad of GOLEM's position e-stop costs lightly (`golem_position_standing`, -1
-  per rad). TensorBoard: `Metrics/base_velocity/pose_*` (a pulse's final error, a stand's drift, the travel of a stand
-  after a walk) and `drawn_*` (the modes drawn).
-- **Payload and contact.** Per env at startup, each gripper carries none (half the envs) or U(0, 1) kg at its pinch
-  point; while an arm goal is held, 3 pushes a minute on one wrist, 1-3 s of 2-15 N, 80% within 30 deg of straight
-  down. The arms' base controller's gravity offset knows the URDF's masses only: its integral and the residual carry
-  the payload.
+- **Unified wrist goals (online IK, no pose table).** Goals are drawn on the fly in one unified continuous workspace
+  with pinch point (`<arm>_grasp_frame`, 0.232 m along `wrist_yaw_link` +x) in `x: [0.05, 0.65]`, `y: [-0.20, 0.65]`
+  (20 cm across midline out to full reach, right arm mirrored), `z: [-0.28, 0.85]` (curriculum opens `0.30 m` lower),
+  approach pitch `[-45, 89]` deg below horizontal, heading `[-90, 90]` deg, and full continuous roll `[-180, 180]` deg.
+  Non-rest goal durations are log-uniform in `[1, 60]` s, with 50% local Cartesian sequence steps (`2-15 cm`,
+  `<= 20 deg`), 50% one-arm moves, and 80% world-fixed holds while standing; 15-DoF torso-centered IK is resolved on
+  each goal draw and every policy step.
+- **Unified velocity commands.** 35% stands (plus 50% stops after walks) with log-uniform stand durations `[1.5, 60]` s,
+  and moving commands over all 7 non-empty subsets of `{vx, vy, wz}` with log-uniform speeds from `(0.05, 0.05, 0.08)`
+  to `(0.5, 0.5, 1.0)` and log-uniform durations `[0.3, 10]` s.
+- **Legs pose target & standing margin.** Stands and short moves (`<= 3 s`) carry an integrated horizontal pose target
+  rewarded by `pose_target` (`weight = 2`, `4 cm` / `5 deg` kernel) and `pose_target_linear` (`weight = -2`, capped at
+  `30 cm` / `0.5 rad`), plus `golem_position_standing` (`weight = -1`, `0.10 rad` margin while standing).
+- **Payload and contact.** Per env at startup, each gripper carries none (half the envs) or `U(0, 1) kg` at its pinch
+  point; while an arm goal is held, 3 pushes a minute on one wrist, `1-3 s` of `2-15 N`, 80% within `30 deg` of
+  straight down.
 
 `LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`, `agents/skrl_mappo_wholebody_cfg.yaml`) is the paper's monolithic
 baseline: one agent for all 26 joints on the same task, warm start included. It observes both agents' observations
@@ -114,14 +96,14 @@ the arms' std bounds, initial std and entropy bonus carry over per action dimens
   - `assets/h1_2.py`: the robot: names, stance, PD actuators and their matched action scales.
   - `data/sport_gait_reference.npz`: the built-in controller's leg swing by gait phase and command (the legs'
     sport_gait term, off in the paper task).
-  - `tasks/locomanip_marl/`: the five tasks, on one env.
+  - `tasks/locomanip_marl/`: the four tasks, on one env.
     - `locomanip_marl_env_cfg.py`: the paper task, everything configurable; `legs_only_env_cfg.py`,
       `arms_only_env_cfg.py`: its two halves; `whole_body_env_cfg.py`: the whole-body baseline;
-      `tabletop_env_cfg.py`: the Tabletop task; `scene_cfg.py`: the scene.
+      `scene_cfg.py`: the scene.
     - `locomanip_marl_env.py`: a DirectMARLEnv that runs Isaac Lab's managers, the reward share and the warm start.
     - `mdp/`: commands (velocity, wrist goals, reward-share weights), actions, observations, rewards, events,
       terminations; `mdp/arm_kinematics.py`: the arms' kinematics, goal sampling and self-collision;
-      `mdp/payload.py`: the hands' payload and contact pushes (the Tabletop task).
+      `mdp/payload.py`: the hands' payload and contact pushes.
     - `recurrent.py`: the LSTM actors and recurrent MAPPO with the two-head critics (and the warm start's frozen
       actor); `golem_safety.py`: GOLEM's e-stops; `lowstate_imu.py`, `joint_noise.py`, `imu_filter.py`: the sensor
       models and the policy's gyro low-pass; `terrain.py`: the ground's height under the robot; `run_files.py`: a

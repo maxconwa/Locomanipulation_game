@@ -128,9 +128,12 @@ def read_deploy_settings(run_dir: Path) -> dict:
                   "random_starts": int(arm_cmd["reach_random_starts"]),
                   "use_torso": bool(arm_cmd.get("use_torso", False))},
     }
-    sampler_keys = ("rel_standing_envs", "pure_longitudinal_prob", "pure_longitudinal_speed", "pure_lateral_prob",
-                    "pure_lateral_speed", "pure_turn_prob", "pure_turn_speed", "resampling_time_range",
-                    "stop_after_walk_prob", "stop_after_walk_speed", "stop_time_range")
+    sampler_keys = ("rel_standing_envs", "resampling_time_range", "stop_after_walk_prob", "stop_after_walk_speed",
+                    "unified_min_speed", "unified_move_time_range", "unified_stand_time_range",
+                    "unified_pose_target_max_s",
+                    # legacy checkpoints
+                    "pure_longitudinal_prob", "pure_longitudinal_speed", "pure_lateral_prob",
+                    "pure_lateral_speed", "pure_turn_prob", "pure_turn_speed", "stop_time_range")
 
     def ranges():
         return {axis: [float(v) for v in velocity["ranges"][axis]] for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_z")}
@@ -153,16 +156,19 @@ def read_deploy_settings(run_dir: Path) -> dict:
         "zero_cmd_eps": float(env["zero_cmd_eps"]),
         "command_ranges": ranges(),
         "command_filter_tau": float(velocity["command_filter_tau"]),
-        "command_sampler": {"ranges": ranges(), **{key: plain(velocity[key]) for key in sampler_keys}},
+        "command_sampler": {"ranges": ranges(), **{key: plain(velocity[key]) for key in sampler_keys if key in velocity}},
         "arm_goals": float(arm_cmd["arm_goal_prob"]) > 0.0,
-        "arm_goal_sampler": {"pair_retries": int(arm_cmd["pair_retries"]),
-                             "world_frame_prob": float(arm_cmd["world_frame_prob"]),
-                             "curriculum_levels": int(arm_cmd["curriculum_levels"]),
-                             "curriculum_drop": float(arm_cmd["curriculum_drop"]),
-                             "goal_box_z_low": float(arm_cmd["goal_box"][2][0]),
-                             "stance_height": float(arm_cmd["stance_height"]),
-                             **({"wrist_up_cone_deg": float(arm_cmd["wrist_up_cone_deg"])}
-                                if "wrist_up_cone_deg" in arm_cmd else {})},
+        "arm_goal_sampler": {
+            "world_frame_prob": float(arm_cmd["world_frame_prob"]),
+            "curriculum_levels": int(arm_cmd["curriculum_levels"]),
+            "curriculum_drop": float(arm_cmd["curriculum_drop"]),
+            "goal_box_z_low": float(arm_cmd["unified_pinch_z"][0] if "unified_pinch_z" in arm_cmd
+                                    else arm_cmd["goal_box"][2][0]),
+            "stance_height": float(arm_cmd["stance_height"]),
+            **({"pair_retries": int(arm_cmd["pair_retries"])} if "pair_retries" in arm_cmd else {}),
+            **({"wrist_up_cone_deg": float(arm_cmd["wrist_up_cone_deg"])}
+               if "wrist_up_cone_deg" in arm_cmd else {}),
+        },
         "reward_share": {agent: [float(v) for v in share[f"lambda_{agent}_range"]] for agent in share["agents"]},
         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
                                   if isinstance(term, dict) and "func" in term] for agent in actors},
@@ -184,5 +190,6 @@ def load_deploy_cfg(export_dir: str, config: str | None = None) -> dict:
     cfg = yaml.safe_load(open(path))
     cfg.update(yaml.safe_load(open(os.path.join(export_dir, "export.yaml"))))
     sampler = cfg["arm_goal_sampler"]
-    sampler["pool"] = os.path.join(export_dir, sampler["pool"])
+    if sampler.get("pool"):
+        sampler["pool"] = os.path.join(export_dir, sampler["pool"])
     return cfg

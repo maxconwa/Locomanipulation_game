@@ -75,6 +75,9 @@ LEFT_ARM_JOINT_NAMES = ARM_JOINT_NAMES[:7]
 RIGHT_ARM_JOINT_NAMES = ARM_JOINT_NAMES[7:]
 LEFT_EE_BODY = "left_wrist_yaw_link"
 RIGHT_EE_BODY = "right_wrist_yaw_link"
+# m, the wrist_yaw_link's frame: the Magpie gripper's pinch point, the URDF's <arm>_grasp_frame_joint (GOLEM's
+# golem_upper_ik grasp_frames); the payload and the contact pushes act there
+GRASP_OFFSET = (0.231991, 0.0, 0.000625)
 ARM_COMMAND = "arm_targets"
 REWARD_SHARE = "reward_share"
 ARMS_KINEMATICS_URDF = str(CL_ASSETS_DIR / "ros_assets" / "h1_2_magpie.urdf")
@@ -165,12 +168,12 @@ class MarlCommandsCfg:
             lin_vel_x=(-COMMAND_LIMITS[0], COMMAND_LIMITS[0]), lin_vel_y=(-COMMAND_LIMITS[1], COMMAND_LIMITS[1]),
             ang_vel_z=(-COMMAND_LIMITS[2], COMMAND_LIMITS[2])),
         # single unified non-branching velocity distribution covering /skill/step, Nav2, and paper ranges
-        unified_velocity=True,
         stop_after_walk_prob=0.5,
         unified_min_speed=(0.05, 0.05, 0.08),
         unified_move_time_range=(0.3, 10.0),
         unified_stand_time_range=(1.5, 60.0),
         unified_pose_target_max_s=3.0,
+        pose_target=True,
         command_filter_tau=0.5,  # s: the policies and the tracking rewards see the command through this low-pass
         lin_vel_stds=LIN_VEL_STDS,
         ang_vel_stds=ANG_VEL_STDS,
@@ -184,10 +187,8 @@ class MarlCommandsCfg:
         kinematics_spheres=ARMS_KINEMATICS_SPHERES,
         resampling_time_range=(4.0, 8.0),
         debug_vis=True,
-        # single unified non-branching arm distribution covering OMPL, tabletop, and paper poses (15-DoF with torso)
+        # single unified non-branching arm distribution sampled online (no pose table, 15-DoF with torso)
         use_torso=True,
-        unified_arm_dist=True,
-        pool_size=200_000,
         unified_pinch_x=(0.05, 0.65),
         unified_pinch_y=(-0.20, 0.65),
         unified_pinch_z=(-0.28, 0.85),
@@ -195,8 +196,6 @@ class MarlCommandsCfg:
         unified_heading_deg=90.0,
         unified_roll_deg=180.0,
         unified_goal_time_range=(1.0, 60.0),
-        tabletop_prob=0.0,
-        long_hold_prob=0.0,
         sequence_prob=0.5,
         one_arm_prob=0.5,
         world_frame_prob=0.8,
@@ -345,6 +344,13 @@ class LegsRewardsCfg:
                                params={"command_name": "base_velocity", "component": "lin_xy"})
     track_ang_vel_z = RewTerm(func=mdp.track_velocity_cycle_exp, weight=1.5,
                               params={"command_name": "base_velocity", "component": "ang_z"})
+    # stand and short-move commands: the pelvis on the integral of the low-passed command (ModalVelocityCommand's pose
+    # target), a kernel of 4 cm and 5 deg ...
+    pose_target = RewTerm(func=mdp.pose_target_exp, weight=2.0, params={
+        "command_name": "base_velocity", "pos_std": 0.04, "yaw_std": math.radians(5.0)})
+    # ... and a slope outside it, 5 deg counted as 4 cm, capped at 30 cm and 0.5 rad
+    pose_target_linear = RewTerm(func=mdp.pose_target_linear, weight=-2.0, params={
+        "command_name": "base_velocity", "pos_cap": 0.3, "yaw_cap": 0.5, "yaw_scale": 0.04 / math.radians(5.0)})
     # --- gait
     # each swing foot at a 6 cm sine lift over the gait clock's swing
     feet_swing_height_tracking = RewTerm(func=mdp.feet_swing_height_tracking_exp, weight=8.0, params={
@@ -421,6 +427,10 @@ class LegsRewardsCfg:
     golem_position = _golem(LOWER_JOINT_NAMES, "position", -40.0, GOLEM_POSITION_MARGIN,
                             {".*_knee_joint": GOLEM_KNEE_POSITION_MARGIN,
                              ".*_ankle_roll_joint": GOLEM_ANKLE_ROLL_POSITION_MARGIN})
+    # standing, each leg joint within 0.10 rad of GOLEM's position e-stop, rad summed: light, so a crouch stays free
+    golem_position_standing = RewTerm(func=mdp.golem_limits, weight=-1.0, params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=LOWER_JOINT_NAMES, preserve_order=True),
+        "quantity": "position", "margin": 0.10, "command_name": "base_velocity"})
     golem_velocity = _golem(LOWER_JOINT_NAMES, "velocity", -10.0, GOLEM_RATE_MARGIN)
     golem_torque = _golem(LOWER_JOINT_NAMES, "torque", -10.0, GOLEM_RATE_MARGIN)
 
@@ -541,6 +551,17 @@ class MarlEventCfg:
         params={"asset_cfg": SceneEntityCfg("robot", body_names=["head_camera_link", "imu_link", "livox_link", "logo_link"]),
                 "mass_distribution_params": (0.01, 0.01), "operation": "abs"},
     )
+    # an object in each gripper, drawn once per env at startup as the torso mass is: none in half, else U(0, 1) kg
+    hand_payload = EventTerm(func=mdp.add_hand_payload, mode="startup", params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=[LEFT_EE_BODY, RIGHT_EE_BODY], preserve_order=True),
+        "mass_range": (0.0, 1.0), "zero_prob": 0.5, "offset": GRASP_OFFSET})
+    # setting it down: while an arm goal is held, 3 pushes a minute on average on one wrist, 1-3 s of 2-15 N, 80%
+    # within 30 deg of straight down
+    wrist_contact = EventTerm(func=mdp.wrist_contact_forces, mode="interval", interval_range_s=(0.0, 0.0),
+                              is_global_time=True, params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=[LEFT_EE_BODY, RIGHT_EE_BODY], preserve_order=True),
+        "command_name": ARM_COMMAND, "rate_per_min": 3.0, "duration_range": (1.0, 3.0), "force_range": (2.0, 15.0),
+        "down_prob": 0.8, "down_cone_deg": 30.0, "offset": GRASP_OFFSET})
 
 
 @configclass
