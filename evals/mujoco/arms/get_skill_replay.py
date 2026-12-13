@@ -50,6 +50,9 @@ the wrist more than IK_FALLBACK_M off.
 joint_range_margin, 0.1 in training: the solve limits ArmTargetsCommand and lmg_deploy share); evaluation only, the
 policy never trained with it.
 
+--integral_gain g / --integral_leak_s / --integral_clamp: mdp.IKPostureArmAction's pose-error integral overridden
+(gain per policy step; 0 freezes it at 0), evaluation only.
+
 Per goal, on the scored arms (synthetic: --arms, default both; real skills: the arms in the goal, as GOLEM's GoalJudge
 judges every targeted arm), all errors on the grasp frame (the pinch point, <arm>_grasp_frame: the export's ee_frames plus the grasp offset, as lmg_deploy):
   reached_<c>    lmg_deploy's GoalJudge: every scored grasp frame within criterion c's tolerance continuously for
@@ -63,6 +66,12 @@ judges every targeted arm), all errors on the grasp frame (the pinch point, <arm
                  SETTLE_ROT_RAD of the goal to the goal's end (None: never)
   final_mm/deg   the pinch position and wrist rotation error, median over the goal's last FINAL_S
   jitter_mm      the pinch point's RMS deviation from its JITTER_WINDOW_S moving average over the goal's second half
+  overshoot_mm   the largest pinch position error after the first entry into 15 mm / 0.1 rad (None: no entry)
+  joint_err_mrad per upper-body joint, the measured angle less the trajectory's target (ik_q, before the gravity
+                 offset, integral and residual), mean over the goal's last FINAL_S: what the PD leaves; grav_mrad the
+                 gravity offset and integral_mrad the integral applied at the goal's end
+  wobble_rms_mm  the pinch point's RMS deviation from its mean over the goal's second half (the slow sway jitter
+                 leaves out); wobble_pp_mm the peak to peak of its position error there (the worse scored arm)
   ik_mm          the joint solution's own wrist error at the goal's end (the worse arm; the solve, not the tracking)
   torso_max_deg  max |torso_joint| over the goal; torso_pp_deg its peak to peak
   ankle_margin_deg  the smallest distance of either ankle roll to its GOLEM e-stop limit (export target_limits)
@@ -287,6 +296,16 @@ def score_goal(pos_err, rot_err, pinch, torso, ankle_margin, ik_err, scored, dt,
         if len(half) >= 2:
             dev = half[:, a] - moving_average(half[:, a], max(1, int(round(JITTER_WINDOW_S / dt))))
             jit.append(float(np.sqrt((np.linalg.norm(dev, axis=1) ** 2).mean())))
+    wob, wpp = [], []
+    for a in s:
+        if len(half) >= 2:
+            wob.append(float(np.sqrt((np.linalg.norm(half[:, a] - half[:, a].mean(0), axis=1) ** 2).mean())))
+            e = pos_err[T // 2:, a]
+            wpp.append(float(e.max() - e.min()))
+    entry = np.flatnonzero((pos_err[:, s] < tol_m).all(1) & (rot_err[:, s] < tol_rad).all(1))
+    reach["overshoot_mm"] = round(1e3 * float(pos_err[entry[0]:, s].max()), 2) if len(entry) else None
+    reach.update(wobble_rms_mm=round(1e3 * max(wob), 3) if wob else None,
+                 wobble_pp_mm=round(1e3 * max(wpp), 3) if wpp else None)
     return {"steps": T, "fell": bool(fell), **reach, "settle_s": settle,
             "final_mm": round(1e3 * float(np.median(pos_err[-last:, s].max(1))), 2),
             "final_deg": round(math.degrees(float(np.median(rot_err[-last:, s].max(1)))), 2),
@@ -400,6 +419,7 @@ def job(spec):
         pinch, torso = np.zeros((steps, 2, 3)), np.zeros(steps)
         ankle, ik = np.zeros(steps), np.zeros(steps)
         traj_at = np.zeros(steps, bool)
+        jerr = np.zeros((steps, sim.n_up))
         c_ik = settings["arm_ik"]
         up = sim.up_idx
         k = 0
@@ -422,6 +442,7 @@ def job(spec):
             # next step clips it)
             posture = np.clip(sim.seed_q, sim.lower[up] + c_ik["limit_margin"], sim.upper[up] - c_ik["limit_margin"])
             traj_at[k] = np.abs(sim.ik_q - posture).max() < c_ik["arrived_tol"]
+            jerr[k] = q[up] - sim.ik_q
             if reactive:  # the skills send the next goal once GoalJudge says reached
                 s_ = list(scored)
                 inside = inside + 1 if ((pos_err[k, s_] < tol_m).all() and (rot_err[k, s_] < tol_rad).all()) else 0
@@ -430,6 +451,13 @@ def job(spec):
         n = k if fell else k + 1
         rec = score_goal(pos_err[:n], rot_err[:n], pinch[:n], torso[:n], ankle[:n], ik[:n], scored, sim.policy_dt,
                          fell, goal_timeout, traj_at[:n], c_ik["arrived_reach_tol"])
+        last_n = max(1, min(n, int(round(FINAL_S / sim.policy_dt))))
+        import mujoco as _mj
+        R_p = np.zeros(9)
+        _mj.mju_quat2Mat(R_p, sim.root()[1])
+        rec.update(joint_err_mrad=np.round(1e3 * jerr[max(0, n - last_n):n].mean(0), 2).tolist() if n else None,
+                   grav_mrad=np.round(1e3 * sim._gravity_offset(R_p.reshape(3, 3)), 2).tolist(),
+                   integral_mrad=np.round(1e3 * sim.integral, 2).tolist())
         rec.update(name=goal["name"], group=group, hold_s=goal["hold_s"], held_s=round(n * sim.policy_dt, 3),
                    solve=solve, ik_at_set_mm=round(1e3 * ik_at_set, 2), arms=list(scored),
                    **{k_: goal[k_] for k_ in ("tag", "timeout_s", "recorded_reached", "quat_assumed") if k_ in goal})
@@ -458,6 +486,7 @@ def summarize(episodes: list[list[dict]]) -> list[dict]:
                     [r[f"t_{c}_s"] for r in run if r.get(f"t_{c}_s") is not None])))},
             "settled": len(settled), "settle_s_median": round(float(np.median(settled)), 2) if settled else None,
             "final_mm": mean("final_mm"), "final_deg": mean("final_deg"), "jitter_mm": mean("jitter_mm"),
+            "wobble_rms_mm": mean("wobble_rms_mm"), "wobble_pp_mm": mean("wobble_pp_mm"),
             "ik_mm": mean("ik_mm"),
             "torso_max_deg": round(max(r["torso_max_deg"] for r in run), 2) if run else None,
             "torso_pp_deg": round(max(r["torso_pp_deg"] for r in run), 2) if run else None,
@@ -497,7 +526,7 @@ def timing_table(episodes: list[list[dict]]) -> str:
 def table(rows: list[dict]) -> str:
     head = ("| goal | hold s (med) | reached 15mm/0.1 | t (med) s | reached 30mm/0.15 | t (med) s |"
             " reached 15mm (pos only) | settled 2cm/0.1 |"
-            " settle s (med) | final mm | final deg | jitter mm | IK mm | max torso deg | torso p-p deg |"
+            " settle s (med) | final mm | final deg | jitter mm | wobble RMS mm | wobble p-p mm | IK mm | max torso deg | torso p-p deg |"
             " min ankle-roll margin deg | falls |")
     lines = [head, "|" + "|".join(["---"] * (head.count("|") - 1)) + "|"]
     f = lambda v: "-" if v is None else f"{v:g}" if isinstance(v, (int, float)) else str(v)  # noqa: E731
@@ -507,7 +536,8 @@ def table(rows: list[dict]) -> str:
                                         f(r["t_posture_s_median"]), f"{r['reached_pos15']}/{r['episodes']}",
                                         f"{r['settled']}/{r['scored']}",
                                         f(r["settle_s_median"]), f(r["final_mm"]), f(r["final_deg"]),
-                                        f(r["jitter_mm"]), f(r["ik_mm"]), f(r["torso_max_deg"]),
+                                        f(r["jitter_mm"]), f(r["wobble_rms_mm"]), f(r["wobble_pp_mm"]),
+                                        f(r["ik_mm"]), f(r["torso_max_deg"]),
                                         f(r["torso_pp_deg"]), f(r["ankle_margin_deg"]),
                                         f"{r['falls']}" + (f" (+{r['skipped']} after a fall)" if r["skipped"] else "")])
                      + " |")
@@ -536,6 +566,9 @@ def main():
     p.add_argument("--assumed_quat", default="carry", choices=["carry", "h12prep"],
                    help="Real skills: the orientation of a goal that has none logged (module doc).")
     p.add_argument("--timeout", type=float, default=SKILL_TIMEOUT_S, help="s: the skill's timeout for reached_*.")
+    p.add_argument("--integral_gain", type=float, default=None, help="The pose-error integral's gain per step.")
+    p.add_argument("--integral_leak_s", type=float, default=None, help="The pose-error integral's leak time (s).")
+    p.add_argument("--integral_clamp", type=float, default=None, help="The pose-error integral's clamp (rad).")
     p.add_argument("--solve_margin", type=float, default=None,
                    help="rad: the solve range at the soft limits less this (default: the export's, module doc).")
     p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"],
@@ -550,6 +583,9 @@ def main():
     run_dir = runs.run_dir_of(checkpoint)
     export = export_for(checkpoint, outputs.eval_dir(runs.name(run_dir), "mujoco", "exports"))
     settings = combined_settings(export, export)
+    integral_override = {k: v for k, v in (("gain", a.integral_gain), ("leak_s", a.integral_leak_s),
+                                           ("clamp", a.integral_clamp)) if v is not None}
+    settings["arm_ik"]["integral"].update(integral_override)
     if a.solve_margin is not None:  # the soft limits less the new margin, from the export's range
         solve = settings["arm_ik"]["solve"]
         shift = float(solve["joint_range_margin"]) - a.solve_margin
@@ -572,6 +608,7 @@ def main():
                                 + ("_all" if a.all_goals else "")
                                 + ("" if a.assumed_quat == "carry" else f"_{a.assumed_quat}"))
     tag += "" if a.solve_margin is None else f"_margin{a.solve_margin:g}"
+    tag += "".join(f"_int{k.replace('_s', '')}{v:g}" for k, v in integral_override.items())
     base = a.out or str(outputs.base(runs.name(run_dir), "mujoco", "arms", "skill_replay", runs.step_of(checkpoint),
                                      tag + ("" if a.plant == "robocasa" else f"_{a.plant}")
                                      + ("" if a.seed_solve == "pool" else f"_{a.seed_solve}")))
@@ -580,7 +617,7 @@ def main():
            "arms_scored": [("left", "right")[i] for i in arms], "seed": a.seed, "jitter_m": a.jitter,
            "lead": [n for n, _ in LEAD] if lead else None,
            "real_skills": real, "timeout_s": a.timeout, "seed_solve": a.seed_solve,
-           "solve_margin": a.solve_margin,
+           "solve_margin": a.solve_margin, "integral": settings["arm_ik"]["integral"],
            "reach_criteria": {c: {"pos_m": m, "rot_rad": r, "settle_s": REACH_SETTLE_S}
                               for c, (m, r) in REACH_CRITERIA.items()},
            "settle_band": {"pos_m": SETTLE_POS_M, "rot_rad": SETTLE_ROT_RAD}, "results": {}}
