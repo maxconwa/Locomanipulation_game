@@ -486,7 +486,9 @@ class ArmTargetsCommand(CommandTerm):
     **Joint solution.** seed_q holds, per env, the 15-DoF upper-body joint angles the arms' base controller steers to
     (mdp.IKPostureArmAction): coupled damped least squares on the URDF's kinematics toward the command in the current
     pelvis frame, draw_solve_iters iterations when a goal is drawn (from the rejection sampling's solution of its pool
-    rows) and step_solve_iters at every step after (from the last step's). seed_error is the solution's wrist position
+    rows and, with draw_from_last, also from the last solution and from the default angles, keeping the best:
+    ArmKinematics.solve_best) and
+    step_solve_iters at every step after (from the last step's). seed_error is the solution's wrist position
     error (m, the worse arm). Rest poses' solution is the default angles.
     """
 
@@ -880,7 +882,15 @@ class ArmTargetsCommand(CommandTerm):
             goal_v[rest] = self.rest_pose_b
             world[rest] = _apply(root_pos[rest], root_quat[rest], goal_v[rest])
         believed = _relative(root_pos, root_quat, world)
-        seed = self._solve(believed, start_q, cfg.draw_solve_iters)
+        if cfg.draw_from_last:  # also from the last solution and the default angles; the best (ArmKinematics.solve_best)
+            default = self._default_arm_q.expand_as(start_q)
+            starts = torch.stack([start_q, self.seed_q[arm_ids], default]).to(self._kin.dtype)
+            seed, _ = self._kin.solve_best(believed.to(self._kin.dtype), starts, self._solve_low, self._solve_high,
+                                           iters=cfg.draw_solve_iters, damping=cfg.solve_damping,
+                                           rot_weight=cfg.solve_rot_weight)
+            seed = seed.to(self.seed_q.dtype)
+        else:
+            seed = self._solve(believed, start_q, cfg.draw_solve_iters)
         seed[rest] = self._default_arm_q
         return {"believed_b": believed, "goal_v": goal_v, "rest_goal": rest, "needs_legs": drop > 1e-6,
                 "z_offset": -drop, "seed_q": seed}
@@ -1094,6 +1104,12 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     # -- the joint solution
     draw_solve_iters: int = 20
     """Damped-least-squares iterations when a goal is drawn, from the rejection sampling's solution of its row."""
+    draw_from_last: bool = True
+    """A drawn goal's solve runs from three starts, its pool rows' solution, the last solution (the previous goal's)
+    and the default angles, and keeps the one of least cost (ArmKinematics.solve_best: pose error, then the smaller
+    |torso|; the earlier start on a tie). lmg_deploy seeds a goal from the pool rows nearest it, which can leave a goal
+    off the pool far off (c6's retreat: 4/8 over 5 cm, torso 58 deg); the last solution alone can swing the torso
+    (staging_left at joint_range_margin 0.03: 45 mm off, torso 75 deg); from the default angles both reach."""
     step_solve_iters: int = 3
     """... and at every policy step after, toward the command in the current pelvis frame."""
     solve_damping: float = 0.05

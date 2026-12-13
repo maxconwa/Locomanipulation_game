@@ -562,6 +562,25 @@ class ArmKinematics:
         return ([torch.cat(p)[:count] for p in poses], [torch.cat(j)[:count] for j in joints],
                 [torch.cat(m)[:count] for m in masks], min(kept) / tried)
 
+    def solve_best(self, goal: torch.Tensor, starts: torch.Tensor, low: torch.Tensor, high: torch.Tensor,
+                   iters: int = 60, damping: float = 0.05, rot_weight: float = 0.5
+                   ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Joint angles (N, 15) for wrist poses goal (N, 2, 7): iters solve iterations from each of starts (S, N, 15),
+        per row the solution of least cost: both wrists' position error plus rot_weight x their rotation error (m),
+        plus 1e-3 x |torso_joint| (rad); the earliest start on a tie. And the chosen start's index (N,). Used for a new
+        goal's solution from both the goal pool's rows and the last solution. No self-collision term (solve_from_starts
+        has one): lmg_deploy, which mirrors this choice, has no collision model."""
+        s, n = starts.shape[:2]
+        goals = goal.to(self.device, self.dtype).repeat(s, 1, 1)
+        q = self.solve(goals, starts.reshape(s * n, 15).to(self.dtype), low, high, iters=iters, damping=damping,
+                       rot_weight=rot_weight)
+        p, R = self._arm_links(q)
+        pos = (p[:, :, 6] - goals[..., :3]).norm(dim=-1)
+        rot = rotation_error(matrix_from_quat(goals[..., 3:]), R[:, :, 6]).norm(dim=-1)
+        cost = ((pos + rot_weight * rot).sum(dim=1) + 1.0e-3 * q[:, 0].abs()).view(s, n)
+        best = cost.argmin(dim=0)
+        return q.view(s, n, 15)[best, torch.arange(n, device=self.device)], best
+
     def solve_from_starts(self, goal: torch.Tensor, q_rest: torch.Tensor, low: torch.Tensor, high: torch.Tensor,
                           generator: torch.Generator, random_starts: int = 3, iters: int = 60, damping: float = 0.05,
                           rot_weight: float = 0.5) -> tuple[torch.Tensor, torch.Tensor]:

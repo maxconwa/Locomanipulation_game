@@ -127,7 +127,8 @@ def read_deploy_settings(run_dir: Path) -> dict:
                   "damping": float(arm_cmd["solve_damping"]), "rot_weight": float(arm_cmd["solve_rot_weight"]),
                   "joint_range_margin": float(arm_cmd["joint_range_margin"]),
                   "random_starts": int(arm_cmd["reach_random_starts"]),
-                  "use_torso": bool(arm_cmd.get("use_torso", False))},
+                  "use_torso": bool(arm_cmd.get("use_torso", False)),
+                  "draw_from_last": bool(arm_cmd.get("draw_from_last", False))},
     }
     sampler_keys = ("rel_standing_envs", "pure_longitudinal_prob", "pure_longitudinal_speed", "pure_lateral_prob",
                     "pure_lateral_speed", "pure_turn_prob", "pure_turn_speed", "resampling_time_range",
