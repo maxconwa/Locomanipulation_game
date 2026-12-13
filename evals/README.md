@@ -82,7 +82,7 @@ scores it again.
     `scorecard_ik_only`; coupled, `scorecard_ik_only_with_<legs run>_<M>[_level<k>][_share<v>]`. A scorecard reads
     only the reference of its own conditions.
   - Every goal's record is kept (`per_goal`, and `walk.per_goal`): height, height offset, needs the legs,
-    world-fixed, the reached flags, fell.
+    the reached flags, fell.
 - **The other body's policy** is optional. Without it the legs eval holds every arm joint at 0 rad, the rest pose
   (`hold_zero`), and the arms eval pins the pelvis. With it the legs scorecard adds a "Coupled" section (the wrists'
   errors on the task's own goals during the program). The env is the main policy's run; the two runs must agree on
@@ -195,8 +195,11 @@ at the goal and one at the wrist. Legs and arms (Isaac and MuJoCo): the program 
 goal from the goal curriculum's last level that needs the pelvis lowered by at least `--squat_offset`
 (-0.3 m), the legs' part. MuJoCo, legs and arms: right after the rope's release, standing still, four goals
 of 5 s, low (needing that drop), high (both wrists in the top third of the box's heights), low, high. MuJoCo: a third-person and a side view,
-arrows and arcs for the commanded (green) and actual (orange) velocity, the rope. Writes `video_<N>.mp4` and
-`video_<N>_small.mp4`.
+arrows and arcs for the commanded (green) and actual (orange) velocity, the rope. MuJoCo's arm goals are made natural
+by default, in the video only (never trained, never in a scorecard): an upside-down goal gripper turned upright about
+its approach axis (`--upright`), the elbows-out IK branch and an outward push in the wrists' null space
+(`--elbows_out`, m), goals redrawn until reachable with both elbows `--min_elbow` out; `--upright 0 --elbows_out 0`
+draws training's goals as they are. Writes `video_<N>[_natural].mp4` and `video_<N>[_natural]_small.mp4`.
 
 ## The deploy gate
 

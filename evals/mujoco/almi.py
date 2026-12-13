@@ -133,7 +133,7 @@ class AlmiMujoco(MarlMujoco):
         """One 100 Hz step of the sim: ALMI's policy acts on every second one, its targets held between."""
         if self.steps % self.every == 0:
             self.action = self.actors["almi"](obs["almi"])
-        self.process_actions(np.zeros(12), np.zeros(14))     # the arms: their base controller, or held
+        self.process_actions(np.zeros(12), np.zeros(self.n_up))  # the arms: their base controller, or held
         self.applied[self.leg_idx] = DEFAULT[:12] + ACTION_SCALE * self.action
         self.applied[TORSO] = DEFAULT[12]
         if self.arms_hold_zero:

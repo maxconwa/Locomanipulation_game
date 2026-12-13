@@ -15,7 +15,13 @@ GOAL_EVERY_S, low, high, low, high (REACH_GOALS): a low goal needs the pelvis lo
 at most curriculum_drop), a high one has both wrists in the top HIGH_SHARE of the goal box's heights and needs no
 drop; then the standing and the moves. The program ends with a squat goal, as the Isaac video's: standing still, a
 low goal held SQUAT_S. Every goal is a pool row training can draw (runner.GoalPool: the wrist's z within the run's
-up cone). Arms alone: the pelvis pinned, goals only. On the ground: velocity arrows and
+up cone), made natural-looking by default (video only; training never sees this): --upright turns an upside-down
+gripper over (180 deg about its approach axis, the pinch point kept: the parallel gripper's same grasp, the wrist's z
+up), --elbows_out picks the goal's IK branch with the elbows out and keeps pushing them out in the wrists' null space
+(sim.MarlMujoco.elbows_out), and a goal is drawn again (GOAL_TRIES) until its joint solution is within REACH_TOL of
+it, the pelvis lowered by the goal's drop, with both elbows at least --min_elbow out. --upright 0 --elbows_out 0:
+training's goals and solve exactly.
+Arms alone: the pelvis pinned, goals only. On the ground: velocity arrows and
 turn-rate arcs, commanded green, actual orange. Two tiles: a third-person tracking view and a side view.
 --reward_share: the lambda the actors observe (default 0.5, or the nearest the run trained with).
 
@@ -53,6 +59,7 @@ TILE_W, TILE_H = 960, 540
 SQUAT_S = 8.0  # s: the closing squat goal (evals/isaac/get_video.py)
 REACH_GOALS = ("low", "high", "low", "high")  # the goals right after the release, GOAL_EVERY_S each
 HIGH_SHARE = 1.0 / 3.0  # a high goal: both wrists in this top share of the goal box's heights
+GOAL_TRIES, REACH_TOL = 60, 0.005  # the natural goals: draws per goal; m, the joint solution's wrist error at most
 
 
 def resolve(spec: str) -> tuple[Path, Path | None]:
@@ -77,6 +84,15 @@ def main():
     ap.add_argument("--squat_offset", type=float, default=-0.3,
                     help="Legs and arms: the pelvis drop (m, as a negative offset) the low goals and the closing squat"
                          " goal need at least (at most the run's curriculum_drop); 0 = no squat goal.")
+    ap.add_argument("--upright", type=int, default=1,
+                    help="1: an upside-down goal gripper (its z pointing down) is turned over about its approach axis"
+                         " (video only, never trained); 0: as drawn.")
+    ap.add_argument("--elbows_out", type=float, default=0.08,
+                    help="m: the arm IK prefers, and pushes toward, each elbow at least this far outward of its"
+                         " shoulder-wrist line (video only, never trained); 0: training's solve.")
+    ap.add_argument("--min_elbow", type=float, default=0.03,
+                    help="m: with --upright or --elbows_out, a goal is redrawn until both elbows are at least this far"
+                         " out and its joint solution reaches it.")
     ap.add_argument("--out")
     a = ap.parse_args()
     if not (a.legs or a.arms):
@@ -101,6 +117,8 @@ def main():
     model, d = sim.m, sim.d
     model.vis.global_.offwidth, model.vis.global_.offheight = TILE_W, TILE_H
     rng = np.random.default_rng(a.seed)
+    natural = arms and (bool(a.upright) or a.elbows_out > 0.0)
+    sim.elbows_out = a.elbows_out if arms else 0.0
     sim.reset(rng)
     R.reset_actors(sim)
     segs = program.segments(legs, R.command_edges(settings))
@@ -125,6 +143,41 @@ def main():
         where = {"low": (pool.levels, [pool.lowest_drops(arm) >= need - 1e-6 for arm in range(2)]),
                  "high": (1, [p[:, 2] >= z_high for p in pool.poses])}
     goal_at = set(int(round(t / sim.policy_dt)) for t in program.goal_times(segs, legs)) if arms else set()
+    goal_note = ""  # the last goal's natural-goal note, for the overlay
+
+    def turned_upright(poses: np.ndarray) -> tuple[np.ndarray, int]:
+        """poses (2, 7) with each upside-down wrist (z . up < 0) turned 180 deg about its approach axis (x) through its
+        pinch point (ArmKinematics.grasp_offset); and how many were."""
+        poses, n = poses.copy(), 0
+        for arm in range(2):
+            quat = poses[arm, 3:]
+            if 1.0 - 2.0 * (quat[1] ** 2 + quat[2] ** 2) < 0.0:
+                off = sim._kin.grasp_offset[arm].numpy()
+                pinch = poses[arm, :3] + qrot(quat, off)
+                turned = qmul(quat, np.array([0.0, 1.0, 0.0, 0.0]))
+                poses[arm] = np.r_[pinch - qrot(turned, off), turned]
+                n += 1
+        return poses, n
+
+    def set_goal(level: int = 1, rows=None):
+        """An arm goal from the pool (level, rows: as pool.draw), natural (module doc) unless both biases are off."""
+        nonlocal goal_note
+        for tries in range(1, GOAL_TRIES + 1):
+            poses, q = pool.draw(goal_rng, level, rows)
+            turned = 0
+            if a.upright:
+                poses, turned = turned_upright(poses)
+            sim.set_arm_goal(poses, q, drop=pool.drop)
+            if not natural or a.elbows_out <= 0.0 and sim.seed_error <= REACH_TOL:
+                break
+            # the branch chosen for the goal as reached (the pelvis lowered by its drop): within reach, elbows out
+            if a.elbows_out > 0.0 and sim.branch_error <= REACH_TOL and sim.branch_elbows.min() >= a.min_elbow:
+                break
+        if natural:
+            out = sim.branch_elbows if a.elbows_out > 0.0 else sim.elbow_offsets(sim.seed_q)
+            goal_note = (f"natural goal (video only): draw {tries}, {turned} gripper(s) turned upright,"
+                         f" elbows out L {100 * out[0]:.0f} R {100 * out[1]:.0f} cm")
+            print(f"[evals] {goal_note}", flush=True)
     torso = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
     weight = float(model.body_mass.sum() * -model.opt.gravity[2])
 
@@ -207,7 +260,8 @@ def main():
     elif owner is not None:
         tag = (f"video_{runs.step_of(owner)}" + (f"_with_{runs.short(runs.run_dir_of(arms_ckpt))}_{runs.step_of(arms_ckpt)}"
                                                 if legs_ckpt and arms_ckpt else "")
-               + ("" if a.plant == "isaac" else f"_{a.plant}") + conditions.reward_share_suffix(a.reward_share))
+               + ("" if a.plant == "isaac" else f"_{a.plant}") + conditions.reward_share_suffix(a.reward_share)
+               + ("_natural" if natural else ""))
         out = outputs.eval_dir(runs.name(runs.run_dir_of(owner)), "mujoco", "legs" if legs else "arms") / f"{tag}.mp4"
     else:
         ap.error("--out is needed for an export without its run")
@@ -224,16 +278,17 @@ def main():
         seg = program.at(segs, t)
         sim.vel_cmd = np.array(seg.cmd)
         if k in goal_at:
-            sim.set_arm_goal(*pool.draw(goal_rng))
+            set_goal()
             goal_n += 1
             obs = sim.observations()
         if k in special:
             # a low goal (the curriculum's last level, rows needing at least the drop) or a high one (the first
             # level, both wrists high), riding on the stance frame as every goal
             level, rows = where[special[k]]
-            sim.set_arm_goal(*pool.draw(goal_rng, level, rows), drop=pool.drop)
-            print(f"[evals] t {t:5.1f} s {special[k]} goal: world-fixed {sim.world_fixed}, height offset"
-                  f" {sim.z_offset:+.2f} m, goal heights L {sim.goal_w[0, 2]:.2f} R {sim.goal_w[1, 2]:.2f} m")
+            set_goal(level, rows)
+            tw = sim.targets_w()
+            print(f"[evals] t {t:5.1f} s {special[k]} goal: stance frame, height offset"
+                  f" {sim.z_offset:+.2f} m, goal heights L {tw[0, 2]:.2f} R {tw[1, 2]:.2f} m")
             goal_n += 1
             obs = sim.observations()
         carried, anchor = rope(t)
@@ -283,9 +338,11 @@ def main():
                     err, rot = R.wrist_errors(sim)
                     lines.append(f"arm goal {goal_n}: wrist error L {1000 * err[0]:5.1f} mm {math.degrees(rot[0]):4.1f} deg,"
                                  f"  R {1000 * err[1]:5.1f} mm {math.degrees(rot[1]):4.1f} deg")
-                    lines.append(("world-fixed" if sim.world_fixed else "riding on the stance frame")
+                    lines.append("riding on the stance frame"
                                  + (f", NEEDS THE LEGS (pelvis drop {-sim.z_offset:.2f} m)" if sim.z_offset < -1e-6
                                     else "") + f"   pelvis height {pos[2]:.2f} m")
+                    if goal_note:
+                        lines.append(goal_note)
                 text(img, lines)
                 legend = (["green: commanded, orange: actual (arrow velocity, arc turn rate)"] if legs else []) + \
                          (["arm goal: thick RGB frame; wrist: thin (x red, y green, z blue)"] if arms else [])

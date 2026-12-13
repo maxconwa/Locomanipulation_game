@@ -48,8 +48,12 @@ class GoalPool:
         self.pair_retries = int(sampler["pair_retries"])
         self.levels, self.max_drop = int(sampler["curriculum_levels"]), float(sampler["curriculum_drop"])
         self.z_low = float(sampler["goal_box_z_low"])
+        self.z_on_pinch = bool(sampler.get("z_on_pinch", False))
         self.drop = 0.0  # the last draw's pelvis drop (m)
         self._kin = arm_kinematics(torso_q=float(settings["default_joint_pos"][12]))
+        self._z_vals = ([self._kin.pinch_points(torch.tensor(p, dtype=self._kin.dtype), a)[:, 2].numpy()
+                         for a, p in enumerate(self.poses)]
+                        if self.z_on_pinch else [p[:, 2] for p in self.poses])
 
     def _lowest_drop(self, mask: int) -> float:
         bits = [i for i in range(len(self.drops)) if (mask >> i) & 1]
@@ -63,22 +67,27 @@ class GoalPool:
 
     def draw(self, rng: np.random.Generator, level: int = 1,
              where: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """(poses (2, 7), joints (2, 7)): a pool row per arm among the level's (z at least goal_box's lower bound less
+        """(poses (2, 7), joints): a pool row per arm among the level's (z at least goal_box's lower bound less
         f x curriculum_drop, reached at a drop no larger; f = (level - 1) / (levels - 1)), drawn again (pair_retries
         times) while the two arms' stored solutions collide with each other or share no drop the level allows; the
-        last draw is kept. self.drop: the pair's pelvis drop (the smallest common one). where: per arm a (rows,) bool
+        last draw is kept. joints: the rows' stored solutions, (15,) [torso, left 7, right 7] for a pool with the
+        torso unlocked (each row's torso angle averaged, as ArmTargetsCommand._combine_pool_q), else (2, 7). self.drop: the pair's pelvis drop (the smallest common one). where: per arm a (rows,) bool
         mask further limiting the rows (the videos' low and high goals; training has none)."""
         max_drop = (level - 1) / max(self.levels - 1, 1) * self.max_drop
         allowed = sum(1 << i for i, d in enumerate(self.drops) if d <= max_drop + 1e-6)
-        eligible = [np.flatnonzero((p[:, 2] >= self.z_low - max_drop - 1e-6) & ((m & allowed) != 0))
-                    for p, m in zip(self.poses, self.masks)]
+        eligible = [np.flatnonzero((z >= self.z_low - max_drop - 1e-6) & ((m & allowed) != 0))
+                    for z, m in zip(self._z_vals, self.masks)]
         if where is not None:
             eligible = [e[w[e]] for e, w in zip(eligible, where)]
             if not all(len(e) for e in eligible):
                 raise ValueError("no pool row is both the level's and where's")
         for _ in range(self.pair_retries + 1):
             rows = [int(e[rng.integers(len(e))]) for e in eligible]
-            q = np.stack([j[r] for j, r in zip(self.joints, rows)])
+            if self.joints[0].shape[1] == 8:
+                jl, jr = self.joints[0][rows[0]], self.joints[1][rows[1]]
+                q = np.concatenate([[0.5 * (jl[0] + jr[0])], jl[1:], jr[1:]])
+            else:
+                q = np.stack([j[r] for j, r in zip(self.joints, rows)])
             common = int(self.masks[0][rows[0]] & self.masks[1][rows[1]] & allowed)
             if common and not bool(self._kin.collides(torch.tensor(q)[None])[0]):
                 break
@@ -161,8 +170,7 @@ def fell(sim) -> bool:
 
 
 def wrist_errors(sim) -> tuple[np.ndarray, np.ndarray]:
-    """Each wrist's position (m) and rotation (rad) error against the arm command (the pelvis frame's, which the sim
-    keeps on a world-fixed goal as the pelvis moves: the true target)."""
+    """Each wrist's position (m) and rotation (rad) error against the arm command in the pelvis frame."""
     cur = sim.wrist_poses_b()
     pos = np.linalg.norm(sim.believed[:, :3] - cur[:, :3], axis=1)
     rot = np.array([2 * math.acos(min(1.0, abs(qmul(b[3:], qconj(c[3:]))[0]))) for b, c in zip(sim.believed, cur)])

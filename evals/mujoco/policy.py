@@ -23,6 +23,7 @@ ARMS_KEYS = ("arms", "arm_goals", "arm_goal_sampler", "arm_ik", "arm_residual_sc
 SHARED_KEYS = ("control_dt", "imu", "gait_period", "default_joint_pos", "command_filter_tau", "zero_cmd_eps",
                "clip_actions", "target_margin", "torque_headroom")
 ARM_JOINTS = range(13, 27)
+UPPER_JOINTS = range(12, 27)  # torso_joint and the arms: the arms agent's joints in a run with the torso unlocked
 
 
 class Recurrent:
@@ -74,10 +75,13 @@ def combined_settings(legs_export: str | Path | None, arms_export: str | Path | 
                          " both bodies live by:\n  " + "\n  ".join(diff))
     out = dict(legs, **{k: arms[k] for k in ARMS_KEYS})
     out["reward_share"] = {"legs": legs["reward_share"]["legs"], "arms": arms["reward_share"]["arms"]}
+    torso = bool(arms["arm_ik"]["solve"].get("use_torso", False))  # the arms agent drives torso_joint too
     for k in ("kp", "kd"):
         v = np.array(legs[k], float)
-        v[list(ARM_JOINTS)] = np.array(arms[k], float)[list(ARM_JOINTS)]
+        joints = list(UPPER_JOINTS if torso else ARM_JOINTS)
+        v[joints] = np.array(arms[k], float)[joints]
         out[k] = v.tolist()
+    owned = ("shoulder", "elbow", "wrist") + (("torso",) if torso else ())
     out["target_limits"] = dict(legs["target_limits"], **{name: rng for name, rng in arms["target_limits"].items()
-                                                          if any(s in name for s in ("shoulder", "elbow", "wrist"))})
+                                                          if any(s in name for s in owned)})
     return out

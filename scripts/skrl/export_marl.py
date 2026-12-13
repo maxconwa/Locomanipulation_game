@@ -154,7 +154,7 @@ else:
     ak = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ak)
     default_q = deploy_settings["default_joint_pos"]
-    use_torso = bool(arm_cmd.get("use_torso", True))
+    use_torso = bool(arm_cmd.get("use_torso", False))  # absent: a run from before the torso was unlocked
     kin = ak.ArmKinematics(arm_cmd["kinematics_urdf"], arm_cmd["kinematics_spheres"],
                            device="cpu", torso_q=float(default_q[12]))
     q_rest = torch.tensor(default_q[12:] if use_torso else default_q[13:], dtype=kin.dtype)

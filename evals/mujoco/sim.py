@@ -11,7 +11,9 @@ export.yaml over it):
                       within torque_headroom of the effort limit
     arms action       mdp.IKPostureArmAction: the trajectory to the arm command's joint solution, the gravity offset,
                       the pose-error integral, the integrated residual times arm_residual_scales and its latch
-                      (export.yaml arm_ik), with the same bounds
+                      (export.yaml arm_ik), with the same bounds. It drives the upper body: torso_joint and both arms
+                      (15 joints, one coupled solve) for a run that unlocked the torso (arm_ik.solve.use_torso), else
+                      the 14 arm joints with the torso held at its default angle
     PD                tau = kp (target - q) - kd qd, clipped to the effort limit (kp, kd from the export)
     velocity command  vel_cmd through the run's command_filter_tau low-pass; the gait clock stands under zero_cmd_eps
     arm command       mdp.ArmTargetsCommand for one robot: a wrist pose per arm in the pelvis frame, set by
@@ -211,6 +213,8 @@ def default_reward_share(settings: dict) -> dict:
 class MarlMujoco:
     """One H1-2 in MuJoCo driven by an export's actors (callables obs[None] -> action[None]) and its settings."""
 
+    ELBOW_GATE, ELBOW_SETTLE = 0.005, 2  # the elbow bias (elbows_out): m of wrist error it waits for; solve steps after
+
     # the training's observation noise: uniform +- on the gyro (the IMU model's per-sample noise after its low-pass),
     # on gravity (its quaternion's 0.05 deg per-step noise rotation) and on the joint angles; the joint speeds' is the
     # encoders' (joint_noise.py: Gaussian, its std growing with the speed; jvel scales it, 0 off)
@@ -257,8 +261,21 @@ class MarlMujoco:
         self._settle_steps = max(1, int(round(c["freeze"]["settle_s"] / self.policy_dt)))
         self.default = np.array(settings["default_joint_pos"], float)
         self._kin = arm_kinematics(assets, float(self.default[TORSO]))
-        self._solve_low = torch.tensor(c["solve"]["low"], dtype=torch.float64).view(2, 7)
-        self._solve_high = torch.tensor(c["solve"]["high"], dtype=torch.float64).view(2, 7)
+        # the joints the arms' base controller and residual drive, in the arms' action order: torso_joint and both
+        # arms ([torso, left 7, right 7]) for a run with the torso unlocked (ArmTargetsCommandCfg.use_torso), else the
+        # two arms with the torso held at its default angle
+        self.use_torso = bool(c["solve"].get("use_torso", False))
+        self.up_idx = np.arange(TORSO if self.use_torso else TORSO + 1, len(ALL_NAMES))
+        self.n_up = len(self.up_idx)
+        if len(c["solve"]["low"]) != self.n_up or len(self.arm_scale) != self.n_up:
+            raise ValueError(f"the export's arm solve limits ({len(c['solve']['low'])}) and residual scales"
+                             f" ({len(self.arm_scale)}) are not its {self.n_up} upper-body joints")
+        self._solve_low = self._kin_q(c["solve"]["low"])[0]
+        self._solve_high = self._kin_q(c["solve"]["high"])[0]
+        # m: an evaluation-only bias of the arm command's joint solution, never trained with (evals/mujoco/get_video.py
+        # sets it): > 0, each solve also moves the solution in the wrists' null space until each elbow is at least
+        # this far outward of its shoulder-wrist line (_elbows_out); 0: the training's solve exactly
+        self.elbows_out = 0.0
         tau = float(settings["command_filter_tau"])
         self.cmd_alpha = 1.0 - math.exp(-self.policy_dt / tau) if tau > 0 else None
         self.gait_period, self.zero_cmd_eps = float(settings["gait_period"]), float(settings["zero_cmd_eps"])
@@ -309,6 +326,7 @@ class MarlMujoco:
         self.s_gyro = m.sensor_adr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SENSOR, "imu_gyro")]
         self.foot_geoms = [set(np.nonzero(m.geom_bodyid == f)[0].tolist()) for f in self.feet]
         self.arm_cols = [self.vadr[13:20], self.vadr[20:27]]
+        self.up_cols = self.vadr[self.up_idx]
         self.actors = actors
         self.rest_b = np.array(settings["rest_pose"], float)
         self.rng = np.random.default_rng(0)
@@ -362,11 +380,11 @@ class MarlMujoco:
         clock at 0."""
         q = self.measured_q()
         self.applied = q.copy()
-        self.residual = np.zeros(14)        # the arms' integrated residual, action units
-        self.ik_q = q[self.arm_idx].copy()  # the arms' trajectory target, its own last value
-        self.traj_v = np.zeros(14)          # the trajectory's velocity (rad/s)
+        self.residual = np.zeros(self.n_up)  # the arms' integrated residual, action units (upper-body joints)
+        self.ik_q = q[self.up_idx].copy()   # the arms' trajectory target, its own last value
+        self.traj_v = np.zeros(self.n_up)   # the trajectory's velocity (rad/s)
         self.frozen, self.settled_steps = False, 0  # the residual's latch
-        self.integral = np.zeros(14)        # the pose error's integral (rad)
+        self.integral = np.zeros(self.n_up)  # the pose error's integral (rad)
         self.clear_arm_goal()
         self.vel_cmd = np.zeros(3)
         self.cmd_filtered = np.zeros(3)
@@ -381,75 +399,159 @@ class MarlMujoco:
         """No arm goal: each wrist's rest pose, its joint solution the default angles."""
         self.arm_mode = False
         self.believed = self.rest_b.copy()  # the command: (2, 7) wrist poses in the pelvis frame, x y z qw qx qy qz
-        self.goal_w = self.rest_b.copy()    # a world-fixed goal's poses in the world
-        self.world_flag = False             # this goal is fixed in the world while the velocity command is still
-        self.world_fixed = False            # the command is goal_w now
-        self.goal_v = self.rest_b.copy()    # a riding goal's poses in the stance frame
+        self.goal_v = self.rest_b.copy()    # the arm goal's poses in the stance frame
         self.z_offset = 0.0                 # minus the pelvis drop this goal needs (m)
-        self.seed_q = self.default[self.arm_idx].reshape(2, 7).copy()  # the command's joint solution
+        self.seed_q = self.default[self.up_idx].copy()  # the command's joint solution (upper-body joints, flat)
         self.seed_error = 0.0               # its wrist position error (m, the worse arm)
 
-    def set_arm_goal(self, poses_b: np.ndarray, start_q: np.ndarray | None = None, world_fixed: bool = False,
-                     drop: float = 0.0):
+    def targets_w(self) -> np.ndarray:
+        """(2, 7): the current arm targets in world (riding on the stance frame when arm_mode, else on the pelvis)."""
+        p, q = self.root()
+        if self.arm_mode:
+            return np.stack([apply(self.stance_pos(), yaw_only(q), b) for b in self.goal_v])
+        return np.stack([apply(p, q, b) for b in self.believed])
+
+    def set_arm_goal(self, poses_b: np.ndarray, start_q: np.ndarray | None = None, drop: float = 0.0):
         """An arm goal, as mdp.ArmTargetsCommand draws one: poses_b (2, 7), a wrist pose per arm (x y z qw qx qy qz)
         in the stance frame (the pelvis's position at stance_height over the ground) — the pelvis frame as it is when
-        the robot stands. world_fixed: the goal's world flag (it stays fixed in the world while the velocity command
-        is still, placed upright on the pelvis's heading, and rides on the stance frame while it walks); drop: the
-        pelvis drop (m) the goal needs, recorded as z_offset = -drop. Its joint solution: draw_iters
-        damped-least-squares iterations from start_q (2, 7; the goal pool's solution of its rows), or without start_q
-        from the best of the multi-start solve (ArmKinematics.solve_from_starts: a pose that is not a pool row), then
-        one step's update. The actors' observations change with the command: take them again (observations) before
-        the next step."""
+        the robot stands. drop: the pelvis drop (m) the goal needs, recorded as z_offset = -drop. Its joint solution:
+        draw_iters damped-least-squares iterations from start_q (the goal pool's solution of its rows: (15,)
+        [torso, left 7, right 7] with the torso unlocked, else (2, 7)), or
+        without start_q from the best of the multi-start solve (ArmKinematics.solve_from_starts: a pose that is not a
+        pool row), then one step's update. The actors' observations change with the command: take them again
+        (observations) before the next step."""
         c = self.arm_ik["solve"]
         poses_b = np.asarray(poses_b, float).reshape(2, 7)
         p, q = self.root()
-        self.arm_mode, self.world_flag = True, bool(world_fixed)
-        self.world_fixed = self.world_flag and self.still()
+        self.arm_mode = True
         self.z_offset = -float(drop)
         self.goal_v = np.stack([np.r_[b[:3], b[3:] / np.linalg.norm(b[3:])] for b in poses_b])
-        self.goal_w = np.stack([apply(self.stance_pos(), yaw_only(q), b) for b in self.goal_v])
-        self.believed = np.stack([relative(p, q, g) for g in self.goal_w])
+        targets = np.stack([apply(self.stance_pos(), yaw_only(q), b) for b in self.goal_v])
+        self.believed = np.stack([relative(p, q, g) for g in targets])
         if start_q is None:
             start, _ = self._kin.solve_from_starts(
-                torch.tensor(self.believed)[None], torch.tensor(self.default[self.arm_idx]).view(2, 7), self._solve_low,
+                torch.tensor(self.believed)[None], self._kin_q(self.default[self.up_idx])[0], self._solve_low,
                 self._solve_high, self._solve_generator, random_starts=c["random_starts"], damping=c["damping"],
                 rot_weight=c["rot_weight"])
             start_q = start[0].numpy()
-        self.seed_q = self._solve(np.asarray(start_q, float).reshape(2, 7), c["draw_iters"])
+        if self.elbows_out > 0.0:  # the evaluation-only bias: the goal's IK branch with the elbows out, chosen for
+            # the goal as reached, the pelvis upright and lowered by its drop (the pool's reach test)
+            at_drop = self.goal_v.copy()
+            at_drop[:, 2] += float(drop)
+            start_q = self._elbows_out_start(start_q, at_drop)
+        self.seed_q = self._solve(np.asarray(start_q, float).reshape(-1), c["draw_iters"])
         self._update_arm_command()
 
     def still(self) -> bool:
         """The velocity command the policies see is under the stand/walk gate."""
         return bool(np.linalg.norm(self.observed_cmd()) < self.zero_cmd_eps)
 
+    def _kin_q(self, q) -> torch.Tensor:
+        """Upper-body joint angles (flat, the arms' action order) as ArmKinematics takes them: (1, 15) with the torso
+        unlocked, else (1, 2, 7)."""
+        q = torch.as_tensor(np.asarray(q, float), dtype=torch.float64)
+        return q.view(1, 15) if self.use_torso else q.view(1, 2, 7)
+
     def _solve(self, start_q: np.ndarray, iters: int) -> np.ndarray:
-        """(2, 7): iters damped-least-squares iterations from start_q toward the command, inside the solve's limits."""
+        """(n_up,): iters damped-least-squares iterations from start_q (flat) toward the command, inside the solve's
+        limits (ArmTargetsCommand._solve: the coupled 15-DoF solve with the torso unlocked)."""
         c = self.arm_ik["solve"]
-        q = self._kin.solve(torch.tensor(self.believed)[None], torch.tensor(start_q)[None], self._solve_low,
-                            self._solve_high, iters=iters, damping=c["damping"], rot_weight=c["rot_weight"])
-        return q[0].numpy()
+        def solve(q, n):
+            return self._kin.solve(torch.tensor(self.believed)[None], self._kin_q(q), self._solve_low, self._solve_high,
+                                   iters=n, damping=c["damping"], rot_weight=c["rot_weight"])[0].numpy().reshape(-1)
+        if self.elbows_out <= 0.0:
+            return solve(start_q, iters)
+        # with the elbow bias: each iteration a solve step, then an elbow step once both wrists are within
+        # ELBOW_GATE of the command (the wrists first), then ELBOW_SETTLE solve steps on top
+        q = np.asarray(start_q, float)
+        for _ in range(iters):
+            q = solve(q, 1)
+            p, _ = self._kin._arm_links(self._kin_q(q))
+            if np.linalg.norm(p[0, :, 6].numpy() - self.believed[:, :3], axis=1).max() < self.ELBOW_GATE:
+                q = self._elbows_out(q, 1)
+        return solve(q, self.ELBOW_SETTLE)
+
+    ELBOW_STARTS, ELBOW_ITERS = 32, 60  # the elbow bias's branch choice: random starts, solve iterations
+
+    def _elbows_out_start(self, start_q, goal_b: np.ndarray) -> np.ndarray:
+        """The elbow bias's choice of IK branch for wrist poses goal_b (2, 7, pelvis frame): the solve (ELBOW_ITERS iterations) from start_q, the
+        default angles and ELBOW_STARTS random configurations in the solve's limits; among the solutions within 5 mm
+        and 5 deg of both wrists' goals with no self-collision, the one whose worse elbow is farthest out (a branch
+        the null-space push of _elbows_out cannot reach from a tucked-in one); none: the least pose error. Records
+        the choice's wrist position error (branch_error, m, the worse arm) and elbow offsets (branch_elbows)."""
+        c = self.arm_ik["solve"]
+        low, high = self._solve_low.numpy().reshape(-1), self._solve_high.numpy().reshape(-1)
+        starts = [self.default[self.up_idx]] + ([np.asarray(start_q, float).reshape(-1)] if start_q is not None else [])
+        u = torch.rand(self.ELBOW_STARTS, self.n_up, generator=self._solve_generator, dtype=torch.float64).numpy()
+        Q = np.vstack(starts + [low + (high - low) * u])
+        n = len(Q)
+        Qt = torch.as_tensor(Q, dtype=torch.float64)
+        Qt = Qt if self.use_torso else Qt.view(n, 2, 7)
+        goal = torch.as_tensor(np.asarray(goal_b, float))[None].expand(n, 2, 7)
+        q = self._kin.solve(goal, Qt, self._solve_low, self._solve_high, iters=self.ELBOW_ITERS, damping=c["damping"],
+                            rot_weight=c["rot_weight"])
+        p, R = self._kin._arm_links(q)
+        pos = (p[:, :, 6] - goal[..., :3]).norm(dim=-1).numpy()
+        rot = AK.rotation_error(AK.matrix_from_quat(goal[..., 3:]), R[:, :, 6]).norm(dim=-1).numpy()
+        ok = (pos < 0.005).all(1) & (rot < math.radians(5.0)).all(1) & ~self._kin.collides(q).numpy()
+        q = q.numpy().reshape(n, -1)
+        out = self._elbow_offsets_batch(torch.as_tensor(q) if self.use_torso else torch.as_tensor(q).view(n, 2, 7))
+        pick = (np.flatnonzero(ok)[out[ok].min(1).argmax()] if ok.any()
+                else int((pos + c["rot_weight"] * rot).sum(1).argmin()))
+        self.branch_error, self.branch_elbows = float(pos[pick].max()), out[pick]
+        return q[pick]
+
+    def elbow_offsets(self, q: np.ndarray) -> np.ndarray:
+        """(2,): each elbow's outward distance (m, +y for the left arm, -y for the right) from its shoulder-wrist line
+        at the upper-body angles q (flat), pelvis frame; negative: tucked in across the line."""
+        return self._elbow_offsets_batch(self._kin_q(q))[0]
+
+    def _elbow_offsets_batch(self, q: torch.Tensor) -> np.ndarray:
+        p, _ = self._kin._arm_links(q)
+        sh, el, wr = p[:, :, 0].numpy(), p[:, :, 3].numpy(), p[:, :, 6].numpy()
+        t = np.clip(((el - sh) * (wr - sh)).sum(-1) / np.maximum(((wr - sh) ** 2).sum(-1), 1e-12), 0.0, 1.0)[..., None]
+        return (el - (sh + t * (wr - sh)))[..., 1] * np.array([1.0, -1.0])
+
+    def _elbows_out(self, q: np.ndarray, iters: int, eps: float = 1e-6, max_step: float = 0.05) -> np.ndarray:
+        """iters Gauss-Newton steps on each elbow's shortfall from self.elbows_out (elbow_offsets), projected into the
+        null space of both wrists' pose (the solve's weighted 12-row Jacobian, damped): the wrists stay where the
+        solve put them (to first order; _solve interleaves a solve step after each), the elbows swing outward. Finite
+        differences on the URDF's kinematics, inside the solve's limits."""
+        c = self.arm_ik["solve"]
+        w = np.tile(np.r_[np.ones(3), np.full(3, c["rot_weight"])], 2)
+        low, high = self._solve_low.numpy().reshape(-1), self._solve_high.numpy().reshape(-1)
+        n = len(q)
+        for _ in range(iters):
+            batch = q[None] + eps * np.vstack([np.zeros(n), np.eye(n)])
+            qt = torch.as_tensor(batch, dtype=torch.float64)
+            qt = qt if self.use_torso else qt.view(n + 1, 2, 7)
+            short = self.elbows_out - self._elbow_offsets_batch(qt)  # (n + 1, 2)
+            r = np.maximum(short[0], 0.0)
+            if not r.any():
+                break
+            Jr = ((short[1:] - short[0]) / eps).T * (r > 0)[:, None]  # (2, n): d shortfall / dq, met elbows' rows 0
+            p, R = self._kin._arm_links(qt)
+            pos = p[:, :, 6].numpy()
+            rot = AK.rotation_error(R[1:, :, 6], R[:1, :, 6].expand(n, 2, 3, 3)).numpy()  # (n, 2, 3)
+            Jw = np.concatenate([np.concatenate([(pos[1:, a] - pos[0, a]) / eps, rot[:, a] / eps], axis=1)
+                                 for a in range(2)], axis=1).T * w[:, None]  # (12, n)
+            N = np.eye(n) - Jw.T @ np.linalg.solve(Jw @ Jw.T + 1e-4 * np.eye(12), Jw)
+            Jn = Jr @ N
+            dq = -Jn.T @ np.linalg.solve(Jn @ Jn.T + 1e-4 * np.eye(2), r)
+            q = np.clip(q + np.clip(dq, -max_step, max_step), low, high)
+        return q
 
     def _update_arm_command(self):
-        """One policy step of the arm command (ArmTargetsCommand._update_command): a flagged goal fixed in the world
-        while the velocity command is still, riding on the pelvis while it walks, re-anchored at each switch; then
-        the goal's joint solution step_iters iterations on, toward the command in the pelvis frame as it is now."""
+        """One policy step of the arm command (ArmTargetsCommand._update_command): re-express the stance-frame goal
+        into the current pelvis frame, then step its joint solution step_iters iterations toward it."""
         p, q = self.root()
-        if self.world_flag:
-            want = self.arm_mode and self.still()
-            if want and not self.world_fixed:  # anchored in the world where the riding goal is now
-                self.goal_w = np.stack([apply(self.stance_pos(), yaw_only(q), b) for b in self.goal_v])
-            if self.world_fixed and not want:  # riding on from where the world-fixed goal is now
-                self.goal_v = np.stack([relative(self.stance_pos(), yaw_only(q), g) for g in self.goal_w])
-            self.world_fixed = want
         self.seed_error = 0.0
         if not self.arm_mode:
             return
-        # the goal in the pelvis frame as it is now: world-fixed from the world, riding from the stance frame
-        targets = (self.goal_w if self.world_fixed else
-                   np.stack([apply(self.stance_pos(), yaw_only(q), b) for b in self.goal_v]))
+        targets = np.stack([apply(self.stance_pos(), yaw_only(q), b) for b in self.goal_v])
         self.believed = np.stack([relative(p, q, g) for g in targets])
         self.seed_q = self._solve(self.seed_q, self.arm_ik["solve"]["step_iters"])
-        wrists, _ = self._kin._arm_links(torch.tensor(self.seed_q)[None])
+        wrists, _ = self._kin._arm_links(self._kin_q(self.seed_q))
         self.seed_error = float(np.linalg.norm(wrists[0, :, 6].numpy() - self.believed[:, :3], axis=1).max())
 
     # -- kinematics in the pelvis frame, sensors
@@ -525,17 +627,18 @@ class MarlMujoco:
         clip = self.clip_actions
         a_legs, a_arms = np.clip(a_legs, -clip, clip), np.clip(a_arms, -clip, clip)
         self.applied[self.leg_idx] = self._bounded(self.default[self.leg_idx] + self.leg_scale * a_legs, self.leg_idx)
-        self.applied[TORSO] = self.default[TORSO]  # held at its default angle by its own actuator
-        idx = self.arm_idx
+        if not self.use_torso:
+            self.applied[TORSO] = self.default[TORSO]  # held at its default angle by its own actuator
+        idx = self.up_idx
         if self.arms_hold_zero:
-            self.applied[idx] = self._bounded(np.zeros(14), idx)
+            self.applied[idx] = self._bounded(np.zeros(self.n_up), idx)
             return
         # mdp.IKPostureArmAction.process_actions
         c = self.arm_ik
         if not self.frozen:
             r = c["residual_integrate"]
             self.residual = np.clip(self._residual_leak * self.residual + r["gain"] * a_arms, -r["clamp"], r["clamp"])
-        posture = np.clip(self.seed_q.reshape(14), self.lower[idx] + c["limit_margin"], self.upper[idx] - c["limit_margin"])
+        posture = np.clip(self.seed_q, self.lower[idx] + c["limit_margin"], self.upper[idx] - c["limit_margin"])
         self.ik_q = np.clip(self._synchronized_step(posture), self.lower[idx], self.upper[idx])
         # arrived: the trajectory at the posture, and the posture's wrists at the command (a goal within reach)
         arrived = bool(np.abs(self.ik_q - posture).max() < c["arrived_tol"] and self.seed_error < c["arrived_reach_tol"])
@@ -550,10 +653,27 @@ class MarlMujoco:
 
     def _update_integral(self, arrived: bool, R_pelvis: np.ndarray):
         """mdp.IKPostureArmAction._update_integral: leak the pose-error integral; where the trajectory has arrived,
-        add gain x each arm's weighted DLS step on its measured wrist's error; clamp."""
+        add gain x the weighted DLS step on the measured wrists' error (with the torso unlocked one coupled step over
+        both wrists' 12 rows and the 15 joints, torso_joint's column weighted by torso_integral_weight; else each
+        arm's own); clamp."""
         c = self.arm_ik["integral"]
         self.integral *= self._integral_leak
-        if arrived:
+        if arrived and self.use_torso:
+            m, d = self.m, self.d
+            cur = self.wrist_poses_b()
+            weight = np.tile(np.r_[np.ones(3), np.full(3, c["rot_weight"])], 2)
+            rows = []
+            for arm in range(2):
+                jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+                mujoco.mj_jacBodyCom(m, d, jacp, jacr, self.wrists[arm])
+                rows += [R_pelvis.T @ jacp[:, self.up_cols], R_pelvis.T @ jacr[:, self.up_cols]]
+            Jw = np.vstack(rows) * weight[:, None]
+            Jq = Jw.copy()
+            Jq[:, 0] *= c.get("torso_weight", 0.1)
+            err = np.concatenate([pose_error(self.believed[arm], cur[arm]) for arm in range(2)]) * weight
+            step = Jq.T @ np.linalg.solve(Jq @ Jw.T + c["damping"] ** 2 * np.eye(12), err)
+            self.integral += c["gain"] * step
+        elif arrived:
             m, d = self.m, self.d
             cur = self.wrist_poses_b()
             weight = np.r_[np.ones(3), np.full(3, c["rot_weight"])]
@@ -581,13 +701,14 @@ class MarlMujoco:
         self.frozen = self.frozen or self.settled_steps >= self._settle_steps
 
     def _synchronized_step(self, posture: np.ndarray) -> np.ndarray:
-        """mdp.IKPostureArmAction._synchronized_step: per arm, all joints along the straight line to the posture, the
-        fastest at trajectory_max_vel, slowed to stop there, the velocity changed by at most trajectory_max_acc."""
+        """mdp.IKPostureArmAction._synchronized_step: all joints of a group along the straight line to the posture,
+        the fastest at trajectory_max_vel, slowed to stop there, the velocity changed by at most trajectory_max_acc;
+        one group of all 15 upper-body joints with the torso unlocked, else one per arm."""
         c, dt = self.arm_ik, self.policy_dt
         vmax, amax = c["trajectory_max_vel"], c["trajectory_max_acc"]
         ik = self.ik_q.copy()
-        for arm in range(2):
-            sl = slice(7 * arm, 7 * arm + 7)
+        groups = [slice(0, self.n_up)] if self.use_torso else [slice(0, 7), slice(7, 14)]
+        for sl in groups:
             delta = posture[sl] - self.ik_q[sl]
             dist = max(np.abs(delta).max(), 1e-9)
             cap = min(vmax, math.sqrt(2.0 * amax * dist))
@@ -599,11 +720,12 @@ class MarlMujoco:
         return ik
 
     def _gravity_offset(self, R_pelvis: np.ndarray) -> np.ndarray:
-        """mdp.IKPostureArmAction._gravity_offset: (14,) minus each arm joint's gravity torque at the trajectory's
-        target (ArmKinematics.gravity_torques, gravity in the pelvis frame) over its kp."""
+        """mdp.IKPostureArmAction._gravity_offset: (n_up,) minus each upper-body joint's gravity torque at the
+        trajectory's target (ArmKinematics.gravity_torques, gravity in the pelvis frame; torso_joint's carries the
+        torso and both arms) over its kp."""
         gravity_b = torch.tensor(R_pelvis.T @ self.m.opt.gravity, dtype=torch.float64)[None]
-        tau = self._kin.gravity_torques(torch.tensor(self.ik_q, dtype=torch.float64).view(1, 2, 7), gravity_b)
-        return -tau.numpy().reshape(14) / self.kp[self.arm_idx]
+        tau = self._kin.gravity_torques(self._kin_q(self.ik_q), gravity_b)
+        return -tau.numpy().reshape(-1) / self.kp[self.up_idx]
 
     def physics_step(self):
         for _ in range(self.substeps):
@@ -671,11 +793,11 @@ class MarlMujoco:
 
         with torch.no_grad():
             if "whole" in self.actors:
-                a = act("whole", 26)
+                a = act("whole", 12 + self.n_up)
                 a_l, a_a = (a[:12] if "legs" in self.whole_drives else np.zeros(12),
-                            a[12:] if "arms" in self.whole_drives else np.zeros(14))
+                            a[12:] if "arms" in self.whole_drives else np.zeros(self.n_up))
             else:
-                a_l, a_a = act("legs", 12), act("arms", 14)
+                a_l, a_a = act("legs", 12), act("arms", self.n_up)
         self.process_actions(a_l, a_a)
         self.physics_step()
         self.steps += 1                    # the env's episode_length_buf counts the step before its observations

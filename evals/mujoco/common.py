@@ -78,8 +78,8 @@ def read_deploy_settings(run_dir: Path) -> dict:
       gait_period, zero_cmd_eps, command_ranges, command_filter_tau   the gait clock and the velocity command
       command_sampler             mdp.ModalVelocityCommand's draw (evals.common.legs_scorecard.sampled_program)
       arm_goals                   whether the run trained arm goals at all (arm_goal_prob > 0)
-      arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, world_frame_prob, the curriculum's
-                                  levels and height offsets and the wrist's up cone (the pool file is export_marl.py's)
+      arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, the curriculum's levels and height
+                                  offsets, and the wrist's up cone (the pool file is export_marl.py's)
       reward_share                per agent, the [low, high] its lambda was drawn from
       legs_obs_terms, arms_obs_terms   each actor's observation terms in order (whole_obs_terms for the whole-body
                                   agent's run)"""
@@ -118,7 +118,8 @@ def read_deploy_settings(run_dir: Path) -> dict:
         "arrived_reach_tol": float(arms["arrived_reach_tol"]),
         "integral": {"gain": float(arms["integral_gain"]), "leak_s": float(arms["integral_leak_s"]),
                      "clamp": float(arms["integral_clamp"]), "damping": float(arms["integral_damping"]),
-                     "rot_weight": float(arms["rot_weight"])},
+                     "rot_weight": float(arms["rot_weight"]),
+                     "torso_weight": float(arms.get("torso_integral_weight", 0.1))},
         "residual_integrate": {"gain": float(arms["residual_integrate_gain"]),
                                "leak_s": float(arms["residual_leak_s"]), "clamp": float(arms["residual_clamp"])},
         "freeze": {key: float(arms[f"freeze_{key}"]) for key in ("pos_tol", "rot_tol", "settle_s")},
@@ -128,12 +129,9 @@ def read_deploy_settings(run_dir: Path) -> dict:
                   "random_starts": int(arm_cmd["reach_random_starts"]),
                   "use_torso": bool(arm_cmd.get("use_torso", False))},
     }
-    sampler_keys = ("rel_standing_envs", "resampling_time_range", "stop_after_walk_prob", "stop_after_walk_speed",
-                    "unified_min_speed", "unified_move_time_range", "unified_stand_time_range",
-                    "unified_pose_target_max_s",
-                    # legacy checkpoints
-                    "pure_longitudinal_prob", "pure_longitudinal_speed", "pure_lateral_prob",
-                    "pure_lateral_speed", "pure_turn_prob", "pure_turn_speed", "stop_time_range")
+    sampler_keys = ("rel_standing_envs", "pure_longitudinal_prob", "pure_longitudinal_speed", "pure_lateral_prob",
+                    "pure_lateral_speed", "pure_turn_prob", "pure_turn_speed", "resampling_time_range",
+                    "stop_after_walk_prob", "stop_after_walk_speed", "stop_time_range")
 
     def ranges():
         return {axis: [float(v) for v in velocity["ranges"][axis]] for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_z")}
@@ -159,15 +157,15 @@ def read_deploy_settings(run_dir: Path) -> dict:
         "command_sampler": {"ranges": ranges(), **{key: plain(velocity[key]) for key in sampler_keys if key in velocity}},
         "arm_goals": float(arm_cmd["arm_goal_prob"]) > 0.0,
         "arm_goal_sampler": {
-            "world_frame_prob": float(arm_cmd["world_frame_prob"]),
             "curriculum_levels": int(arm_cmd["curriculum_levels"]),
             "curriculum_drop": float(arm_cmd["curriculum_drop"]),
             "goal_box_z_low": float(arm_cmd["unified_pinch_z"][0] if "unified_pinch_z" in arm_cmd
                                     else arm_cmd["goal_box"][2][0]),
+            "z_on_pinch": "unified_pinch_z" in arm_cmd,
             "stance_height": float(arm_cmd["stance_height"]),
             **({"pair_retries": int(arm_cmd["pair_retries"])} if "pair_retries" in arm_cmd else {}),
-            **({"wrist_up_cone_deg": float(arm_cmd["wrist_up_cone_deg"])}
-               if "wrist_up_cone_deg" in arm_cmd else {}),
+            "wrist_up_cone_deg": float(arm_cmd["wrist_up_cone_deg"] if "wrist_up_cone_deg" in arm_cmd
+                                       else arm_cmd.get("unified_roll_deg", 180.0)),
         },
         "reward_share": {agent: [float(v) for v in share[f"lambda_{agent}_range"]] for agent in share["agents"]},
         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
