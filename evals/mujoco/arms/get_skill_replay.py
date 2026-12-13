@@ -182,6 +182,15 @@ def skill_runs(path: str, controller: str, seq: str) -> list[str]:
     return names
 
 
+def hold_of(data, i: int) -> float:
+    """Goal i's recorded hold (send to the next send); a run's last goal has none: its settle, else its timeout."""
+    for key in ("hold", "settle", "timeout"):
+        v = float(data[key][i])
+        if np.isfinite(v):
+            return v
+    raise ValueError(f"goal {i}: no hold, settle or timeout")
+
+
 def skill_goals(path: str, run: str, controller: str, offsets: np.ndarray, all_goals: bool = False,
                 assumed_quat: str = "carry") -> list[dict]:
     """The real skills' goals of one run (module doc): per goal its wrist poses (2, 7) in the pelvis frame at the send
@@ -214,7 +223,7 @@ def skill_goals(path: str, run: str, controller: str, offsets: np.ndarray, all_g
             poses[a] = np.r_[data["pos_pelvis"][i, a] - R.reshape(3, 3) @ offsets[a], q]
         goals.append({"name": f"{int(data['goal_idx'][i])}:{data['phase'][i]}", "phase": str(data["phase"][i]),
                       "tag": tag, "frame": "pelvis", "poses": poses, "arms": arms,
-                      "hold_s": float(data["hold"][i]), "timeout_s": float(data["timeout"][i]),
+                      "hold_s": hold_of(data, i), "timeout_s": float(data["timeout"][i]),
                       "recorded_reached": bool(reached[i]), "quat_assumed": bool(not np.isfinite(quats[i]).all())})
     return goals
 
@@ -412,7 +421,7 @@ def summarize(episodes: list[list[dict]]) -> list[dict]:
         settled = [r["settle_s"] for r in run if r.get("settle_s") is not None]
         mean = lambda k: round(float(np.mean([r[k] for r in run if r.get(k) is not None])), 2) if run else None  # noqa: E731
         rows.append({
-            "goal": g, "hold_s": round(float(np.median([r["hold_s"] for r in recs])), 2), "episodes": len(recs),
+            "goal": g, "hold_s": round(float(np.nanmedian([r["hold_s"] for r in recs])), 2), "episodes": len(recs),
             "scored": len(run),
             **{k: v for c in REACH_CRITERIA for k, v in (
                 (f"reached_{c}", sum(bool(r.get(f"reached_{c}")) for r in recs)),
