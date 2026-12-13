@@ -189,8 +189,7 @@ def _standing(res: dict) -> str:
     if not res.get("other_policy"):
         return "Standing goals (pelvis pinned)"
     level = res.get("level")
-    fixed = any((res.get("per_goal") or {}).get("world_fixed") or [])  # scorecards from before the goals all rode
-    return ("Standing goals" + (f", {'world-fixed' if fixed else 'on the stance frame'} at goal level {level}" if level else "")
+    return ("Standing goals" + (f", on the stance frame at goal level {level}" if level else "")
             + " (the legs policy balancing)")
 
 

@@ -30,7 +30,7 @@ scorecard takes its Reference column from that file only, and only if its condit
 agent's is 0.5, or the nearest its run trained with. The lambdas are stamped into the conditions either way.
 
 Each scorecard's json also keeps every goal's record ("per_goal"; "walk"'s too), robot-major: its height (m above the
-ground, the offset included), its height offset and whether it needs the legs, whether it is world-fixed, its reached
+ground, the offset included), its height offset and whether it needs the legs, its reached
 flags (False with a fall) and whether the robot fell during it. CPU only.
 
 Writes logs/evals/<run>/mujoco/arms/scorecard_<N><conditions>.{json,md}, and the reference
@@ -78,7 +78,7 @@ def job(spec):
         rec = {"err": np.zeros((goals, steps, 2), np.float32), "rot": np.zeros((goals, steps, 2), np.float32),
                "pos": np.zeros((goals, steps, 2, 3), np.float32), "qd": np.zeros((goals, steps, 14), np.float32),
                "cmd": np.zeros((goals, steps, 3), np.float32), "vel": np.zeros((goals, steps, 3), np.float32),
-               "fell": np.zeros(goals, bool), "fixed": np.zeros(goals, bool),
+               "fell": np.zeros(goals, bool),
                "height": np.zeros(goals, np.float32), "offset": np.zeros(goals, np.float32)}
 
         def step():
@@ -101,7 +101,7 @@ def job(spec):
             sim.set_arm_goal(poses, joints, drop=pool.drop)
             obs = sim.observations()
             # the goal as drawn: both wrists' goal heights above the ground, averaged (the offset included)
-            rec["height"][g], rec["offset"][g], rec["fixed"][g] = sim.goal_w[:, 2].mean(), sim.z_offset, sim.world_fixed
+            rec["height"][g], rec["offset"][g] = sim.targets_w()[:, 2].mean(), sim.z_offset
             for k in range(steps):
                 if step():
                     rec["fell"][g] = True
@@ -187,7 +187,7 @@ def score_one(a, checkpoint: str):
         out["per_goal"] = {"height_m": rec["height"].ravel().round(4).tolist(),
                            "z_offset": rec["offset"].ravel().round(4).tolist(),
                            "needs_legs": (np.abs(rec["offset"]) > 1e-6).ravel().tolist(),
-                           "world_fixed": rec["fixed"].ravel().tolist(), **reached, "fell": rec["fell"].ravel().tolist()}
+                           **reached, "fell": rec["fell"].ravel().tolist()}
         return out
     res = phase(0)
     if coupled:

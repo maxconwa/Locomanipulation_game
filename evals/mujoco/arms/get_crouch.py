@@ -97,10 +97,10 @@ def job(spec):
             err.append(pos.mean())
             inside.append(bool((pos < POS_TOL).all() and (rot < ROT_TOL).all()))
         if fell:
-            rows.append((d, float(sim.goal_w[:, 2].mean()), start, np.nan, np.nan, False, True))
+            rows.append((d, float(sim.targets_w()[:, 2].mean()), start, np.nan, np.nan, False, True))
             continue
         run = np.convolve(np.asarray(inside, float), np.ones(held), mode="valid").max() if len(inside) >= held else 0.0
-        rows.append((d, float(sim.goal_w[:, 2].mean()), start, float(np.mean(z[-last:])),
+        rows.append((d, float(sim.targets_w()[:, 2].mean()), start, float(np.mean(z[-last:])),
                      float(np.mean(err[-last:])), bool(run >= held), False))
     return e, rows, sim.policy_dt
 

@@ -10,7 +10,7 @@ The run's own overrides are applied first (as the legs scorecard). Every goal is
 goals), held GOAL_S.
 
 Pinned (no --legs_checkpoint): LocoManip-ArmsOnly-v0, the pelvis pinned and the legs at their default pose; no goal
-curriculum and no world-fixed goals.
+curriculum.
 
 Coupled (--legs_checkpoint, `same`: this checkpoint's own legs): LocoManip-Marl-Paper-v0, the pelvis free and the legs
 policy running. Two phases of --goals goals each, each from a reset:
@@ -33,7 +33,7 @@ L, lambda_arms A; stamped into the conditions and the file name. It implies --le
 given. evals/isaac/reward_share_sweep.py runs v = 0, 0.5, 1.
 
 Each scorecard's json also keeps every goal's record ("per_goal"; "walk"'s too), env-major: its height (m above the
-ground, the offset included), its height offset and whether it needs the legs, whether it is world-fixed, its reached
+ground, the offset included), its height offset and whether it needs the legs, its reached
 flags (5 cm / 20 deg, 5 mm / 5 deg, 1 mm / 5 deg, the env's own; False with a fall) and whether its env reset during
 it; evals/isaac/arms/get_height_plot.py reads them.
 
@@ -167,7 +167,7 @@ def run_goals(base, runner, arm, robot, arm_joints, walk_cmds=None):
     pos = np.zeros((N, G, steps, 2, 3), np.float32)
     qd = np.zeros((N, G, steps, len(arm_joints)), np.float32)
     cmd, vel_rec = (np.zeros((N, G, steps, 3), np.float32) for _ in range(2))
-    reached, fell, fixed, needs_legs = (np.zeros((N, G), bool) for _ in range(4))
+    reached, fell, needs_legs = (np.zeros((N, G), bool) for _ in range(3))
     height, offset = (np.zeros((N, G), np.float32) for _ in range(2))
     vel = base.command_manager.get_term("base_velocity")
     obs, _ = base.reset()
@@ -197,7 +197,7 @@ def run_goals(base, runner, arm, robot, arm_joints, walk_cmds=None):
         arm._resample(ids)
         # the goal as drawn: both wrists' goal heights above the ground, averaged (the offset included)
         height[:, g] = (arm.targets_w()[..., 2].mean(dim=1) - ground_height(base)).cpu().numpy()
-        fixed[:, g], needs_legs[:, g] = arm.world_fixed.cpu().numpy(), arm.needs_legs.cpu().numpy()
+        needs_legs[:, g] = arm.needs_legs.cpu().numpy()
         offset[:, g] = arm.z_offset.cpu().numpy()
         for k in range(steps):
             fell[:, g] |= step(g).cpu().numpy()
@@ -221,7 +221,7 @@ def run_goals(base, runner, arm, robot, arm_joints, walk_cmds=None):
         res["legs_tracking"] = A.legs_tracking(cmd, vel_rec, fell, dt, base.cfg.gait_period)
     at = res.pop("per_goal_reached")
     res["per_goal"] = {"height_m": height.ravel().round(4).tolist(), "z_offset": offset.ravel().round(4).tolist(),
-                       "needs_legs": needs_legs.ravel().tolist(), "world_fixed": fixed.ravel().tolist(),
+                       "needs_legs": needs_legs.ravel().tolist(),
                        "reached": at["5cm_20deg"], "reached_5mm_5deg": at["5mm_5deg"],
                        "reached_1mm_5deg": at["1mm_5deg"], "env_reached": (reached & ~fell).ravel().tolist(),
                        "fell": fell.ravel().tolist()}
@@ -263,9 +263,9 @@ def main(env_cfg, agent_cfg: dict):
     arm_cfg.arm_goal_prob, arm_cfg.rest_goal_prob = 1.0, 0.0
     arm_cfg.resampling_time_range = (1.0e6, 1.0e6)
     if coupled:  # the standing phase: the goals ride on the stance frame, drawn at the pinned level
-        arm_cfg.world_frame_prob, arm_cfg.curriculum_fixed_level = 0.0, args_cli.level
+        arm_cfg.curriculum_fixed_level = args_cli.level
     else:
-        arm_cfg.world_frame_prob, arm_cfg.curriculum, arm_cfg.curriculum_fixed_level = 0.0, False, 0
+        arm_cfg.curriculum, arm_cfg.curriculum_fixed_level = False, 0
     arm_cfg.debug_vis = vel_cfg.debug_vis = False
     trained_command = vel_cfg.to_dict()  # the distribution the walking phase's commands are drawn from
     # the velocity term holds a zero command; the walking phase writes its own every step
@@ -288,8 +288,6 @@ def main(env_cfg, agent_cfg: dict):
         if coupled:
             rng = np.random.default_rng(args_cli.seed)
             walk = L.walking_commands(base.num_envs * args_cli.goals, rng, trained_command)
-            # no world flag: a goal rides on the stance frame even where a fall's reset zeroes the command for a moment
-            arm.cfg.world_frame_prob = 0.0
             res["walk"] = run_goals(base, runner, arm, robot, arm_joints, walk.reshape(base.num_envs, args_cli.goals, 3))
     log_std = runner.agent.policies["arms"].log_std_parameter.detach()
     res.update(

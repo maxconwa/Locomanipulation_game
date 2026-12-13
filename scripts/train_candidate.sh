@@ -5,7 +5,7 @@
 #     legs  the scripted commands at the last checkpoint and at MID, and at the last checkpoint the commands drawn from
 #           the training distribution (--training_commands); the arms at rest
 #     arms  at the last checkpoint with the run's own legs (--legs_checkpoint same): the base controller alone as the
-#           reference (--ik_only), then the policy; standing on world-fixed goals at the goal curriculum's last level,
+#           reference (--ik_only), then the policy; standing on stance-frame goals at the goal curriculum's last level,
 #           and walking
 #   the deploy gate (evals/deploy/gate.py, thresholds in evals/deploy/gate.yaml): parity on the GPU in line (with
 #     GOLEM_RUN=1 also the run in GOLEM's RoboCasa sim: docker, GPU), then on the CPU, while the next seed trains,

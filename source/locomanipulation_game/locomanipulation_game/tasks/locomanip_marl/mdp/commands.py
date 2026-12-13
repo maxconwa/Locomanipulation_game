@@ -1,14 +1,14 @@
 """Commands for the two-agent task: the legs' velocity command, the arms' wrist-pose goals and the reward-share weights.
 
 The three run side by side on their own timers: the velocity command (ModalVelocityCommand) never waits for an arm
-goal, and an arm goal (ArmTargetsCommand) rides along with the pelvis at its height over the ground whatever the legs
-do, or stays fixed in the world while the velocity command is still. Every arm command is a pose in the pelvis frame:
-what the policies see.
+goal, and an arm goal (ArmTargetsCommand) rides along with the pelvis on the stance frame at its height over the
+ground whatever the legs do. Every arm command is a pose in the pelvis frame: what the policies see.
 """
 
 from __future__ import annotations
 
 import math
+import os
 import torch
 from collections.abc import Sequence
 from dataclasses import MISSING
@@ -31,7 +31,7 @@ from isaaclab.utils.math import (
 from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
 
 from ..terrain import ground_height
-from .arm_kinematics import ArmKinematics, matrix_from_quat, rotation_error
+from .arm_kinematics import ArmKinematics
 from .legs_rewards import standing_command
 
 if TYPE_CHECKING:
@@ -79,13 +79,16 @@ def _add_weighted_mean(extras: dict, key: str, total: torch.Tensor, count: torch
 
 
 class ModalVelocityCommand(UniformVelocityCommand):
-    """Unified continuous velocity command, low-passed, with tracking-kernel curriculum, tracking metrics, and pose target.
+    """UniformVelocityCommand drawn in the paper's modes, low-passed, with tracking-kernel curriculum, tracking
+    metrics, and optional standing pose target.
 
-    **Unified sampler.** A resample is a stand (zero command) with probability rel_standing_envs, or with probability
-    stop_after_walk_prob when following a walk (ending norm > stop_after_walk_speed), held for a log-uniform duration
-    in unified_stand_time_range. Otherwise it is a moving command over a uniformly chosen non-empty subset of
-    {vx, vy, wz} (1-, 2-, or 3-axis), with each active axis's magnitude drawn log-uniformly from unified_min_speed to
-    cfg.ranges (random sign) and held for a log-uniform duration in unified_move_time_range.
+    **Modes.** A resample is a stand (zero command) with probability rel_standing_envs. A moving command is, with
+    probability pure_longitudinal_prob, a walk forward or backward (|vx| in pure_longitudinal_speed), with
+    pure_lateral_prob a sideways walk (|vy| in pure_lateral_speed), with pure_turn_prob a turn in place (|yaw rate|
+    in pure_turn_speed), each with a random sign, and otherwise uniform over cfg.ranges on all three axes.
+
+    **Stops.** A resample that follows a walk (the ending raw command's norm over vx, vy, wz above
+    stop_after_walk_speed) is, with probability stop_after_walk_prob, a stand held for stop_time_range s.
 
     **Filter.** `command`, what the observations, the tracking rewards, the gait clock and the metrics read, is the
     sampled command vel_command_b through a first-order low-pass with time constant command_filter_tau (sport mode's
@@ -94,10 +97,9 @@ class ModalVelocityCommand(UniformVelocityCommand):
     **Window & kernels.** The pelvis velocity (vx, vy, wz) and the command are each averaged over the last gait cycle
     (gait_period). The tracking rewards read lin_vel_std and ang_vel_std, narrowed by _judge_kernels.
 
-    **Pose target.** With pose_target, every stand and every short moving command (duration <=
-    unified_pose_target_max_s) carries a virtual target for the pelvis's horizontal pose (x, y, yaw in world): the
-    pelvis's pose at the command's first step, advanced every step by the low-passed command integrated in the target's
-    own heading. pose_target_error() gives the pelvis's distance and yaw error to it.
+    **Pose target.** With pose_target, every stand carries a virtual target for the pelvis's horizontal pose (x, y,
+    yaw in world): the pelvis's pose at the command's first step, advanced every step by the low-passed command
+    integrated in the target's own heading. pose_target_error() gives the pelvis's distance and yaw error to it.
     """
 
     cfg: ModalVelocityCommandCfg
@@ -136,14 +138,13 @@ class ModalVelocityCommand(UniformVelocityCommand):
         # -- modes: 0 walk, 1 stand
         self.mode = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self.after_walk = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)  # a stand following a walk
-        self._cmd_duration = zeros()  # s: sampled duration of the current command (for short-move pose-target gating)
         self.drawn = {"walk": 0, "stand": 0}
         # -- the pose target (x, y, yaw, world), the pose at the command's start, set at its first step (fresh)
         self.pose_target = torch.zeros(self.num_envs, 3, device=self.device)
         self.pose_start = torch.zeros(self.num_envs, 3, device=self.device)
         self._pose_fresh = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
-        self._pose_sums = {key: zeros() for key in ("short_n", "short_pos", "short_yaw", "stand_n",
-                                                     "stand_pos", "stand_yaw", "walkstop_n", "walkstop_travel")}
+        self._pose_sums = {key: zeros() for key in ("stand_n", "stand_pos", "stand_yaw",
+                                                     "walkstop_n", "walkstop_travel")}
 
     @property
     def command(self) -> torch.Tensor:
@@ -210,30 +211,21 @@ class ModalVelocityCommand(UniformVelocityCommand):
 
     def pose_target_error(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Per env the pelvis's horizontal distance (m) and absolute yaw error (rad) to the pose target, and whether
-        the target applies (pose_target on a stand or short move <= unified_pose_target_max_s)."""
+        the target applies (pose_target on a stand command)."""
         pose = self.pelvis_pose()
         dist = torch.norm(pose[:, :2] - self.pose_target[:, :2], dim=1)
         yaw = torch.atan2(torch.sin(pose[:, 2] - self.pose_target[:, 2]), torch.cos(pose[:, 2] - self.pose_target[:, 2]))
-        if not self.cfg.pose_target:
-            active = torch.zeros_like(self._pose_fresh)
-        else:
-            short_move = (self.mode == 0) & (self._cmd_duration <= self.cfg.unified_pose_target_max_s)
-            active = ((self.mode == 1) | short_move) & ~self._pose_fresh
+        active = (self.mode == 1) & ~self._pose_fresh if self.cfg.pose_target else torch.zeros_like(self._pose_fresh)
         return dist, yaw.abs(), active
 
     def _judge_pose_targets(self, ids: torch.Tensor):
-        """At the timer's end of the commands of ids: a short move's final error, a stand's drift, and a
-        stand-after-walk's travel, added to the episode sums."""
+        """At the timer's end of the commands of ids: a stand's drift and a stand-after-walk's travel."""
         if not self.cfg.pose_target or len(ids) == 0:
             return
         dist, yaw, active = self.pose_target_error()
         dist, yaw, active = dist[ids], yaw[ids], active[ids]
-        mode, sums = self.mode[ids], self._pose_sums
-        short = (active & (mode == 0)).float()
-        stand = (active & (mode == 1)).float()
-        sums["short_n"][ids] += short
-        sums["short_pos"][ids] += dist * short
-        sums["short_yaw"][ids] += yaw * short
+        sums = self._pose_sums
+        stand = (active & (self.mode[ids] == 1)).float()
         sums["stand_n"][ids] += stand
         sums["stand_pos"][ids] += dist * stand
         sums["stand_yaw"][ids] += yaw * stand
@@ -249,56 +241,41 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.is_standing_env[env_ids] = True
         self.mode[env_ids] = 1
 
-    def _log_uniform(self, n: int, lo: float, hi: float) -> torch.Tensor:
-        """Return n log-uniform samples in [lo, hi] (or constant lo if lo == hi)."""
-        if hi <= lo:
-            return torch.full((n,), float(lo), device=self.device)
-        return lo * (hi / lo) ** torch.rand(n, device=self.device)
-
     def _resample_command(self, env_ids: Sequence[int]):
         all_ids = torch.as_tensor(env_ids, device=self.device)
         self._judge_pose_targets(all_ids)
         self._end_segments(all_ids)
         self._since_cmd[env_ids] = 0.0
         walked = self.vel_command_b[all_ids].norm(dim=1) > self.cfg.stop_after_walk_speed  # the command ending now
-        cfg, n, dev = self.cfg, len(all_ids), self.device
-        stand = torch.rand(n, device=dev) < cfg.rel_standing_envs
-        stop_after = walked & (torch.rand(n, device=dev) < cfg.stop_after_walk_prob)
-        is_stand = stand | stop_after
-        self.is_standing_env[all_ids] = is_stand
+        super()._resample_command(env_ids)  # uniform over the ranges; the standing share
+        cfg = self.cfg
+        ids = all_ids[~self.is_standing_env[all_ids]]
+        u = torch.rand(len(ids), device=self.device)
+        edge = 0.0
+        for axis, prob, speed in ((0, cfg.pure_longitudinal_prob, cfg.pure_longitudinal_speed),
+                                  (1, cfg.pure_lateral_prob, cfg.pure_lateral_speed),
+                                  (2, cfg.pure_turn_prob, cfg.pure_turn_speed)):
+            sub = ids[(u >= edge) & (u < edge + prob)]
+            edge += prob
+            if len(sub) == 0:
+                continue
+            sign = torch.where(torch.rand(len(sub), device=self.device) < 0.5, -1.0, 1.0)
+            self.vel_command_b[sub] = 0.0
+            self.vel_command_b[sub, axis] = sign * torch.empty(len(sub), device=self.device).uniform_(*speed)
+        if cfg.stop_after_walk_prob > 0.0:
+            stop = all_ids[walked & (torch.rand(len(all_ids), device=self.device) < cfg.stop_after_walk_prob)]
+            if len(stop) > 0:
+                self.is_standing_env[stop] = True
+                self.vel_command_b[stop] = 0.0
+                self.time_left[stop] = torch.empty(len(stop), device=self.device).uniform_(*cfg.stop_time_range)
+                self.stops_after_walk += len(stop)
+        is_stand = self.is_standing_env[all_ids]
         self.mode[all_ids] = is_stand.long()
         self.after_walk[all_ids] = walked & is_stand
-        self.stops_after_walk += int(stop_after.sum())
-
-        stand_ids = all_ids[is_stand]
-        if len(stand_ids) > 0:
-            self.vel_command_b[stand_ids] = 0.0
-            dur_s = self._log_uniform(len(stand_ids), *cfg.unified_stand_time_range)
-            self.time_left[stand_ids] = dur_s
-            self._cmd_duration[stand_ids] = dur_s
-
-        move_ids = all_ids[~is_stand]
-        m = len(move_ids)
-        if m > 0:
-            # uniform over all 7 non-empty subsets of {vx, vy, wz}: 1-axis (step), 2-axis (Nav2 curves), 3-axis (omni)
-            bits = torch.randint(1, 8, (m, 1), device=dev)
-            axes = ((bits >> torch.arange(3, device=dev)) & 1).bool()
-            r = cfg.ranges
-            r_lo = torch.tensor([r.lin_vel_x[0], r.lin_vel_y[0], r.ang_vel_z[0]], device=dev)
-            r_hi = torch.tensor([r.lin_vel_x[1], r.lin_vel_y[1], r.ang_vel_z[1]], device=dev)
-            hi = torch.maximum(r_lo.abs(), r_hi.abs())
-            lo = torch.minimum(torch.tensor(cfg.unified_min_speed, device=dev), hi)
-            mag = lo * (hi / lo.clamp(min=1e-6)) ** torch.rand(m, 3, device=dev)
-            sign = torch.where(torch.rand(m, 3, device=dev) < 0.5, -1.0, 1.0)
-            vel = torch.maximum(torch.minimum(mag * sign, r_hi), r_lo) * axes.float()
-            self.vel_command_b[move_ids] = vel
-            dur_m = self._log_uniform(m, *cfg.unified_move_time_range)
-            self.time_left[move_ids] = dur_m
-            self._cmd_duration[move_ids] = dur_m
-
         self._pose_fresh[all_ids] = True
-        self.drawn["stand"] += len(stand_ids)
-        self.drawn["walk"] += m
+        n_stand = int(is_stand.sum())
+        self.drawn["stand"] += n_stand
+        self.drawn["walk"] += len(all_ids) - n_stand
 
     def _update_command(self):
         super()._update_command()
@@ -353,8 +330,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self._add_sport_samples(vel_mean)
 
     def _add_sport_samples(self, vel: torch.Tensor):
-        """One step's tracking-metric samples (the class docstring's Tracking metrics) from vel, the cycle-mean
-        velocity, and the cycle-mean command."""
+        """One step's tracking-metric samples from vel (cycle-mean velocity) and cycle-mean command."""
         cfg, env = self.cfg, self._env
         step = env.common_step_counter
         cmd = self._cmd_samples.sum(dim=1) / self._count.clamp(min=1.0).unsqueeze(-1)
@@ -416,8 +392,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
         extras["stops_after_walk"] = float(self.stops_after_walk)  # since the start (stop_after_walk_prob)
         if self.cfg.pose_target:
             sums = self._pose_sums
-            for key, n in (("short_pos", "short_n"), ("short_yaw", "short_n"),
-                           ("stand_pos", "stand_n"), ("stand_yaw", "stand_n"), ("walkstop_travel", "walkstop_n")):
+            for key, n in (("stand_pos", "stand_n"), ("stand_yaw", "stand_n"), ("walkstop_travel", "walkstop_n")):
                 _add_weighted_mean(extras, f"pose_{key}", sums[key][ids], sums[n][ids])
             for total in sums.values():
                 total[ids] = 0.0
@@ -438,10 +413,20 @@ class ModalVelocityCommand(UniformVelocityCommand):
 @configclass
 class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     class_type: type = ModalVelocityCommand
-    stop_after_walk_prob: float = 0.5
-    """Probability that a resample following a walk is a stand."""
+    pure_longitudinal_prob: float = 0.0
+    pure_longitudinal_speed: tuple[float, float] = (0.1, 0.3)  # m/s
+    pure_lateral_prob: float = 0.0
+    pure_lateral_speed: tuple[float, float] = (0.1, 0.2)       # m/s
+    pure_turn_prob: float = 0.0
+    pure_turn_speed: tuple[float, float] = (0.2, 0.5)          # rad/s
+    """Shares of the moving commands that are a walk along x, a walk along y or a turn in place, and each one's
+    speed range (random sign); the rest are uniform over the ranges."""
+    stop_after_walk_prob: float = 0.0
+    """Probability that a resample following a walk is a stand held for stop_time_range (the class doc)."""
     stop_after_walk_speed: float = 0.03
     """The norm over (vx, vy, wz) of the ending command above which it was a walk (the env's stand/walk gate)."""
+    stop_time_range: tuple[float, float] = (5.0, 10.0)
+    """s a stop after a walk is held."""
     min_cos_speed: float = 0.1
     """The commanded |v_xy| (m/s) from which a step counts for nav_cos_vel_xy and a segment is judged for the linear
     kernel, and the commanded |w_z| (rad/s) from which a segment is judged for the yaw kernel."""
@@ -464,33 +449,44 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     """A sample from each env every this many steps (staggered over the envs)."""
     sport_settle_s: float = 1.0
     """s: left out after a resample or reset."""
-    # -- unified non-branching velocity distribution (covers /skill/step, Nav2, and paper ranges continuously)
-    unified_min_speed: tuple[float, float, float] = (0.05, 0.05, 0.08)
-    """Smallest active-axis speed (m/s, m/s, rad/s) of the unified log-uniform velocity draw."""
-    unified_move_time_range: tuple[float, float] = (0.3, 10.0)
-    """s: moving command duration drawn log-uniformly (0.3-1 s step moves through 3-10 s Nav2 walks)."""
-    unified_stand_time_range: tuple[float, float] = (1.5, 60.0)
-    """s: stand duration drawn log-uniformly (1.5-4 s post-step settles through 20-60 s stands)."""
-    unified_pose_target_max_s: float = 3.0
-    """s: moving commands at or below this duration also carry the integrated pose target (alongside all stands)."""
     pose_target: bool = True
-    """The integrated horizontal pose target of stands and short moves (mdp.pose_target_exp / pose_target_linear)."""
+    """The integrated horizontal pose target of stand commands (mdp.pose_target_exp / pose_target_linear)."""
 
 
 class ArmTargetsCommand(CommandTerm):
-    """Per env, a wrist pose per arm in the pelvis frame: an arm goal sampled online with live IK, or each wrist's rest pose.
+    """Per env, a wrist pose per arm in the pelvis frame: an arm goal riding on the stance frame, or each wrist's rest
+    pose.
 
     **Events.** Reset or the timer running out. Once goals are drawn (goals_drawn: from the start with
     warm_start_goals, else once goals_enabled, which the env sets when its warm start ends), the next command is an
-    arm goal with probability arm_goal_prob, lasting a log-uniform duration in unified_goal_time_range; otherwise each
-    wrist's rest pose (the wrist pose at the default joint angles) for rest_time_range.
+    arm goal with probability arm_goal_prob, lasting resampling_time_range; otherwise each wrist's rest pose (the
+    wrist pose at the default joint angles) for rest_time_range. The velocity command runs on its own timer: the
+    robot may be asked to reach while it walks.
 
-    **Online goals (no pose table).** Goals are drawn directly on the fly in the unified continuous workspace
-    (unified_pinch_x/y/z, unified_pitch_deg, unified_heading_deg, full roll) via batched FK + collision filtering
-    (ArmKinematics.sample_fresh_online / sample_one_arm_online) and local Cartesian perturbations for sequence steps
-    (ArmKinematics.propose_sequence_step). With curriculum, levels 1 to curriculum_levels open crouch pelvis drops up
-    to curriculum_drop. Every drawn goal solves 15-DoF torso-centered IK (draw_solve_iters), and every policy step
-    re-solves IK into the current pelvis frame (step_solve_iters).
+    **Goals (paper rejection sampling on the expanded unified pose & orientation range).** Each arm's goal is drawn by
+    rejection sampling (ArmKinematics.sample_reachable with ArmKinematics.propose_unified): the pinch point uniform in
+    (unified_pinch_x, unified_pinch_y, unified_pinch_z) (stance frame, y mirrored for the right arm) with its lower z
+    bound curriculum_drop lower, approach pitch in unified_pitch_deg, heading in [-unified_heading_deg,
+    +unified_heading_deg], and roll in [-unified_roll_deg, +unified_roll_deg], kept when 15-DoF damped least squares
+    from the rest pose or one of reach_random_starts random configurations reaches it, with the pelvis lowered by one
+    of the drops 0, drop_step, ... curriculum_drop, within reach_check_pos_tol / reach_check_rot_tol inside the joint
+    limits (the soft limits less joint_range_margin) without self-collision; each row keeps the mask of the drops it
+    is reached at. The kept poses are a pool of pool_size per arm, built once per run and saved to
+    <log_dir>/<pool_file>; a goal is one pool row per arm among the level's (the goal curriculum), drawn again
+    (pair_retries times) while the two arms' solutions collide with each other or the two share no drop the level
+    allows. The pair's smallest common drop is the crouch it needs (needs_legs, z_offset = minus it). With
+    rest_goal_prob, that share of arm goals is the rest pose.
+
+    **Goal heights.** Every non-rest arm goal rides on the stance frame: the pelvis's horizontal position at
+    stance_height over the ground, upright, with its x axis along the pelvis's heading. The legs lowering the pelvis
+    bring a low goal within reach, and the pelvis's roll and pitch do not move it. Rest poses ride on the pelvis
+    itself. Each step believed_b is the goal re-expressed in the current pelvis frame.
+
+    **Joint solution.** seed_q holds, per env, the 15-DoF upper-body joint angles the arms' base controller steers to
+    (mdp.IKPostureArmAction): coupled damped least squares on the URDF's kinematics toward the command in the current
+    pelvis frame, draw_solve_iters iterations when a goal is drawn (from the rejection sampling's solution of its pool
+    rows) and step_solve_iters at every step after (from the last step's). seed_error is the solution's wrist position
+    error (m, the worse arm). Rest poses' solution is the default angles.
     """
 
     cfg: ArmTargetsCommandCfg
@@ -511,10 +507,7 @@ class ArmTargetsCommand(CommandTerm):
         self.arm_mode = flags()
         self.believed_b = torch.zeros(shape, device=self.device)  # the command, pelvis frame
         self.believed_b[..., 3] = 1.0
-        self.goal_w = self.believed_b.clone()  # the world-fixed goal in world
-        self.goal_v = self.believed_b.clone()  # a riding goal, in the stance frame (_stance_frame)
-        self.world_flag = flags()  # this goal is world-fixed while the velocity command is still (hidden)
-        self.world_fixed = flags()  # this env's command is goal_w now
+        self.goal_v = self.believed_b.clone()  # the arm goal, in the stance frame (_stance_frame)
         self.seed_error = zeros()  # the joint solution's wrist position error (m, the worse arm)
         self.held = flags()  # wait_for_release: the rest pose held until the gantry lets go
         self.rest_goal = flags()  # this arm goal is the rest pose
@@ -533,14 +526,6 @@ class ArmTargetsCommand(CommandTerm):
         self._cur_n = torch.zeros(4, device=self.device)  # finished goals: all, needs_legs, the rest, standing
         self._cur_hit = torch.zeros(4, device=self.device)
         self._cur_log: dict[str, float] = {}
-        # -- continuing goals (sequences, one-arm moves, world-fixed anchor) and draw counters
-        self.has_goal = flags()
-        self.chain = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
-        self.anchor_pos = torch.zeros(self.num_envs, 3, device=self.device)
-        self.anchor_quat = torch.zeros(self.num_envs, 4, device=self.device)
-        self.anchor_quat[:, 0] = 1.0
-        self.drawn = {key: 0 for key in ("goals", "rest", "moved_arms", "sequence", "one_arm", "world_flag")}
-        self._fixed_steps, self._goal_steps_all = zeros(), zeros()
 
         # each arm goal's closest approach (mean of both wrists' position error, m)
         self.goal_best_error = torch.full((self.num_envs,), float("inf"), device=self.device)
@@ -573,22 +558,28 @@ class ArmTargetsCommand(CommandTerm):
         self._solve_low = limits[:, 0] + cfg.joint_range_margin
         self._solve_high = limits[:, 1] - cfg.joint_range_margin
         self.seed_q = self._default_arm_q.unsqueeze(0).repeat(self.num_envs, 1)  # (N, 15)
-        if bool(self._kin.collides(self._default_arm_q.to(self._kin.dtype).unsqueeze(0))[0]):
-            raise RuntimeError("the rest pose reads as a self-collision: the collision spheres are wrong")
-        self.rest_pose_b: torch.Tensor = self._kin.rest_pose(self._default_arm_q).to(self.believed_b.dtype)
-        self._generator = torch.Generator(device=self.device)
-        self._generator.manual_seed(int(getattr(env.cfg, "seed", None) or 0))
+
+        pool = self._load_or_build_pool(env)
+        self._pool_poses: list[torch.Tensor] = pool["poses"]  # per arm (pool_size, 7), stance frame
+        self._pool_joints: list[torch.Tensor] = pool["joints"]  # per arm (pool_size, 8): [torso, 7 arm joints]
+        self.rest_pose_b: torch.Tensor = pool["rest_pose"].to(self.believed_b.dtype)  # (num_arms, 7)
+        self._pool_masks: list[torch.Tensor] = pool["masks"]  # per arm (pool_size,): bit i, reached at drops[i]
+        self._pool_pinch_z: list[torch.Tensor] = [
+            self._kin.pinch_points(p.to(self._kin.dtype), a)[:, 2] for a, p in enumerate(self._pool_poses)
+        ]
+        self._drops = torch.as_tensor(pool["drops"], dtype=torch.float32, device=self.device)
+        self._eligible: tuple[int, list[torch.Tensor], int] | None = None  # (level, rows per arm, allowed drop bits)
 
     def __str__(self) -> str:
         cfg = self.cfg
-        msg = "ArmTargetsCommand (online IK, no pose table):\n"
+        msg = "ArmTargetsCommand (stance frame, rejection-sampled pool):\n"
         msg += f"\tBodies: {cfg.body_names}\n"
         msg += f"\tArm goal probability once enabled: {cfg.arm_goal_prob}, rest poses {cfg.rest_time_range} s\n"
-        msg += (f"\tUnified pinch box (stance frame): x={cfg.unified_pinch_x}, y={cfg.unified_pinch_y}, "
+        msg += (f"\tPinch box (stance frame): x={cfg.unified_pinch_x}, y={cfg.unified_pinch_y}, "
                 f"z={cfg.unified_pinch_z} (drop up to {cfg.curriculum_drop} m), pitch={cfg.unified_pitch_deg} deg, "
-                f"heading=+-{cfg.unified_heading_deg} deg\n")
-        msg += (f"\tDurations {cfg.unified_goal_time_range} s, sequence {cfg.sequence_prob}, "
-                f"one-arm {cfg.one_arm_prob}, world-fixed {cfg.world_frame_prob}\n")
+                f"heading=+-{cfg.unified_heading_deg} deg, roll=+-{cfg.unified_roll_deg} deg\n")
+        msg += (f"\tPool: {[len(p) for p in self._pool_poses]} reachable poses per arm, pelvis drops "
+                f"{[round(d, 3) for d in self._drops.tolist()]} m\n")
         return msg
 
     @property
@@ -601,13 +592,13 @@ class ArmTargetsCommand(CommandTerm):
     """
 
     def targets_w(self) -> torch.Tensor:
-        """The targets in world, (num_envs, num_arms, 7): a world-fixed goal's world pose; a riding arm goal on the
-        stance frame; rest poses on the pelvis."""
+        """The targets in world, (num_envs, num_arms, 7): an arm goal riding on the stance frame; rest poses on the
+        pelvis."""
         root_pos, root_quat = self.robot.data.root_pos_w, self.robot.data.root_quat_w
         on_pelvis = _apply(root_pos, root_quat, self.believed_b)
         riding = _apply(self._stance_frame(), yaw_quat(root_quat), self.goal_v)
         pinned = (self.arm_mode & ~self.rest_goal).view(-1, 1, 1)
-        return torch.where(self.world_fixed.view(-1, 1, 1), self.goal_w, torch.where(pinned, riding, on_pelvis))
+        return torch.where(pinned, riding, on_pelvis)
 
     def _stance_frame(self, ids: torch.Tensor | slice = slice(None)) -> torch.Tensor:
         """(n, 3): the stance frame's origin, the pelvis's position with its height at the stance's over the ground
@@ -672,15 +663,80 @@ class ArmTargetsCommand(CommandTerm):
                        self._legs_n, self._legs_height, self._best_err_sum, self._best_err_n, self._crouch_n,
                        self._crouch_height, self._crouch_target, self._stand_n, self._stand_height):
             buffer[ids] = 0.0
-        _add_weighted_mean(extras, "world_fixed_share", self._fixed_steps[ids], self._goal_steps_all[ids])
-        self._fixed_steps[ids] = 0.0
-        self._goal_steps_all[ids] = 0.0
-        extras.update({f"drawn_{key}": float(v) for key, v in self.drawn.items()})  # since the start
-        self.has_goal[ids] = False  # a new episode's first goal continues none
-        self.chain[ids] = 0
         self.invalidate_errors()
         extras.update(super().reset(env_ids))
         return extras
+
+    """
+    The goal pool.
+    """
+
+    def _pool_settings(self) -> dict:
+        """The cfg fields a saved pool depends on; a file saved with others is rebuilt, not loaded."""
+        cfg = self.cfg
+        return {
+            "body_names": list(cfg.body_names),
+            "use_torso": self._use_torso,
+            "pool_size": cfg.pool_size,
+            "joint_range_margin": cfg.joint_range_margin,
+            "reach_random_starts": cfg.reach_random_starts,
+            "reach_check_pos_tol": cfg.reach_check_pos_tol,
+            "reach_check_rot_tol": cfg.reach_check_rot_tol,
+            "curriculum_drop": cfg.curriculum_drop,
+            "drop_step": cfg.drop_step,
+            "low": [round(v, 6) for v in self._solve_low.flatten().tolist()],
+            "high": [round(v, 6) for v in self._solve_high.flatten().tolist()],
+            "unified": {
+                "pinch_x": list(cfg.unified_pinch_x),
+                "pinch_y": list(cfg.unified_pinch_y),
+                "pinch_z": list(cfg.unified_pinch_z),
+                "pitch_deg": list(cfg.unified_pitch_deg),
+                "heading_deg": cfg.unified_heading_deg,
+                "roll_deg": cfg.unified_roll_deg,
+            },
+        }
+
+    def _load_or_build_pool(self, env: ManagerBasedEnv) -> dict:
+        """{"poses", "joints", "masks", "drops", "rest_pose"}: loaded from <log_dir>/<pool_file> if built with the
+        same settings."""
+        cfg = self.cfg
+        log_dir = getattr(env.cfg, "log_dir", None)
+        path = os.path.join(log_dir, cfg.pool_file) if log_dir else None
+        settings = self._pool_settings()
+        if path and os.path.isfile(path):
+            saved = torch.load(path, map_location=self.device, weights_only=False)
+            if saved.get("settings") == settings:
+                print(f"[INFO] ArmTargetsCommand: loaded the goal pool from {path}")
+                return saved
+            print(f"[INFO] ArmTargetsCommand: {path} was built with other settings; rebuilding.")
+        generator = torch.Generator(device=self.device).manual_seed(0)
+        steps = int(round(cfg.curriculum_drop / cfg.drop_step)) if cfg.curriculum_drop > 0 else 0
+        drops = [round(i * cfg.drop_step, 6) for i in range(steps + 1)]
+        if len(drops) > 62:
+            raise ValueError(f"{len(drops)} pelvis drops: the masks hold 62")
+        z_range = (cfg.unified_pinch_z[0] - cfg.curriculum_drop, cfg.unified_pinch_z[1])
+
+        def proposer(batch):
+            return self._kin.propose_unified(
+                batch, cfg.unified_pinch_x, cfg.unified_pinch_y, z_range, cfg.unified_pitch_deg,
+                cfg.unified_heading_deg, cfg.unified_roll_deg, generator)
+
+        poses, joints, masks, share = self._kin.sample_reachable(
+            cfg.pool_size, None, 0.0, self._default_arm_q, self._solve_low, self._solve_high, generator,
+            random_starts=cfg.reach_random_starts, pos_tol=cfg.reach_check_pos_tol,
+            rot_tol=cfg.reach_check_rot_tol, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight,
+            drops=drops, proposer=proposer)
+        print(f"[INFO] ArmTargetsCommand: {cfg.pool_size} reachable goals per arm, {100.0 * share:.1f}% of the"
+              f" proposals kept; rows per smallest drop {drops}:")
+        for arm, m in enumerate(masks):
+            low = torch.stack([(m >> i) & 1 for i in range(len(drops))]).float().argmax(dim=0)
+            print(f"\t\tarm {arm}: {torch.bincount(low, minlength=len(drops)).tolist()}")
+        data = {"settings": settings, "body_names": list(cfg.body_names), "poses": poses, "joints": joints,
+                "masks": masks, "drops": drops, "rest_pose": self._kin.rest_pose(self._default_arm_q)}
+        if path:
+            os.makedirs(log_dir, exist_ok=True)
+            torch.save(data, path)
+        return data
 
     """
     Implementation specific functions.
@@ -733,9 +789,6 @@ class ArmTargetsCommand(CommandTerm):
                 self._cur_n[i] += sel.sum()
                 self._cur_hit[i] += (hit & sel).sum()
             self._step_curriculum()
-        goal = (self.arm_mode & ~self.rest_goal).float()
-        self._goal_steps_all += goal
-        self._fixed_steps += goal * self.world_fixed.float()
         best = torch.minimum(self.goal_best_error, pos_error.mean(dim=1))
         self.goal_best_error = torch.where(self.arm_mode, best, self.goal_best_error)
         self._best_err_sum += torch.where(ended, self.goal_best_error.clamp(max=10.0), 0.0)
@@ -745,17 +798,12 @@ class ArmTargetsCommand(CommandTerm):
         self.invalidate_errors()
         env_ids = torch.as_tensor(env_ids, device=self.device)
         n = len(env_ids)
-        # what a continuing goal keeps, read before the flags clear
-        prev = {"cont": self.arm_mode & ~self.rest_goal & ~self.held & self.has_goal,
-                "flag": self.world_flag.clone(), "fixed": self.world_fixed.clone(),
-                "drop": (-self.z_offset).clamp(min=0.0)}
         arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & self.goals_drawn
         self.arm_mode[env_ids] = arm_goal
         self.goal_best_error[env_ids] = float("inf")
         self.goal_reached[env_ids] = False
         self.hold_time[env_ids] = 0.0
-        for flag in (self.world_flag, self.world_fixed, self.held, self.rest_goal, self.needs_legs, self.reached5,
-                     self.walked):
+        for flag in (self.held, self.rest_goal, self.needs_legs, self.reached5, self.walked):
             flag[env_ids] = False
         self.hold5[env_ids] = 0.0
         self.z_offset[env_ids] = 0.0
@@ -770,7 +818,6 @@ class ArmTargetsCommand(CommandTerm):
             self.believed_b[hold_ids] = self.rest_pose_b
             self.goal_v[hold_ids] = self.rest_pose_b
             self.seed_q[hold_ids] = self._default_arm_q
-            self.has_goal[hold_ids] = False
             self.time_left[hold_ids] = 1.0e6
             env_ids, arm_goal = env_ids[~hung], arm_goal[~hung]
 
@@ -780,145 +827,84 @@ class ArmTargetsCommand(CommandTerm):
             self.believed_b[rest_ids] = self.rest_pose_b
             self.goal_v[rest_ids] = self.rest_pose_b
             self.seed_q[rest_ids] = self._default_arm_q
-            self.has_goal[rest_ids] = False
             self.time_left[rest_ids] = torch.empty(len(rest_ids), device=self.device).uniform_(*self.cfg.rest_time_range)
 
         arm_ids = env_ids[arm_goal]
         if len(arm_ids) > 0:
-            self._draw_online(arm_ids, prev["cont"][arm_ids], prev["flag"][arm_ids],
-                              prev["fixed"][arm_ids], prev["drop"][arm_ids])
+            for key, value in self._draw_arm_goals(arm_ids).items():
+                getattr(self, key)[arm_ids] = value
 
-    def _draw_online(self, ids: torch.Tensor, cont: torch.Tensor, prev_flag: torch.Tensor,
-                     prev_fixed: torch.Tensor, prev_drop: torch.Tensor):
-        """Draw arm goals for ids on the fly (no pose table) and resolve 15-DoF torso-centered IK."""
-        cfg, dev, m = self.cfg, self.device, len(ids)
-        kin = self._kin
-        rest = torch.rand(m, device=dev) < cfg.rest_goal_prob
-        cont = cont & ~rest
-        one = cont & (torch.rand(m, device=dev) < cfg.one_arm_prob)
-        moving_arm = torch.randint(self.num_arms, (m,), device=dev)
-        move = torch.ones(m, self.num_arms, dtype=torch.bool, device=dev)
-        move[one] = torch.nn.functional.one_hot(moving_arm[one], self.num_arms).bool()
-        seq_want = cont & (torch.rand(m, device=dev) < cfg.sequence_prob) & (self.chain[ids] < cfg.sequence_max_chain)
-        flag_new = (torch.rand(m, device=dev) < cfg.world_frame_prob) & ~rest
+    def _combine_pool_q(self, q_left: torch.Tensor, q_right: torch.Tensor) -> torch.Tensor:
+        """Combine left and right 15-DoF pool joint rows (..., 8) into (..., 15)."""
+        q_torso = 0.5 * (q_left[..., 0:1] + q_right[..., 0:1])
+        return torch.cat([q_torso, q_left[..., 1:], q_right[..., 1:]], dim=-1)
 
-        max_drop = (self.level_frac * cfg.curriculum_drop
-                    if (cfg.curriculum or cfg.curriculum_fixed_level) else 0.0)
-        z_box_full = (cfg.unified_pinch_z[0] - max_drop, cfg.unified_pinch_z[1])
+    def _draw_arm_goals(self, arm_ids: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Arm goals for arm_ids, not yet set: a pool row per arm open at the curriculum's level, placed on the
+        stance frame, the rest pose for the rest goals, and each goal's 15-DoF joint solution."""
+        m = len(arm_ids)
+        cfg = self.cfg
+        rest = torch.rand(m, device=self.device) < cfg.rest_goal_prob
+        # a pool row per arm among the level's: pair_retries more candidates per env, the first whose arms don't
+        # collide with each other and share a pelvis drop the level allows
+        eligible, allowed = self._eligible_rows()
+        k = cfg.pair_retries + 1
+        rows = [rows_a[torch.randint(len(rows_a), (k, m), device=self.device)] for rows_a in eligible]
+        q_pair = self._combine_pool_q(self._pool_joints[0][rows[0]], self._pool_joints[1][rows[1]])
+        q_flat = q_pair.reshape(k * m, *q_pair.shape[2:]).to(self._kin.dtype)
+        common = self._pool_masks[0][rows[0]] & self._pool_masks[1][rows[1]] & allowed  # (k, m)
+        bad = self._kin.collides(q_flat).view(k, m) | (common == 0)
+        pick = torch.where(bad.all(dim=0), k - 1, (~bad).float().argmax(dim=0))
+        cols = torch.arange(m, device=self.device)
+        targets_b = torch.stack([pool[r[pick, cols]] for pool, r in zip(self._pool_poses, rows)], dim=1)
+        start_q = self._combine_pool_q(self._pool_joints[0][rows[0][pick, cols]],
+                                       self._pool_joints[1][rows[1][pick, cols]]).to(self.seed_q.dtype)
+        # the pair's pelvis drop: the smallest both arms reach at (no common one: the larger of the two smallest)
+        picked = [self._pool_masks[a][rows[a][pick, cols]] for a in range(self.num_arms)]
+        both = common[pick, cols]
+        drop = torch.where(both > 0, self._lowest_drop(both),
+                           torch.maximum(self._lowest_drop(picked[0]), self._lowest_drop(picked[1])))
+        drop = torch.where(rest, torch.zeros_like(drop), drop)
 
-        targets_b = self.rest_pose_b.unsqueeze(0).repeat(m, 1, 1)
-        start_q = self._default_arm_q.unsqueeze(0).repeat(m, 1)
-        drop = torch.zeros(m, device=dev, dtype=self.z_offset.dtype)
-        seq = torch.zeros(m, dtype=torch.bool, device=dev)
-        resolved = rest.clone()
-
-        # 1. Sequence steps: local Cartesian perturbation + live coupled 15-DoF IK check
-        seq_idx = torch.nonzero(seq_want & ~resolved).flatten()
-        if len(seq_idx) > 0:
-            s_ids = ids[seq_idx]
-            prev_v = self.goal_v[s_ids].to(kin.dtype)
-            prev_q = self.seed_q[s_ids].to(kin.dtype)
-            d_seq = prev_drop[seq_idx].clamp(max=max_drop).to(kin.dtype)
-            cand = kin.propose_sequence_step(
-                prev_v, move[seq_idx], cfg.sequence_dist_range, cfg.sequence_max_angle,
-                cfg.unified_pinch_x, cfg.unified_pinch_y, z_box_full, self._generator)
-            raised = cand.clone()
-            raised[..., 2] += d_seq.unsqueeze(1)
-            q_seq = kin.solve(raised, prev_q, self._solve_low, self._solve_high, iters=cfg.draw_solve_iters,
-                              damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight)
-            p, R = kin._arm_links(q_seq)
-            Rg = matrix_from_quat(raised[..., 3:])
-            ok = ((p[:, :, 6] - raised[..., :3]).norm(dim=-1) < cfg.reach_check_pos_tol).all(dim=1)
-            ok &= (rotation_error(Rg, R[:, :, 6]).norm(dim=-1) < cfg.reach_check_rot_tol).all(dim=1)
-            ok &= ~kin.collides(q_seq)
-            if ok.any():
-                hit = seq_idx[ok]
-                targets_b[hit] = cand[ok].to(targets_b.dtype)
-                start_q[hit] = q_seq[ok].to(start_q.dtype)
-                drop[hit] = d_seq[ok].to(drop.dtype)
-                seq[hit] = True
-                resolved[hit] = True
-
-        # 2. One-arm moves (non-sequence, or sequence fallback when keeping one arm): sample moving arm at current torso
-        one_idx = torch.nonzero(one & ~resolved).flatten()
-        if len(one_idx) > 0:
-            o_ids = ids[one_idx]
-            d_one = prev_drop[one_idx].clamp(max=max_drop).to(kin.dtype)
-            prev_raised = self.goal_v[o_ids].to(kin.dtype).clone()
-            prev_raised[..., 2] += d_one.unsqueeze(1)
-            poses_one, q_one, ok_one = kin.sample_one_arm_online(
-                prev_raised, self.seed_q[o_ids].to(kin.dtype), moving_arm[one_idx],
-                self._solve_low, self._solve_high, cfg.unified_pinch_x, cfg.unified_pinch_y, cfg.unified_pinch_z,
-                cfg.unified_pitch_deg, cfg.unified_heading_deg, self._generator)
-            if ok_one.any():
-                poses_one[..., 2] -= d_one.unsqueeze(1)
-                hit = one_idx[ok_one]
-                targets_b[hit] = poses_one[ok_one].to(targets_b.dtype)
-                start_q[hit] = q_one[ok_one].to(start_q.dtype)
-                drop[hit] = d_one[ok_one].to(drop.dtype)
-                resolved[hit] = True
-
-        # 3. Fresh two-arm online goals for everything remaining
-        fresh_idx = torch.nonzero(~resolved).flatten()
-        if len(fresh_idx) > 0:
-            poses_f, q_f, drop_f = kin.sample_fresh_online(
-                len(fresh_idx), self._default_arm_q, self._solve_low, self._solve_high,
-                cfg.unified_pinch_x, cfg.unified_pinch_y, cfg.unified_pinch_z,
-                cfg.unified_pitch_deg, cfg.unified_heading_deg, max_drop, cfg.drop_step, self._generator)
-            targets_b[fresh_idx] = poses_f.to(targets_b.dtype)
-            start_q[fresh_idx] = q_f.to(start_q.dtype)
-            drop[fresh_idx] = drop_f.to(drop.dtype)
-            move[fresh_idx] = True
-
-        # Frames: a continuing goal keeps its flag, state and anchor; a fresh one draws them
-        keep_cont = cont & (seq | (one & resolved))
-        flag = torch.where(keep_cont, prev_flag, flag_new)
-        fixed = torch.where(keep_cont, prev_fixed, flag_new & self.still()[ids])
-        root_pos, root_quat = self.robot.data.root_pos_w[ids], self.robot.data.root_quat_w[ids]
-        keep_anchor = (keep_cont & prev_fixed).unsqueeze(1)
-        anchor_pos = torch.where(keep_anchor, self.anchor_pos[ids], self._stance_frame(ids))
-        anchor_quat = torch.where(keep_anchor, self.anchor_quat[ids], yaw_quat(root_quat))
-        new = (move | ~keep_cont.unsqueeze(1)).unsqueeze(-1)
-        goal_v = torch.where(new, targets_b, self.goal_v[ids])
-        goal_w = torch.where(new, _apply(anchor_pos, anchor_quat, targets_b), self.goal_w[ids])
+        # placed on the stance frame, then re-expressed in the current pelvis frame (believed_b)
+        root_pos, root_quat = self.robot.data.root_pos_w[arm_ids], self.robot.data.root_quat_w[arm_ids]
+        stance = self._stance_frame(arm_ids)
+        targets_b = targets_b.to(self.believed_b.dtype)
+        world = _apply(stance, yaw_quat(root_quat), targets_b)
+        goal_v = targets_b.clone()
         if rest.any():
             goal_v[rest] = self.rest_pose_b
-            goal_w[rest] = _apply(root_pos[rest], root_quat[rest], goal_v[rest])
-            drop[rest] = 0.0
-        self.goal_v[ids], self.goal_w[ids] = goal_v, goal_w
-        self.anchor_pos[ids], self.anchor_quat[ids] = anchor_pos, anchor_quat
-        self.world_flag[ids], self.world_fixed[ids] = flag, fixed
-        self.rest_goal[ids] = rest
-        self.needs_legs[ids] = drop > 1.0e-6
-        self.z_offset[ids] = -drop
-        self.has_goal[ids] = ~rest
-        self.chain[ids] = torch.where(seq, self.chain[ids] + 1, 0)
-
-        # Log-uniform continuous goal duration
-        lo_t, hi_t = cfg.unified_goal_time_range
-        dur = lo_t * (hi_t / lo_t) ** torch.rand(m, device=dev)
-        self.time_left[ids] = torch.where(rest, self.time_left[ids], dur)
-
-        # Re-express in current pelvis frame and resolve 15-DoF torso-centered IK
-        self.believed_b[ids[rest]] = self.rest_pose_b
-        believed = _relative(root_pos, root_quat, self.targets_w()[ids])
-        self.believed_b[ids] = believed
+            world[rest] = _apply(root_pos[rest], root_quat[rest], goal_v[rest])
+        believed = _relative(root_pos, root_quat, world)
         seed = self._solve(believed, start_q, cfg.draw_solve_iters)
         seed[rest] = self._default_arm_q
-        self.seed_q[ids] = seed
+        return {"believed_b": believed, "goal_v": goal_v, "rest_goal": rest, "needs_legs": drop > 1e-6,
+                "z_offset": -drop, "seed_q": seed}
 
-        goal = ~rest
-        drawn = self.drawn
-        drawn["goals"] += m
-        drawn["rest"] += int(rest.sum())
-        moved = new.squeeze(-1) & goal.unsqueeze(1)
-        drawn["moved_arms"] += int(moved.sum())
-        drawn["sequence"] += int(seq.sum())
-        drawn["one_arm"] += int((one & goal & ~move.all(dim=1)).sum())
-        drawn["world_flag"] += int(flag.sum())
+    def _lowest_drop(self, masks: torch.Tensor) -> torch.Tensor:
+        """The smallest pelvis drop (m) set in each mask (0 where none is)."""
+        bits = torch.stack([(masks >> i) & 1 for i in range(len(self._drops))], dim=-1)
+        return torch.where(bits.any(dim=-1), self._drops[bits.float().argmax(dim=-1)], 0.0)
+
+    def _eligible_rows(self) -> tuple[list[torch.Tensor], int]:
+        """The level's pool rows per arm (pinch z at least unified_pinch_z[0] - f * curriculum_drop, and reached at a
+        drop no larger) and the mask of the drops it allows; f = level_frac with the curriculum or a fixed level,
+        else 0."""
+        level = self.level if (self.cfg.curriculum or self.cfg.curriculum_fixed_level) else 1
+        if self._eligible is None or self._eligible[0] != level:
+            cfg = self.cfg
+            max_drop = (level - 1) / max(cfg.curriculum_levels - 1, 1) * cfg.curriculum_drop
+            allowed = sum(1 << i for i, d in enumerate(self._drops.tolist()) if d <= max_drop + 1e-6)
+            z_low = cfg.unified_pinch_z[0] - max_drop - 1e-6
+            rows = [torch.nonzero((pinch_z >= z_low) & ((masks & allowed) != 0)).flatten()
+                    for pinch_z, masks in zip(self._pool_pinch_z, self._pool_masks)]
+            if min(len(r) for r in rows) == 0:
+                raise RuntimeError(f"no pool rows at level {level}")
+            self._eligible = (level, rows, allowed)
+        return self._eligible[1], self._eligible[2]
 
     def _solve(self, command_b: torch.Tensor, start_q: torch.Tensor, iters: int) -> torch.Tensor:
-        """(n, num_arms, 7): iters damped-least-squares iterations from start_q toward command_b, inside the joint
+        """(n, 15): iters coupled damped-least-squares iterations from start_q toward command_b, inside the joint
         limits."""
         cfg, kin = self.cfg, self._kin
         q = kin.solve(command_b.to(kin.dtype), start_q.to(kin.dtype), self._solve_low, self._solve_high, iters=iters,
@@ -953,9 +939,8 @@ class ArmTargetsCommand(CommandTerm):
         return min(1.0, (self._env.common_step_counter - self.goals_enabled_at) / self.cfg.arm_goal_ramp_steps)
 
     def _update_command(self):
-        """The release of held envs (wait_for_release); the world flag's frame (world-fixed while the command is
-        still, riding on the stance frame while it walks, re-anchored at each switch); every arm goal re-expressed in
-        the pelvis frame as it is now; then its joint solution a few iterations on, toward it."""
+        """The release of held envs (wait_for_release); every arm goal re-expressed from the stance frame into the
+        current pelvis frame; then its joint solution a few iterations on, toward it."""
         if self.held.any():
             released = self.held & (self._env.support_share() <= 0.0)
             if released.any():
@@ -963,25 +948,10 @@ class ArmTargetsCommand(CommandTerm):
                 self.held[ids] = False
                 self._resample(ids)
         root_pos, root_quat = self.robot.data.root_pos_w, self.robot.data.root_quat_w
-        if self.world_flag.any() or self.world_fixed.any():
-            want = self.world_flag & self.arm_mode & self.still()
-            entering = want & ~self.world_fixed
-            if entering.any():  # anchored in the world where the riding goal is now
-                ids = entering.nonzero(as_tuple=True)[0]
-                self.anchor_pos[ids], self.anchor_quat[ids] = self._stance_frame(ids), yaw_quat(root_quat[ids])
-                self.goal_w[ids] = _apply(self.anchor_pos[ids], self.anchor_quat[ids], self.goal_v[ids])
-            leaving = self.world_fixed & ~want
-            if leaving.any():  # riding on from where the world-fixed goal is now
-                ids = leaving.nonzero(as_tuple=True)[0]
-                self.goal_v[ids] = _relative(self._stance_frame(ids), yaw_quat(root_quat[ids]), self.goal_w[ids])
-            self.world_fixed = want
-        # every arm goal in the pelvis frame as it is now: world-fixed ones from the world, riding ones from the
-        # stance frame (rest poses stay on the pelvis)
         ids = (self.arm_mode & ~self.rest_goal).nonzero(as_tuple=True)[0]
         if len(ids) > 0:
             self.believed_b[ids] = _relative(root_pos[ids], root_quat[ids], self.targets_w()[ids])
         self.seed_error.zero_()
-        ids = (self.arm_mode & ~self.rest_goal).nonzero(as_tuple=True)[0]
         if len(ids) == 0:
             return
         seed = self._solve(self.believed_b[ids], self.seed_q[ids], self.cfg.step_solve_iters)
@@ -990,7 +960,7 @@ class ArmTargetsCommand(CommandTerm):
         self.seed_error[ids] = (p[:, :, 6].to(self.believed_b.dtype) - self.believed_b[ids][..., :3]).norm(dim=-1).amax(dim=1)
 
     def _step_curriculum(self):
-        """Move the level on the last curriculum_window finished goals' reach (class doc); log the window's shares."""
+        """Move the level on the last curriculum_window finished goals' reach; log the window's shares."""
         cfg = self.cfg
         n, hit = self._cur_n, self._cur_hit
         judged = 3 if cfg.curriculum_standing_only else 0  # the goals the level moves on
@@ -1050,7 +1020,7 @@ class ArmTargetsCommandCfg(CommandTermCfg):
 
     asset_name: str = MISSING
     velocity_command_name: str = MISSING
-    """The velocity command whose stillness holds a flagged goal fixed in the world."""
+    """The velocity command (used for standing/walking metrics and curriculum logging)."""
     body_names: list[str] = MISSING
     """One body per arm whose pose is commanded."""
     joint_names: list[list[str]] = MISSING
@@ -1069,11 +1039,7 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """Once goals are enabled, the share of commands that are arm goals; the others are the rest pose."""
     warm_start_goals: bool = True
     """Arm goals from the first step, through the env's warm start too: the arms follow them on their base controller
-    alone (the residual's gain is goal_ramp: 0 until the warm start ends), at the goal curriculum's first level. The
-    legs so learn to walk with the arms moving, and both actors' goal and arm-joint inputs vary from the start: with
-    the arms at rest through the warm start those inputs were constant, their scalers' spread near zero, and the legs
-    fell when the first goals came (Paper200kScratch, Paper200kNoKneeScratch). False: no arm goal until the warm start
-    ends, then their share ramps in (arm_goal_ramp_start)."""
+    alone (the residual's gain is goal_ramp: 0 until the warm start ends), at the goal curriculum's first level."""
     arm_goal_ramp_start: float = 0.1
     arm_goal_ramp_steps: int = 20000
     """Policy steps (200 s at 100 Hz): after the warm start the arms' residual ramps from 0 to its full gain over
@@ -1086,41 +1052,58 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     reach_rot_tol: float = math.radians(5.0)
     reach_hold_s: float = 1.0
     """Reached (the bonus, the reached flag and metric): both wrists held within reach_pos_tol (m) and reach_rot_tol
-    (rad) of the goal for reach_hold_s. The goal curriculum's test has its own tolerances and hold
-    (curriculum_reach_*)."""
+    (rad) of the goal for reach_hold_s."""
 
-    # -- online goal sampling & IK limits (no pose table)
+    # -- rejection-sampled goal pool (paper algorithm over the expanded pose & orientation range)
+    unified_pinch_x: tuple[float, float] = (0.05, 0.65)
+    """m, stance frame: pinch point x range covering close prep/staging through extended reaches."""
+    unified_pinch_y: tuple[float, float] = (-0.20, 0.65)
+    """m, stance frame (left arm, mirrored for right): 20 cm across midline out to full lateral reach."""
+    unified_pinch_z: tuple[float, float] = (-0.28, 0.85)
+    """m, stance frame: table surface (~0.70 m above floor) through overhead reach (curriculum opens curriculum_drop lower)."""
+    unified_pitch_deg: tuple[float, float] = (-45.0, 89.0)
+    """deg below horizontal: upward reaches (-45), horizontal (0), angled (15-45), and top-down grasps (45-89)."""
+    unified_heading_deg: float = 90.0
+    """deg: approach heading about vertical in [-heading_deg, +heading_deg]."""
+    unified_roll_deg: float = 180.0
+    """deg: continuous roll about approach axis in [-roll_deg, +roll_deg] (full circle)."""
     joint_range_margin: float = 0.1
     """rad: a goal's joint solutions stay this far inside each soft joint limit."""
     reach_random_starts: int = 3
-    """Random start configurations for multi-start IK solves."""
+    """Random start configurations, besides the rest pose, from which a proposal is tried."""
     reach_check_pos_tol: float = 0.01
     reach_check_rot_tol: float = math.radians(5.0)
-    """A sequence-step candidate is kept when IK converges within these of it (m, rad)."""
+    """A proposal is kept when a solve ends within these of it (m, rad)."""
+    pool_size: int = 100_000
+    """Kept goals per arm."""
+    pool_file: str = "arm_goal_pool.pt"
+    """Loaded when present and built with the same settings (a relative path: under the env's log_dir); otherwise
+    built and saved there."""
+    pair_retries: int = 8
+    """Draws after the first while the two arms' solutions collide with each other or share no drop; the last is kept."""
 
     # -- the joint solution
     draw_solve_iters: int = 20
-    """Damped-least-squares iterations when a goal is drawn."""
+    """Damped-least-squares iterations when a goal is drawn, from the rejection sampling's solution of its row."""
     step_solve_iters: int = 3
     """... and at every policy step after, toward the command in the current pelvis frame."""
     solve_damping: float = 0.05
     solve_rot_weight: float = 0.5
     """m per rad of rotation in the solve's pose error."""
 
-    # -- world-fixed goals, the gantry, the curriculum
-    world_frame_prob: float = 0.8
-    """Share of arm goals with the hidden world flag: world-fixed while the velocity command is still."""
+    # -- the gantry, the curriculum
     wait_for_release: bool = True
     """No arm goal while a pre-pose gantry carries weight (env.support_share() > 0): the rest pose until it lets go."""
     curriculum: bool = True
-    """The goal curriculum: levels 1 to curriculum_levels open crouch pelvis drops up to curriculum_drop."""
+    """The goal curriculum: levels 1 to curriculum_levels open unified_pinch_z's lower bound down by up to
+    curriculum_drop, to the goals only a crouch reaches."""
     curriculum_levels: int = 10
     curriculum_drop: float = 0.3
-    """m: the deepest pelvis drop a goal may need (the last level's)."""
+    """m: the deepest pelvis drop a goal may need (the last level's), and how far below unified_pinch_z the pool reaches."""
     drop_step: float = 0.05
-    """m: quantization step of pelvis drops from 0 to curriculum_drop."""
+    """m: the pool's grid of pelvis drops, 0 to curriculum_drop."""
     stance_height: float = STANCE_PELVIS_HEIGHT
-    """m: the pelvis's height over the ground in the stance."""
+    """m: the pelvis's height over the ground in the stance: the stance frame's."""
     curriculum_window: int = 2000
     """Finished non-rest goals per judgement."""
     curriculum_standing_only: bool = False
@@ -1135,32 +1118,6 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     curriculum_reach_hold_s."""
     curriculum_fixed_level: int = 0
     """Pin the level (evals; 0: the curriculum's own, from the saved state)."""
-
-    # -- unified non-branching arm distribution (sampled online, no pose table)
-    unified_pinch_x: tuple[float, float] = (0.05, 0.65)
-    """m, stance frame: pinch point x range covering close prep/staging through extended reaches."""
-    unified_pinch_y: tuple[float, float] = (-0.20, 0.65)
-    """m, stance frame (left arm, mirrored for right): 20 cm across midline (handovers) out to full lateral reach."""
-    unified_pinch_z: tuple[float, float] = (-0.28, 0.85)
-    """m, stance frame: table surface (~0.70 m above floor) through overhead reach (curriculum opens curriculum_drop lower)."""
-    unified_pitch_deg: tuple[float, float] = (-45.0, 89.0)
-    """deg below horizontal: upward reaches (-45), horizontal (0), angled (15-45), and top-down grasps (45-89)."""
-    unified_heading_deg: float = 90.0
-    """deg: approach heading about vertical in [-heading_deg, +heading_deg]."""
-    unified_roll_deg: float = 180.0
-    """deg: continuous roll about approach axis in [-roll_deg, +roll_deg] (full circle)."""
-    unified_goal_time_range: tuple[float, float] = (1.0, 60.0)
-    """s: all non-rest goal durations are drawn log-uniformly from this range."""
-    sequence_prob: float = 0.5
-    """Share of goals following an arm goal that are a local Cartesian sequence step."""
-    sequence_dist_range: tuple[float, float] = (0.02, 0.15)
-    """m: pinch-point displacement of a sequence step."""
-    sequence_max_angle: float = math.radians(20.0)
-    """rad: orientation perturbation of a sequence step."""
-    sequence_max_chain: int = 8
-    """Sequence steps in a row at most."""
-    one_arm_prob: float = 0.5
-    """Share of goals following an arm goal that move one arm only."""
 
     goal_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_goal_pose", 0.1)
     current_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_body_pose", 0.1)

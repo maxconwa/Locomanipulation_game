@@ -55,25 +55,24 @@ package.
 `LocoManip-LegsOnly-v0` and `LocoManip-ArmsOnly-v0` are the same task with one agent's side switched off: the legs
 with the arms at rest and no reward share; the arms on a pinned pelvis with no curriculum (the standing reach only).
 
-## Unified Sampling, Pose Targets, and Manipulation Disturbances
+## 15-DoF Upper Body, Expanded Workspace, Pose Targets, and Manipulation Disturbances
 
 `LocoManip-Marl-Paper-v0` (`tasks/locomanip_marl/locomanip_marl_env_cfg.py`) unlocks `torso_joint` (15-DoF upper body
-with torso-centered IK) and includes the unified sampling distributions, pose-target rewards, and manipulation
-disturbances directly:
+with torso-centered IK), uses the paper's modal velocity command distribution and stance-frame rejection-sampled arm
+goal pool over the expanded pose and orientation workspace, and includes pose-target rewards and manipulation
+disturbances:
 
-- **Unified wrist goals (online IK, no pose table).** Goals are drawn on the fly in one unified continuous workspace
-  with pinch point (`<arm>_grasp_frame`, 0.232 m along `wrist_yaw_link` +x) in `x: [0.05, 0.65]`, `y: [-0.20, 0.65]`
-  (20 cm across midline out to full reach, right arm mirrored), `z: [-0.28, 0.85]` (curriculum opens `0.30 m` lower),
-  approach pitch `[-45, 89]` deg below horizontal, heading `[-90, 90]` deg, and full continuous roll `[-180, 180]` deg.
-  Non-rest goal durations are log-uniform in `[1, 60]` s, with 50% local Cartesian sequence steps (`2-15 cm`,
-  `<= 20 deg`), 50% one-arm moves, and 80% world-fixed holds while standing; 15-DoF torso-centered IK is resolved on
-  each goal draw and every policy step.
-- **Unified velocity commands.** 35% stands (plus 50% stops after walks) with log-uniform stand durations `[1.5, 60]` s,
-  and moving commands over all 7 non-empty subsets of `{vx, vy, wz}` with log-uniform speeds from `(0.05, 0.05, 0.08)`
-  to `(0.5, 0.5, 1.0)` and log-uniform durations `[0.3, 10]` s.
-- **Legs pose target & standing margin.** Stands and short moves (`<= 3 s`) carry an integrated horizontal pose target
-  rewarded by `pose_target` (`weight = 2`, `4 cm` / `5 deg` kernel) and `pose_target_linear` (`weight = -2`, capped at
-  `30 cm` / `0.5 rad`), plus `golem_position_standing` (`weight = -1`, `0.10 rad` margin while standing).
+- **Expanded arm workspace (stance frame, rejection-sampled pool).** Goals are drawn by the paper's multi-start 15-DoF
+  DLS rejection-sampling pool (`arm_goal_pool.pt`) in the stance frame (4-8 s uniform duration, 10% rest) with pinch
+  point (`<arm>_grasp_frame`, 0.232 m along `wrist_yaw_link` +x) in `x: [0.05, 0.65]`, `y: [-0.20, 0.65]` (20 cm across
+  midline out to full reach, right arm mirrored), `z: [-0.28, 0.85]` (curriculum opens `0.30 m` lower), approach pitch
+  `[-45, 89]` deg below horizontal, heading `[-90, 90]` deg, and full continuous roll `[-180, 180]` deg.
+- **Paper velocity commands.** 4-8 s uniform duration, 0.5 s low-pass: 25% stand, 30% uniform over
+  `[-0.5, 0.5] x [-0.5, 0.5] m/s` and `[-1, 1] rad/s`, 15% each longitudinal (`|vx| in [0.1, 0.5]`), lateral
+  (`|vy| in [0.1, 0.5]`), and turn-in-place (`|wz| in [0.2, 1.0]`).
+- **Legs pose target & standing margin.** Stands carry an integrated horizontal pose target rewarded by `pose_target`
+  (`weight = 2`, `4 cm` / `5 deg` kernel) and `pose_target_linear` (`weight = -2`, capped at `30 cm` / `0.5 rad`),
+  plus `golem_position_standing` (`weight = -1`, `0.10 rad` margin while standing).
 - **Payload and contact.** Per env at startup, each gripper carries none (half the envs) or `U(0, 1) kg` at its pinch
   point; while an arm goal is held, 3 pushes a minute on one wrist, `1-3 s` of `2-15 N`, 80% within `30 deg` of
   straight down.

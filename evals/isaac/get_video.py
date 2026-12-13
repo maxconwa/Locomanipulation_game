@@ -176,16 +176,16 @@ def main(env_cfg, agent_cfg: dict):
                 # curriculum's last level, drawn again until it needs a pelvis drop of at least |squat_offset| (at
                 # most curriculum_drop; 100 tries): the command places it on the stance frame and solves it
                 c = arm.cfg
-                saved = (c.world_frame_prob, c.rest_goal_prob, arm.level)
-                c.world_frame_prob, c.rest_goal_prob, arm.level = 0.0, 0.0, c.curriculum_levels
+                saved = (c.rest_goal_prob, arm.level)
+                c.rest_goal_prob, arm.level = 0.0, c.curriculum_levels
                 need = min(abs(args_cli.squat_offset), c.curriculum_drop) - 1e-6
                 for _ in range(100):
                     arm._resample(ids)
                     if -float(arm.z_offset[0]) >= need:
                         break
-                c.world_frame_prob, c.rest_goal_prob, arm.level = saved
-                print(f"[evals] squat goal: world-fixed {bool(arm.world_fixed[0])}, height offset"
-                      f" {float(arm.z_offset[0]):+.2f} m, goal height {float(arm.goal_w[0, :, 2].mean()):.2f} m")
+                c.rest_goal_prob, arm.level = saved
+                print(f"[evals] squat goal: stance frame, height offset"
+                      f" {float(arm.z_offset[0]):+.2f} m, goal height {float(arm.targets_w()[0, :, 2].mean()):.2f} m")
                 goal_n += 1
             outputs_ = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
             actions = {a: outputs_[-1][a].get("mean_actions", outputs_[0][a]) for a in base.possible_agents}
@@ -219,14 +219,11 @@ def main(env_cfg, agent_cfg: dict):
                 lines.append(f"arm goal {goal_n}: wrist error L {1000 * float(pe[0, 0]):5.1f} mm"
                              f" {np.degrees(float(re_[0, 0])):4.1f} deg,  R {1000 * float(pe[0, 1]):5.1f} mm"
                              f" {np.degrees(float(re_[0, 1])):4.1f} deg")
-                # the hidden world flag (mdp.ArmTargetsCommand)
-                frame_of = ("WORLD goal: fixed in the world (standing still)" if bool(arm.world_fixed[0]) else
-                            "WORLD goal: riding the pelvis (walking)" if bool(arm.world_flag[0]) else
-                            "pelvis goal: rides the pelvis")
+                frame_of = "stance-frame goal: rides on the stance frame"
                 legs_help = (f"   NEEDS THE LEGS (height offset {float(arm.z_offset[0]):+.2f} m)"
                              if bool(arm.needs_legs[0]) else "")
-                z = arm.goal_w[0, :, 2] if bool(arm.world_fixed[0]) else None
-                height = f"   goal height L {float(z[0]):.2f} m  R {float(z[1]):.2f} m" if z is not None else ""
+                z = arm.targets_w()[0, :, 2]
+                height = f"   goal height L {float(z[0]):.2f} m  R {float(z[1]):.2f} m"
                 lines.append(frame_of + legs_help + height)
             legend = (["arrows: commanded and actual velocity (Isaac's command markers)"] if LEGS else []) + \
                      (["frames: the arm goal (large) and the wrist (its current pose)"] if ARMS else [])

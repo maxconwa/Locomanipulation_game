@@ -425,170 +425,99 @@ class ArmKinematics:
         """(..., 3): the pinch points (grasp_offset) of one arm's wrist poses (..., 7)."""
         return poses[..., :3] + (matrix_from_quat(poses[..., 3:]) @ self.grasp_offset[arm].unsqueeze(-1)).squeeze(-1)
 
-    def _in_unified_box(self, wrist_p: torch.Tensor, wrist_R: torch.Tensor,
-                        x_range, y_range, z_range, pitch_deg, heading_deg: float) -> torch.Tensor:
-        """(N, 2) bool: whether each arm's pinch point and approach orientation lie inside the unified workspace."""
-        pinch = wrist_p + (wrist_R @ self.grasp_offset.unsqueeze(-1)).squeeze(-1)
-        py_m = torch.stack([pinch[:, 0, 1], -pinch[:, 1, 1]], dim=1)
-        a = wrist_R[..., :, 0]
-        pitch = torch.rad2deg(torch.asin((-a[..., 2]).clamp(-1.0, 1.0)))
-        heading = torch.rad2deg(torch.atan2(a[..., 1], a[..., 0])).abs()
-        ok = (pinch[..., 0] >= x_range[0]) & (pinch[..., 0] <= x_range[1])
-        ok &= (py_m >= y_range[0]) & (py_m <= y_range[1])
-        ok &= (pinch[..., 2] >= z_range[0]) & (pinch[..., 2] <= z_range[1])
-        ok &= (pitch >= pitch_deg[0]) & (pitch <= pitch_deg[1]) & (heading <= heading_deg)
-        return ok
-
-    def propose_sequence_step(self, prev_poses: torch.Tensor, move: torch.Tensor, dist_range, max_angle: float,
-                              x_range, y_range, z_range, generator: torch.Generator) -> torch.Tensor:
-        """(N, 2, 7) local Cartesian perturbation of prev_poses (N, 2, 7) on arms where move (N, 2) is True:
-        pinch point displaced by U(dist_range) in a random direction (clamped into x/y/z_range) and wrist rotated
-        by a random axis-angle up to max_angle (rad)."""
-        n = prev_poses.shape[0]
-        out = prev_poses.clone()
-        R_prev = matrix_from_quat(prev_poses[..., 3:])  # (N, 2, 3, 3)
-        pinch = prev_poses[..., :3] + (R_prev @ self.grasp_offset.unsqueeze(-1)).squeeze(-1)
-        # Random unit direction * U(dist_range)
-        dirs = torch.randn(n, 2, 3, generator=generator, device=self.device, dtype=self.dtype)
-        dirs = dirs / dirs.norm(dim=-1, keepdim=True).clamp(min=1.0e-6)
-        dist = dist_range[0] + (dist_range[1] - dist_range[0]) * torch.rand(
-            n, 2, 1, generator=generator, device=self.device, dtype=self.dtype)
-        new_pinch = pinch + dirs * dist
-        new_pinch[..., 0] = new_pinch[..., 0].clamp(x_range[0], x_range[1])
-        new_pinch[:, 0, 1] = new_pinch[:, 0, 1].clamp(y_range[0], y_range[1])
-        new_pinch[:, 1, 1] = new_pinch[:, 1, 1].clamp(-y_range[1], -y_range[0])
-        new_pinch[..., 2] = new_pinch[..., 2].clamp(z_range[0], z_range[1])
-        # Random axis-angle rotation up to max_angle
-        axes = torch.randn(n, 2, 3, generator=generator, device=self.device, dtype=self.dtype)
-        axes = axes / axes.norm(dim=-1, keepdim=True).clamp(min=1.0e-6)
-        ang = max_angle * torch.rand(n, 2, 1, generator=generator, device=self.device, dtype=self.dtype)
-        # Rodrigues: R_delta = I + sin(a) K + (1 - cos(a)) K^2
-        ax, ay, az = axes[..., 0], axes[..., 1], axes[..., 2]
-        zero = torch.zeros_like(ax)
-        K = torch.stack([
-            torch.stack([zero, -az, ay], dim=-1),
-            torch.stack([az, zero, -ax], dim=-1),
-            torch.stack([-ay, ax, zero], dim=-1),
-        ], dim=-2)
-        eye = torch.eye(3, device=self.device, dtype=self.dtype)
-        s, c = torch.sin(ang).unsqueeze(-1), torch.cos(ang).unsqueeze(-1)
-        R_delta = eye + s * K + (1.0 - c) * (K @ K)
-        R_new = R_delta @ R_prev
-        wrist_new = new_pinch - (R_new @ self.grasp_offset.unsqueeze(-1)).squeeze(-1)
-        cand = torch.cat([wrist_new, quat_from_matrix(R_new)], dim=-1)
-        return torch.where(move.unsqueeze(-1), cand, out)
-
-    def sample_fresh_online(self, m: int, q_rest: torch.Tensor, low: torch.Tensor, high: torch.Tensor,
-                            x_range, y_range, z_range, pitch_deg, heading_deg: float,
-                            max_drop: float, drop_step: float, generator: torch.Generator,
-                            crouch_prob: float = 0.35, zero_torso_prob: float = 0.65,
-                            max_rounds: int = 12) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Draw m guaranteed-reachable, collision-free wrist poses (m, 2, 7), matching joint angles (m, 15) and
-        pelvis drops (m,) directly via batched FK + workspace filtering (no precomputed pose table)."""
-        if self.grasp_offset is None:
-            raise ValueError("the URDF has no <arm>_grasp_frame_joint: no pinch point for online goal sampling")
+    def sample_reachable(self, count: int, box, cone_deg: float, q_rest: torch.Tensor, low: torch.Tensor,
+                         high: torch.Tensor, generator: torch.Generator, random_starts: int = 3, iters: int = 60,
+                         pos_tol: float = 0.01, rot_tol: float = math.radians(5.0), damping: float = 0.05,
+                         rot_weight: float = 0.5, batch: int = 4096, max_batches: int = 2000,
+                         drops: tuple[float, ...] = (0.0,), proposer=None
+                         ) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], float]:
+        """Rejection sampling of each arm's reachable wrist poses, the pelvis lowered by one of drops (m, upright):
+        per arm (count, 7) poses (in the stance frame), (count, 8 or 7) joint angles that reach each with the pelvis
+        at its smallest drop, (count,) int64 masks of the drops (bit i: drops[i]) it is reached at, and the share of
+        proposals kept. A proposal (from proposer(batch) -> (batch, 2, 7)) is reached at drop d when damped least
+        squares from q_rest or one of random_starts random configurations in [low, high] ends within pos_tol and
+        rot_tol of it raised by d, inside [low, high], with no self-collision (the other arm at q_rest); it is kept
+        when reached at some drop. The kept poses are uniform over the reachable part of the proposal."""
+        if proposer is None:
+            raise ValueError("sample_reachable requires a proposer callable (batch) -> (batch, 2, 7)")
         q_rest = q_rest.to(self.device, self.dtype)
-        out_pose = self.rest_pose(q_rest).unsqueeze(0).repeat(m, 1, 1)
-        out_q = q_rest.unsqueeze(0).repeat(m, 1)
-        out_drop = torch.zeros(m, device=self.device, dtype=self.dtype)
-        filled = 0
-        for _ in range(max_rounds):
-            need = m - filled
-            if need <= 0:
+        if bool(self.collides(q_rest.unsqueeze(0))[0]):
+            raise RuntimeError("the rest pose reads as a self-collision: the collision spheres are wrong")
+        has_torso = (q_rest.ndim == 1 and q_rest.shape[0] == 15)
+        starts = 1 + random_starts
+        poses, joints, masks, kept, tried = [[], []], [[], []], [[], []], [0, 0], 0
+        for _ in range(max_batches):
+            goal = proposer(batch)
+            mask = torch.zeros(batch, 2, dtype=torch.long, device=self.device)
+            if has_torso:
+                q0_base = low + (high - low) * torch.rand(starts, batch, 15, generator=generator, device=self.device,
+                                                          dtype=self.dtype)
+                q0_base[0] = q_rest
+                sol = torch.zeros(batch, 2, 8, dtype=self.dtype, device=self.device)
+                for i, d in enumerate(drops):
+                    raised = goal.clone()
+                    raised[..., 2] += d
+                    raised_rep = raised.repeat(starts, 1, 1)
+                    Rg = matrix_from_quat(raised[..., 3:]).repeat(starts, 1, 1, 1)
+                    for arm in range(2):
+                        q0_arm = q_rest.expand(starts, batch, 15).clone()
+                        arm_sl = slice(1 + 7 * arm, 1 + 7 * (arm + 1))
+                        q0_arm[..., 0] = q0_base[..., 0]
+                        q0_arm[..., arm_sl] = q0_base[..., arm_sl]
+                        q = self.solve(raised_rep, q0_arm.reshape(-1, 15), low, high, iters=iters,
+                                       damping=damping, rot_weight=rot_weight, active_arms=(arm,))
+                        p, R = self._arm_links(q)
+                        ok = (p[:, arm, 6] - raised_rep[:, arm, :3]).norm(dim=-1) < pos_tol
+                        ok &= rotation_error(Rg[:, arm], R[:, arm, 6]).norm(dim=-1) < rot_tol
+                        good = (ok & ~self.collides(q)).view(starts, batch)
+                        q_view = q.view(starts, batch, 15)
+                        # Prefer the converged start with the smallest |torso_joint|
+                        torso_score = torch.where(good, q_view[..., 0].abs(),
+                                                  torch.full_like(q_view[..., 0], 1.0e9))
+                        first = torso_score.argmin(dim=0)
+                        hit = good.any(dim=0)
+                        new = hit & (mask[:, arm] == 0)
+                        idx_new = torch.nonzero(new).flatten()
+                        if len(idx_new) > 0:
+                            q_pick = q_view[first[new], idx_new]
+                            sol[new, arm] = torch.cat([q_pick[:, 0:1], q_pick[:, arm_sl]], dim=1)
+                        mask[hit, arm] |= 1 << i
+            else:
+                q0 = low + (high - low) * torch.rand(starts, batch, 2, 7, generator=generator, device=self.device,
+                                                     dtype=self.dtype)
+                q0[0] = q_rest
+                sol = torch.zeros(batch, 2, 7, dtype=self.dtype, device=self.device)
+                for i, d in enumerate(drops):
+                    raised = goal.clone()
+                    raised[..., 2] += d
+                    q = self.solve(raised.repeat(starts, 1, 1), q0.view(-1, 2, 7), low, high, iters=iters,
+                                   damping=damping, rot_weight=rot_weight)
+                    p, R = self._arm_links(q)
+                    Rg = matrix_from_quat(raised[..., 3:]).repeat(starts, 1, 1, 1)
+                    ok = (p[:, :, 6] - raised[..., :3].repeat(starts, 1, 1)).norm(dim=-1) < pos_tol
+                    ok &= rotation_error(Rg, R[:, :, 6]).norm(dim=-1) < rot_tol
+                    for arm in range(2):
+                        alone = q_rest.expand(len(q), 2, 7).clone()
+                        alone[:, arm] = q[:, arm]
+                        good = (ok[:, arm] & ~self.collides(alone)).view(starts, batch)
+                        first = good.float().argmax(dim=0)
+                        hit = good.any(dim=0)
+                        new = hit & (mask[:, arm] == 0)
+                        sol[new, arm] = q.view(starts, batch, 2, 7)[first[new], torch.nonzero(new).flatten(), arm]
+                        mask[hit, arm] |= 1 << i
+            for arm in range(2):
+                rows = torch.nonzero(mask[:, arm] > 0).flatten()
+                poses[arm].append(goal[rows, arm])
+                joints[arm].append(sol[rows, arm])
+                masks[arm].append(mask[rows, arm])
+                kept[arm] += len(rows)
+            tried += batch
+            if min(kept) >= count:
                 break
-            n_try = max(need * 4, 2048)
-            # Group arms sharing torso angles: zero_torso_prob at torso=0, rest grouped in blocks of 8 per torso angle
-            n_zero = int(n_try * zero_torso_prob)
-            n_nz = max(((n_try - n_zero) // 8) * 8, 8)
-            qt_nz = (low[0] + (high[0] - low[0]) * torch.rand(
-                n_nz // 8, generator=generator, device=self.device, dtype=self.dtype)).repeat_interleave(8)
-            qt = torch.cat([torch.zeros(n_zero, device=self.device, dtype=self.dtype), qt_nz], dim=0)
-            n_tot = len(qt)
-            qa = low[1:] + (high[1:] - low[1:]) * torch.rand(
-                n_tot, 14, generator=generator, device=self.device, dtype=self.dtype)
-            q_try = torch.cat([qt.unsqueeze(1), qa], dim=1)
-            p, R = self._arm_links(q_try)
-            in_box = self._in_unified_box(p[:, :, 6], R[:, :, 6], x_range, y_range, z_range, pitch_deg, heading_deg)
-            q_cands = []
-            # Pair any valid left arm with any valid right arm at torso=0
-            l0 = torch.nonzero(in_box[:n_zero, 0]).flatten()
-            r0 = torch.nonzero(in_box[:n_zero, 1]).flatten()
-            n0 = min(len(l0), len(r0))
-            if n0 > 0:
-                q_cands.append(torch.cat([
-                    torch.zeros(n0, 1, device=self.device, dtype=self.dtype),
-                    q_try[l0[:n0], 1:8], q_try[r0[:n0], 8:15]], dim=1))
-            # For each torso!=0 group of 8, pair the first valid left with the first valid right sharing that torso
-            ib_nz = in_box[n_zero:].view(-1, 8, 2)
-            has_both = ib_nz[:, :, 0].any(dim=1) & ib_nz[:, :, 1].any(dim=1)
-            g_idx = torch.nonzero(has_both).flatten()
-            if len(g_idx) > 0:
-                li = ib_nz[g_idx, :, 0].float().argmax(dim=1)
-                ri = ib_nz[g_idx, :, 1].float().argmax(dim=1)
-                base = n_zero + g_idx * 8
-                q_cands.append(torch.cat([
-                    q_try[base, 0:1], q_try[base + li, 1:8], q_try[base + ri, 8:15]], dim=1))
-            if not q_cands:
-                continue
-            qc = torch.cat(q_cands, dim=0)
-            perm = torch.randperm(len(qc), generator=generator, device=self.device)
-            qc = qc[perm]
-            qc = qc[~self.collides(qc)]
-            take = min(len(qc), need)
-            if take == 0:
-                continue
-            q_sel = qc[:take]
-            ps, Rs = self._arm_links(q_sel)
-            poses = torch.cat([ps[:, :, 6], quat_from_matrix(Rs[:, :, 6])], dim=-1)
-            drops = torch.zeros(take, device=self.device, dtype=self.dtype)
-            if max_drop > 1.0e-6:
-                steps = max(1, int(round(max_drop / drop_step)))
-                crouch = torch.rand(take, generator=generator, device=self.device, dtype=self.dtype) < crouch_prob
-                d_cand = torch.randint(1, steps + 1, (take,), generator=generator, device=self.device).to(
-                    self.dtype) * drop_step
-                d_cand = d_cand.clamp(max=max_drop)
-                pinch_z = torch.minimum(self.pinch_points(poses[:, 0], 0)[:, 2],
-                                        self.pinch_points(poses[:, 1], 1)[:, 2])
-                drops = torch.where(crouch & (pinch_z < 0.15), d_cand, drops)
-                poses[..., 2] -= drops.unsqueeze(1)
-            out_pose[filled:filled + take] = poses
-            out_q[filled:filled + take] = q_sel
-            out_drop[filled:filled + take] = drops
-            filled += take
-        return out_pose, out_q, out_drop
-
-    def sample_one_arm_online(self, prev_poses: torch.Tensor, prev_q: torch.Tensor, move_arm: torch.Tensor,
-                              low: torch.Tensor, high: torch.Tensor, x_range, y_range, z_range, pitch_deg,
-                              heading_deg: float, generator: torch.Generator, candidates: int = 24
-                              ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Sample a new collision-free pose for one arm (move_arm (N,) in {0, 1}) while keeping the other arm and
-        torso_joint from prev_q (N, 15). Returns (poses (N, 2, 7), q (N, 15), found (N,) bool)."""
-        n = len(move_arm)
-        k = candidates
-        q_cand = prev_q.unsqueeze(1).expand(n, k, 15).clone()
-        rand_l = low[1:8] + (high[1:8] - low[1:8]) * torch.rand(
-            n, k, 7, generator=generator, device=self.device, dtype=self.dtype)
-        rand_r = low[8:15] + (high[8:15] - low[8:15]) * torch.rand(
-            n, k, 7, generator=generator, device=self.device, dtype=self.dtype)
-        is_l = (move_arm == 0).view(n, 1, 1)
-        q_cand[:, :, 1:8] = torch.where(is_l, rand_l, q_cand[:, :, 1:8])
-        q_cand[:, :, 8:15] = torch.where(~is_l, rand_r, q_cand[:, :, 8:15])
-        q_flat = q_cand.reshape(n * k, 15)
-        p, R = self._arm_links(q_flat)
-        in_box = self._in_unified_box(p[:, :, 6], R[:, :, 6], x_range, y_range, z_range, pitch_deg, heading_deg)
-        arm_idx = move_arm.repeat_interleave(k)
-        rows = torch.arange(n * k, device=self.device)
-        ok = (in_box[rows, arm_idx] & ~self.collides(q_flat)).view(n, k)
-        found = ok.any(dim=1)
-        pick = ok.float().argmax(dim=1)
-        env_idx = torch.arange(n, device=self.device)
-        q_sel = torch.where(found.unsqueeze(1), q_cand[env_idx, pick], prev_q)
-        ps, Rs = self._arm_links(q_sel)
-        poses_new = torch.cat([ps[:, :, 6], quat_from_matrix(Rs[:, :, 6])], dim=-1)
-        # Keep the non-moving arm's exact pose (prev_poses may include a pelvis drop offset)
-        move_mask = torch.nn.functional.one_hot(move_arm, 2).bool() & found.unsqueeze(1)
-        out_poses = torch.where(move_mask.unsqueeze(-1), poses_new, prev_poses)
-        return out_poses, q_sel, found
+        if min(kept) < count:
+            raise RuntimeError(f"only {kept} of {count} reachable wrist poses in {tried} proposals")
+        return ([torch.cat(p)[:count] for p in poses], [torch.cat(j)[:count] for j in joints],
+                [torch.cat(m)[:count] for m in masks], min(kept) / tried)
 
     def solve_from_starts(self, goal: torch.Tensor, q_rest: torch.Tensor, low: torch.Tensor, high: torch.Tensor,
                           generator: torch.Generator, random_starts: int = 3, iters: int = 60, damping: float = 0.05,

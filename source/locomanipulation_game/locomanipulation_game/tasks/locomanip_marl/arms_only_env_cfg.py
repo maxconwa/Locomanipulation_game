@@ -7,8 +7,7 @@ The arms have exactly the paper task's observations, actions and rewards. The di
 - the legs hold their default pose: their action scale is 0 and their reward terms are off (the legs agent still
   runs, on the e-stop penalty of its own joints alone);
 - arm goals from the first step: no warm start (it waits for walking, which a pinned robot never does) and no ramp;
-- no goal curriculum and no world-fixed goals: on a pinned pelvis the two frames are one, and a goal past the
-  standing reach cannot be reached;
+- no goal curriculum: on a pinned pelvis a goal past the standing reach cannot be reached;
 - no reward share: both lambdas are pinned at 0 and the legs have no task terms to share.
 """
 
@@ -37,7 +36,6 @@ class ArmsOnlyEnvCfg(LocoManipMarlEnvCfg):
         arm.arm_goal_ramp_steps = 0
         arm.curriculum = False
         arm.curriculum_drop = 0.0  # the pool: the standing reach only
-        arm.world_frame_prob = 0.0
         arm.wait_for_release = False
         # no reward share
         share = self.commands.reward_share

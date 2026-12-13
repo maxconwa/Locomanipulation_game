@@ -2,10 +2,10 @@
 
 The lower-body agent drives the 12 leg joints to follow a velocity command (vx, vy, yaw rate) and keep the robot
 upright; the upper-body agent drives the 15 upper-body joints (torso_joint + both 7-DoF arms) to track a wrist pose per
-arm. Both commands use the expanded unified, non-branching sampling distributions (covering OMPL/skills arm poses,
-tabletop pick/place, /skill/step, Nav2, and everything in between). Each agent has its own command, on its own timer
-(mdp/commands.py), its own observations and its own reward; the two share the robot, a fall, and a share of each
-other's task reward:
+arm. The velocity command uses the paper's modal distribution (4-8 s), and the arm goals use the paper's rejection-
+sampling pool on the stance frame over the expanded pose and orientation workspace. Each agent has its own command, on
+its own timer (mdp/commands.py), its own observations and its own reward; the two share the robot, a fall, and a share
+of each other's task reward:
 
     r_i = max(own terms, 0) + lambda_i max(the other's task terms, 0) + fall and e-stop costs
 
@@ -161,18 +161,16 @@ class MarlCommandsCfg:
     base_velocity = mdp.ModalVelocityCommandCfg(
         asset_name="robot",
         resampling_time_range=(4.0, 8.0),
-        rel_standing_envs=0.35,
+        rel_standing_envs=0.25,
         heading_command=False,  # a yaw rate, like a joystick
         debug_vis=True,
         ranges=mdp.ModalVelocityCommandCfg.Ranges(
             lin_vel_x=(-COMMAND_LIMITS[0], COMMAND_LIMITS[0]), lin_vel_y=(-COMMAND_LIMITS[1], COMMAND_LIMITS[1]),
             ang_vel_z=(-COMMAND_LIMITS[2], COMMAND_LIMITS[2])),
-        # single unified non-branching velocity distribution covering /skill/step, Nav2, and paper ranges
-        stop_after_walk_prob=0.5,
-        unified_min_speed=(0.05, 0.05, 0.08),
-        unified_move_time_range=(0.3, 10.0),
-        unified_stand_time_range=(1.5, 60.0),
-        unified_pose_target_max_s=3.0,
+        # of all commands: 25% stand, 30% uniform over the box, 15% each a walk along x, along y and a turn in place
+        pure_longitudinal_prob=0.2, pure_longitudinal_speed=(0.1, COMMAND_LIMITS[0]),
+        pure_lateral_prob=0.2, pure_lateral_speed=(0.1, COMMAND_LIMITS[1]),
+        pure_turn_prob=0.2, pure_turn_speed=(0.2, COMMAND_LIMITS[2]),
         pose_target=True,
         command_filter_tau=0.5,  # s: the policies and the tracking rewards see the command through this low-pass
         lin_vel_stds=LIN_VEL_STDS,
@@ -187,7 +185,7 @@ class MarlCommandsCfg:
         kinematics_spheres=ARMS_KINEMATICS_SPHERES,
         resampling_time_range=(4.0, 8.0),
         debug_vis=True,
-        # single unified non-branching arm distribution sampled online (no pose table, 15-DoF with torso)
+        # 15-DoF upper body with paper rejection-sampled pool over the expanded pose & orientation range (stance frame)
         use_torso=True,
         unified_pinch_x=(0.05, 0.65),
         unified_pinch_y=(-0.20, 0.65),
@@ -195,10 +193,6 @@ class MarlCommandsCfg:
         unified_pitch_deg=(-45.0, 89.0),
         unified_heading_deg=90.0,
         unified_roll_deg=180.0,
-        unified_goal_time_range=(1.0, 60.0),
-        sequence_prob=0.5,
-        one_arm_prob=0.5,
-        world_frame_prob=0.8,
     )
     reward_share = mdp.RewardShareCommandCfg()
 
@@ -344,8 +338,8 @@ class LegsRewardsCfg:
                                params={"command_name": "base_velocity", "component": "lin_xy"})
     track_ang_vel_z = RewTerm(func=mdp.track_velocity_cycle_exp, weight=1.5,
                               params={"command_name": "base_velocity", "component": "ang_z"})
-    # stand and short-move commands: the pelvis on the integral of the low-passed command (ModalVelocityCommand's pose
-    # target), a kernel of 4 cm and 5 deg ...
+    # stand commands: the pelvis on the integral of the low-passed command (ModalVelocityCommand's pose target),
+    # a kernel of 4 cm and 5 deg ...
     pose_target = RewTerm(func=mdp.pose_target_exp, weight=2.0, params={
         "command_name": "base_velocity", "pos_std": 0.04, "yaw_std": math.radians(5.0)})
     # ... and a slope outside it, 5 deg counted as 4 cm, capped at 30 cm and 0.5 rad
