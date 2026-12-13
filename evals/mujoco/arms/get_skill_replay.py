@@ -191,10 +191,19 @@ def posture_quats(path: Path = POSTURES_YAML) -> dict[str, np.ndarray]:
     return {n: np.stack([pick(p["left"]), pick(p["right"])]) for n, p in data.items()}
 
 
+def of_controller(data, controller: str) -> np.ndarray:
+    """(N,) the rows recorded with controller; v2 (bagged golem_upper_ik runs only) has no controller column."""
+    if "controller" in data.files:
+        return data["controller"] == controller
+    if controller != "upper_ik":
+        raise SystemExit(f"this skill_goals.npz has only upper_ik runs (no controller column), not {controller!r}")
+    return np.ones(len(data["run"]), bool)
+
+
 def skill_runs(path: str, controller: str, seq: str) -> list[str]:
     """The runs of seq from controller in the npz, in their number's order."""
     data = np.load(path, allow_pickle=True)
-    names = sorted(set(data["run"][(data["controller"] == controller) & (data["seq"] == seq)].tolist()),
+    names = sorted(set(data["run"][of_controller(data, controller) & (data["seq"] == seq)].tolist()),
                    key=lambda r: (len(r), r))
     if not names:
         raise SystemExit(f"{path}: no run of seq {seq!r} from controller {controller!r}")
@@ -216,7 +225,7 @@ def skill_goals(path: str, run: str, controller: str, offsets: np.ndarray, all_g
     (NaN rows: the arms not in it), the arms in it, its phase, tag, hold and timeout."""
     import mujoco
     data = np.load(path, allow_pickle=True)
-    rows = np.flatnonzero((data["run"] == run) & (data["controller"] == controller))
+    rows = np.flatnonzero((data["run"] == run) & of_controller(data, controller))
     rows = rows[np.argsort(data["goal_idx"][rows])]
     reached = data["reached"] if "reached" in data.files else data["success"]
     postures, quats = posture_quats(), data["quat_pelvis"]
@@ -243,7 +252,7 @@ def skill_goals(path: str, run: str, controller: str, offsets: np.ndarray, all_g
         goals.append({"name": f"{int(data['goal_idx'][i])}:{data['phase'][i]}", "phase": str(data["phase"][i]),
                       "tag": tag, "frame": "pelvis", "poses": poses, "arms": arms,
                       "hold_s": hold_of(data, i), "timeout_s": float(data["timeout"][i]),
-                      "recorded_reached": bool(reached[i]), "quat_assumed": bool(not np.isfinite(quats[i]).all())})
+                      "recorded_reached": bool(reached[i]), "quat_assumed": bool(any(not np.isfinite(quats[i, a]).all() for a in arms))})
     return goals
 
 
