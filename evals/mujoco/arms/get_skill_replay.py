@@ -67,6 +67,12 @@ judges every targeted arm), all errors on the grasp frame (the pinch point, <arm
   torso_max_deg  max |torso_joint| over the goal; torso_pp_deg its peak to peak
   ankle_margin_deg  the smallest distance of either ankle roll to its GOLEM e-stop limit (export target_limits)
   fell           the robot fell during it (free only); the episode ends there and its later goals are not scored
+  t_traj_s       the time from the goal to the base controller's trajectory at its posture (every upper-body
+                 joint within arrived_tol of the clipped joint solution: mdp.IKPostureArmAction's trajectory half of
+                 "arrived"); t_arrived_s to its whole arrived flag (that and the solution within arrived_reach_tol
+                 of the command, which gates the integral and the freeze); t_ik_s to the solution within
+                 arrived_reach_tol; t_in_deploy_s to the first sample inside 15 mm / 0.1 rad (t_deploy_s: GoalJudge's
+                 verdict, the first 0.5 s window inside). None: not within the goal's time (censored)
 
 Writes logs/evals/<run>/mujoco/arms/skill_replay_<N>[_<goals>][_<plant>].{json,md}: per (mode, residual) a per-goal
 (synthetic) or per-phase (real skills) table over the episodes, and every episode's per-goal record. CPU only.
@@ -240,8 +246,14 @@ def moving_average(x: np.ndarray, n: int) -> np.ndarray:
     return (c[hi] - c[lo]) / (hi - lo)[:, None]
 
 
+def first_time(flags: np.ndarray, dt: float):
+    """s from the goal to the first True sample (the step's end), None when none."""
+    hit = np.flatnonzero(flags)
+    return round(float((hit[0] + 1) * dt), 3) if len(hit) else None
+
+
 def score_goal(pos_err, rot_err, pinch, torso, ankle_margin, ik_err, scored, dt, fell,
-               timeout: float = SKILL_TIMEOUT_S) -> dict:
+               timeout: float = SKILL_TIMEOUT_S, traj_at=None, ik_tol: float | None = None) -> dict:
     """One goal's record (module doc) from its per-step arrays: pos_err, rot_err (T, 2), pinch (T, 2, 3), torso (T,),
     ankle_margin (T,), ik_err (T,)."""
     T = len(pos_err)
@@ -262,6 +274,12 @@ def score_goal(pos_err, rot_err, pinch, torso, ankle_margin, ik_err, scored, dt,
         t = round(float((hit[0] + need) * dt), 3) if len(hit) else None
         reach[f"t_{c}_s"] = t
         reach[f"reached_{c}"] = t is not None and t <= timeout + 1e-9
+    tol_m, tol_rad = REACH_CRITERIA["deploy"]
+    reach["t_in_deploy_s"] = first_time((pos_err[:, s] < tol_m).all(1) & (rot_err[:, s] < tol_rad).all(1), dt)
+    if traj_at is not None:
+        ik_ok = ik_err < ik_tol
+        reach.update(t_traj_s=first_time(traj_at, dt), t_ik_s=first_time(ik_ok, dt),
+                     t_arrived_s=first_time(traj_at & ik_ok, dt))
     last = max(1, int(round(FINAL_S / dt)))
     half = pinch[T // 2:]
     jit = []
@@ -381,6 +399,9 @@ def job(spec):
         pos_err, rot_err = np.zeros((steps, 2)), np.zeros((steps, 2))
         pinch, torso = np.zeros((steps, 2, 3)), np.zeros(steps)
         ankle, ik = np.zeros(steps), np.zeros(steps)
+        traj_at = np.zeros(steps, bool)
+        c_ik = settings["arm_ik"]
+        up = sim.up_idx
         k = 0
         for k in range(steps):
             obs = sim.step(obs)
@@ -397,6 +418,10 @@ def job(spec):
             torso[k] = q[TORSO]
             ankle[k] = np.minimum(q[ankles] - ank_lo, ank_hi - q[ankles]).min()
             ik[k] = sim.seed_error
+            # the trajectory half of IKPostureArmAction's arrived, on the state the step left (the posture as the
+            # next step clips it)
+            posture = np.clip(sim.seed_q, sim.lower[up] + c_ik["limit_margin"], sim.upper[up] - c_ik["limit_margin"])
+            traj_at[k] = np.abs(sim.ik_q - posture).max() < c_ik["arrived_tol"]
             if reactive:  # the skills send the next goal once GoalJudge says reached
                 s_ = list(scored)
                 inside = inside + 1 if ((pos_err[k, s_] < tol_m).all() and (rot_err[k, s_] < tol_rad).all()) else 0
@@ -404,7 +429,7 @@ def job(spec):
                     break
         n = k if fell else k + 1
         rec = score_goal(pos_err[:n], rot_err[:n], pinch[:n], torso[:n], ankle[:n], ik[:n], scored, sim.policy_dt,
-                         fell, goal_timeout)
+                         fell, goal_timeout, traj_at[:n], c_ik["arrived_reach_tol"])
         rec.update(name=goal["name"], group=group, hold_s=goal["hold_s"], held_s=round(n * sim.policy_dt, 3),
                    solve=solve, ik_at_set_mm=round(1e3 * ik_at_set, 2), arms=list(scored),
                    **{k_: goal[k_] for k_ in ("tag", "timeout_s", "recorded_reached", "quat_assumed") if k_ in goal})
@@ -440,6 +465,33 @@ def summarize(episodes: list[list[dict]]) -> list[dict]:
             "falls": sum(bool(r.get("fell")) and not r.get("skipped") for r in recs),
             "skipped": sum(bool(r.get("skipped")) for r in recs)})
     return rows
+
+
+TIMING = (("t_traj_s", "a: trajectory at posture"), ("t_arrived_s", "arrived flag"), ("t_ik_s", "solve within reach tol"),
+          ("t_in_deploy_s", "b: first in 15mm/0.1"), ("t_deploy_s", "c: GoalJudge reached"))
+
+
+def timing_table(episodes: list[list[dict]]) -> str:
+    """Per phase (then all): median and p90 (s) of each timing event over the goals that had it within their time,
+    with how many did (n/goals), and of b - a over the goals that had both."""
+    every = [r for ep in episodes for r in ep if r.get("steps", 0) > 0]
+    groups = list(dict.fromkeys(r.get("group", r["name"]) for r in every))
+    cols = [label for _, label in TIMING] + ["b - a"]
+    lines = ["| phase | goals | " + " | ".join(f"{c}: med / p90 (n)" for c in cols) + " |",
+             "|" + "|".join(["---"] * (len(cols) + 2)) + "|"]
+
+    def cell(vals, n):
+        if not vals:
+            return f"- (0/{n})"
+        return f"{np.median(vals):.2f} / {np.percentile(vals, 90):.2f} ({len(vals)}/{n})"
+    for g in groups + ["all"]:
+        recs = every if g == "all" else [r for r in every if r.get("group", r["name"]) == g]
+        row = [cell([r[k] for r in recs if r.get(k) is not None], len(recs)) for k, _ in TIMING]
+        both = [r["t_in_deploy_s"] - r["t_traj_s"] for r in recs
+                if r.get("t_in_deploy_s") is not None and r.get("t_traj_s") is not None]
+        row.append(cell(both, len(recs)))
+        lines.append(f"| {g} | {len(recs)} | " + " | ".join(row) + " |")
+    return "\n".join(lines)
 
 
 def table(rows: list[dict]) -> str:
@@ -554,8 +606,9 @@ def main():
             key = f"{mode}_residual_{residual}"
             res["results"][key] = {"per_goal": rows, "episodes": episodes}
             md += [f"## {mode}, residual {residual}" + (" (the base controller alone)" if residual == "0" else ""), "",
-                   table(rows), ""]
-            print("\n".join(md[-3:]), flush=True)
+                   table(rows), "", "Timing (s from the send; censored at the goal's end):", "",
+                   timing_table(episodes), ""]
+            print("\n".join(md[-7:]), flush=True)
     os.makedirs(os.path.dirname(base), exist_ok=True)
     json.dump(res, open(base + ".json", "w"), indent=1)
     open(base + ".md", "w").write("\n".join(md) + "\n")
