@@ -106,6 +106,20 @@ def walking_commands(n: int, rng: np.random.Generator, command: dict, min_norm: 
     return out
 
 
+def training_commands(n: int, rng: np.random.Generator, command: dict) -> np.ndarray:
+    """(n, 3): commands as training draws them one after another, stands included (sampled_program's draw): a stand
+    (the zero command) with probability rel_standing_envs, else a moving command (moving_command); after a walk,
+    with probability stop_after_walk_prob, a stand."""
+    out, walked = np.zeros((n, 3)), False
+    for i in range(n):
+        if walked and rng.random() < float(command["stop_after_walk_prob"]):
+            pass
+        elif rng.random() >= float(command["rel_standing_envs"]):
+            out[i] = moving_command(rng, command)
+        walked = bool(np.linalg.norm(out[i]) > float(command["stop_after_walk_speed"]))
+    return out
+
+
 def sampled_program(num_envs: int, per_env: int, dt: float, rng: np.random.Generator, command: dict):
     """program()'s (commands, kind index) with every command drawn from the training distribution
     (mdp.ModalVelocityCommand; command: the env cfg's commands.base_velocity as a dict): per env per_env commands,

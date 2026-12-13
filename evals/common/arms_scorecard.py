@@ -216,6 +216,8 @@ def header(res: dict, ref_path: str | None) -> str:
              f" {res['goals_with_reset']} standing goals with a fall.",
              f"Legs: {other if other else 'none, the pelvis pinned'}.",
              f"Reference: {'the base controller alone under the same conditions (' + ref_path + ')' if ref_path else 'none (no IK-only scorecard under these conditions yet)'}."]
+    if (res.get("conditions") or {}).get("walk") == "training_with_stands":
+        lines.append("Walking phase: the velocity commands as training draws them, stands (the zero command) included.")
     if res.get("code_commit"):
         lines.append(f"Code {res['code_commit']}, conditions {res.get('conditions_hash')}.")
     return "\n".join(lines)

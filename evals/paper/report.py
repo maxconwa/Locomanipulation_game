@@ -70,7 +70,8 @@ def _arms(res: dict | None) -> dict | None:
         return {"ee_pos_m": r["end_error_m"]["mean"], "ee_rot_rad": r["end_rot_error_rad"]["mean"],
                 "fall_rate": r["fall_rate"], "reached_5cm_20deg": r["reached_at"]["5cm_20deg"],
                 "reached_5mm_5deg": r["reached_at"]["5mm_5deg"], "lin_err": legs.get("lin_err_mean"),
-                "ang_err": legs.get("ang_err_mean"), "goals": r["num_envs"] * r["goals"]}
+                "ang_err": legs.get("ang_err_mean"), "cos": legs.get("cos_mean"),
+                "turn_sense": legs.get("turn_sense"), "goals": r["num_envs"] * r["goals"]}
     return {"workspace": phase(res), "locomanipulation": phase(walk) if walk else None}
 
 
@@ -90,6 +91,7 @@ def collect(base: str) -> dict:
         if kind == "locomotion":
             t = res["command_tracking"]
             out["locomotion"][f"L{lg:g}"] = {"lin_err": t["lin_err_mean"], "ang_err": t["ang_err_mean"],
+                                             "cos": t.get("cos_mean"), "turn_sense": t.get("turn_sense"),
                                              "fall_rate": res["fall_rate"], "robots": res["num_envs"],
                                              "commands": res["num_envs"] * res["conditions"].get("segments_per_env", 0)}
         elif kind == "ik":
@@ -119,32 +121,36 @@ def tables(res: dict, ours: tuple[float, float]) -> str:
     def cells(lg: float, am: float) -> list[str]:
         loco = res["locomotion"].get(f"L{lg:g}")
         ws, lm = res["workspace"].get(f"L{lg:g}_U{am:g}"), res["locomanipulation"].get(f"L{lg:g}_U{am:g}")
-        return ([_f(loco["lin_err"]), _f(loco["ang_err"]), _f(loco["fall_rate"])] if loco else [""] * 3) + \
+        return (walk(loco) + [_f(loco["fall_rate"])] if loco else [""] * 5) + \
                ([_f(ws["ee_pos_m"], 4), _f(ws["ee_rot_rad"]), _f(ws["fall_rate"])] if ws else [""] * 3) + \
-               ([_f(lm["lin_err"]), _f(lm["ang_err"]), _f(lm["ee_pos_m"], 4), _f(lm["ee_rot_rad"]), _f(lm["fall_rate"])]
-                if lm else [""] * 5)
+               (walk(lm) + [_f(lm["ee_pos_m"], 4), _f(lm["ee_rot_rad"]), _f(lm["fall_rate"])] if lm else [""] * 7)
+
+    def walk(d: dict) -> list[str]:  # scorecards from before the two measures were added leave them blank
+        return [_f(d["lin_err"]), _f(d["ang_err"]), _f(d.get("cos")), _f(d.get("turn_sense"))]
 
     def row(name: str, values: list[str]) -> str:
         return f"{name} & " + " & ".join(values) + r" \\"
     lg, am = ours
     iws, ilm = res["ik_workspace"].get(f"L{lg:g}"), res["ik_locomanipulation"].get(f"L{lg:g}")
-    ik = ["--"] * 3 + ([_f(iws["ee_pos_m"], 4), _f(iws["ee_rot_rad"]), _f(iws["fall_rate"])] if iws else [""] * 3) + \
-        ([_f(ilm["lin_err"]), _f(ilm["ang_err"]), _f(ilm["ee_pos_m"], 4), _f(ilm["ee_rot_rad"]), _f(ilm["fall_rate"])]
-         if ilm else [""] * 5)
+    ik = ["--"] * 5 + ([_f(iws["ee_pos_m"], 4), _f(iws["ee_rot_rad"]), _f(iws["fall_rate"])] if iws else [""] * 3) + \
+        (walk(ilm) + [_f(ilm["ee_pos_m"], 4), _f(ilm["ee_rot_rad"]), _f(ilm["fall_rate"])] if ilm else [""] * 7)
     head = [r"\toprule",
-            r" & \multicolumn{3}{c}{Locomotion} & \multicolumn{3}{c}{Workspace}",
-            r" & \multicolumn{5}{c}{Loco-manipulation} \\",
-            r"\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-12}",
-            r"Model & Lin. & Ang. & Fall & Pos. & Ori. & Fall & Lin. & Ang. & Pos. & Ori. & Fall \\", r"\midrule"]
+            r" & \multicolumn{5}{c}{Locomotion} & \multicolumn{3}{c}{Workspace}",
+            r" & \multicolumn{7}{c}{Loco-manipulation} \\",
+            r"\cmidrule(lr){2-6}\cmidrule(lr){7-9}\cmidrule(lr){10-16}",
+            r"Model & Lin.$\downarrow$ & Ang.$\downarrow$ & Cos$\uparrow$ & Turn$\uparrow$ & Fall$\downarrow$"
+            r" & Pos.$\downarrow$ & Ori.$\downarrow$ & Fall$\downarrow$"
+            r" & Lin.$\downarrow$ & Ang.$\downarrow$ & Cos$\uparrow$ & Turn$\uparrow$ & Pos.$\downarrow$"
+            r" & Ori.$\downarrow$ & Fall$\downarrow$ \\", r"\midrule"]
 
     def table(caption: str, tag: str, body: list[str]) -> str:
         return "\n".join([r"\begin{table*}[b]", r"\centering", rf"\caption{{{caption}}}", rf"\label{{{tag}}}",
-                          r"\footnotesize", r"\setlength{\tabcolsep}{4pt}", r"\begin{tabular}{l ccc ccc ccccc}", *head,
+                          r"\footnotesize", r"\setlength{\tabcolsep}{3pt}", r"\begin{tabular}{l ccccc ccc ccccccc}", *head,
                           *body, r"\bottomrule", r"\end{tabular}", r"\end{table*}"])
-    units = r"Lin.\ in m/s, Ang.\ in rad/s, Pos.\ in m, Ori.\ in rad; lower is better."
+    units = (r"Lin.\ in m/s, Ang.\ in rad/s, Pos.\ in m, Ori.\ in rad; Cos is the direction cosine and Turn the turn "
+             r"sense of Sec.~\ref{sec:curriculum}. Arrows give the better direction.")
     main = table(r"MuJoCo results over 1000 commands or goals per evaluation. " + units, "tab:results", [
-        row(r"$\pi_{wb}$", [""] * 11), row("ALMI", [""] * 11), row("IK Upper", ik),
-        row(r"Cold start, $\lambda_U{=}\ \ \lambda_L{=}$", [""] * 11),
+        row(r"$\pi_{wb}$", [""] * 15), row("ALMI", [""] * 15), row("IK Upper", ik),
         row(rf"Ours, $\lambda_U{{=}}{am:g},\ \lambda_L{{=}}{lg:g}$", cells(lg, am))])
     lambdas = res["lambdas"]
     grid = table(r"Our method at each pair of reward-sharing weights. " + units, "tab:lambda_grid", [

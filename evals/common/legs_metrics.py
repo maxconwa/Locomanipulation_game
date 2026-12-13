@@ -96,19 +96,27 @@ def command_tracking(cmds, vels, masks, stride_samples: int = REPORT_STRIDE) -> 
     """The velocity error against the command the policy sees: cmds and vels per series (T, 3) (vx, vy, wz), the
     command already low-passed as the env does; both averaged over one stride, then the error's xy norm (m/s) and
     its yaw-rate magnitude (rad/s), mean and p95 over the masked samples (masks: per series (T,) bool). NaN without
-    samples."""
+    samples. Also, as the warm-start gate measures them: cos_mean, the cosine between the stride-mean velocity and
+    command in xy over the samples commanding at least 0.1 m/s, and turn_sense, the share of the samples commanding
+    at least 0.1 rad/s on which the stride-mean yaw rate has the command's sign (each NaN without such samples)."""
     from scipy.ndimage import uniform_filter1d
-    err = [uniform_filter1d(np.asarray(v, float), stride_samples, axis=0)
-           - uniform_filter1d(np.asarray(c, float), stride_samples, axis=0) for c, v in zip(cmds, vels)]
+    nan = float("nan")
     m = np.concatenate(masks) if len(masks) else np.zeros(0, bool)
     if m.sum() == 0:
-        return {"lin_err_mean": float("nan"), "ang_err_mean": float("nan"), "lin_err_p95": float("nan"),
-                "ang_err_p95": float("nan"), "seconds": 0.0}
-    e = np.concatenate(err)[m]
+        return {"lin_err_mean": nan, "ang_err_mean": nan, "lin_err_p95": nan, "ang_err_p95": nan, "seconds": 0.0,
+                "cos_mean": nan, "turn_sense": nan}
+    c = np.concatenate([uniform_filter1d(np.asarray(x, float), stride_samples, axis=0) for x in cmds])[m]
+    v = np.concatenate([uniform_filter1d(np.asarray(x, float), stride_samples, axis=0) for x in vels])[m]
+    e = v - c
     lin, ang = np.linalg.norm(e[:, :2], axis=1), np.abs(e[:, 2])
+    walk, turn = np.linalg.norm(c[:, :2], axis=1) >= 0.1, np.abs(c[:, 2]) >= 0.1
+    cos = (c[walk, :2] * v[walk, :2]).sum(1) / (np.linalg.norm(c[walk, :2], axis=1)
+                                                * np.linalg.norm(v[walk, :2], axis=1) + 1e-9)
     return {"lin_err_mean": float(lin.mean()), "ang_err_mean": float(ang.mean()),
             "lin_err_p95": float(np.percentile(lin, 95)), "ang_err_p95": float(np.percentile(ang, 95)),
-            "seconds": float(m.sum() * DT)}
+            "seconds": float(m.sum() * DT),
+            "cos_mean": float(cos.mean()) if walk.any() else nan,
+            "turn_sense": float((np.sign(v[turn, 2]) == np.sign(c[turn, 2])).mean()) if turn.any() else nan}
 
 
 def stride_stats(knee_series, masks) -> dict:
