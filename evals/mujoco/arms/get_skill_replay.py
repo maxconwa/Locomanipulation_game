@@ -46,6 +46,10 @@ torso, started at the goal pool's row nearest its goal (the torso at their mean)
 changes from the last goal; warm: from the current solution, falling back to the multi-start solve when that leaves
 the wrist more than IK_FALLBACK_M off.
 
+--solve_margin m: the arm command's solve range moved to the joints' soft limits less m (the export's is less
+joint_range_margin, 0.1 in training: the solve limits ArmTargetsCommand and lmg_deploy share); evaluation only, the
+policy never trained with it.
+
 Per goal, on the scored arms (synthetic: --arms, default both; real skills: the arms in the goal, as GOLEM's GoalJudge
 judges every targeted arm), all errors on the grasp frame (the pinch point, <arm>_grasp_frame: the export's ee_frames plus the grasp offset, as lmg_deploy):
   reached_<c>    lmg_deploy's GoalJudge: every scored grasp frame within criterion c's tolerance continuously for
@@ -480,6 +484,8 @@ def main():
     p.add_argument("--assumed_quat", default="carry", choices=["carry", "h12prep"],
                    help="Real skills: the orientation of a goal that has none logged (module doc).")
     p.add_argument("--timeout", type=float, default=SKILL_TIMEOUT_S, help="s: the skill's timeout for reached_*.")
+    p.add_argument("--solve_margin", type=float, default=None,
+                   help="rad: the solve range at the soft limits less this (default: the export's, module doc).")
     p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"],
                    help="The MJCF's joint dynamics (robocasa, as GOLEM's sim) or the training plant's (isaac).")
     p.add_argument("--seed", type=int, default=7)
@@ -492,6 +498,12 @@ def main():
     run_dir = runs.run_dir_of(checkpoint)
     export = export_for(checkpoint, outputs.eval_dir(runs.name(run_dir), "mujoco", "exports"))
     settings = combined_settings(export, export)
+    if a.solve_margin is not None:  # the soft limits less the new margin, from the export's range
+        solve = settings["arm_ik"]["solve"]
+        shift = float(solve["joint_range_margin"]) - a.solve_margin
+        solve["low"] = [v - shift for v in solve["low"]]
+        solve["high"] = [v + shift for v in solve["high"]]
+        solve["joint_range_margin"] = a.solve_margin
     arms = ARMS[a.arms]
     synthetic = a.goals == "synthetic"
     if synthetic and a.episodes is None:
@@ -507,6 +519,7 @@ def main():
     tag = "" if synthetic else (f"_{Path(a.goals).stem}_{a.seq}_{a.controller}_{a.timing}"
                                 + ("_all" if a.all_goals else "")
                                 + ("" if a.assumed_quat == "carry" else f"_{a.assumed_quat}"))
+    tag += "" if a.solve_margin is None else f"_margin{a.solve_margin:g}"
     base = a.out or str(outputs.base(runs.name(run_dir), "mujoco", "arms", "skill_replay", runs.step_of(checkpoint),
                                      tag + ("" if a.plant == "robocasa" else f"_{a.plant}")
                                      + ("" if a.seed_solve == "pool" else f"_{a.seed_solve}")))
@@ -515,6 +528,7 @@ def main():
            "arms_scored": [("left", "right")[i] for i in arms], "seed": a.seed, "jitter_m": a.jitter,
            "lead": [n for n, _ in LEAD] if lead else None,
            "real_skills": real, "timeout_s": a.timeout, "seed_solve": a.seed_solve,
+           "solve_margin": a.solve_margin,
            "reach_criteria": {c: {"pos_m": m, "rot_rad": r, "settle_s": REACH_SETTLE_S}
                               for c, (m, r) in REACH_CRITERIA.items()},
            "settle_band": {"pos_m": SETTLE_POS_M, "rot_rad": SETTLE_ROT_RAD}, "results": {}}
