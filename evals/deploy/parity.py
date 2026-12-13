@@ -70,9 +70,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from evals.mujoco.common import load_deploy_cfg  # noqa: E402
 
 sys.path.insert(0, args.deploy_pkg)
-from lmg_deploy.controller import ARM_START, NUM_LEGS, MarlController, Mode, RobotState  # noqa: E402
+from lmg_deploy.controller import ARM_START, NUM_LEGS, UPPER_START, MarlController, Mode, RobotState  # noqa: E402
 from lmg_deploy.kinematics import ArmKinematics  # noqa: E402
 from lmg_deploy.gyro_lowpass import GyroLowpass as DeployGyroLowpass  # noqa: E402
+from lmg_deploy.imu_calibration import FEET  # noqa: E402
 from lmg_deploy.networks import load_network  # noqa: E402
 
 args.checkpoint, RUN_DIR, args.task, _ = replay_run(args.checkpoint, args.task, hydra_args)
@@ -87,10 +88,11 @@ def main(env_cfg, agent_cfg: dict):
     cfg = load_deploy_cfg(args.export, args.config)
     names = cfg["joint_names"]
     urdf = args.urdf or str(CL_ASSETS_DIR / "ros_assets" / "h1_2_magpie.urdf")
-    # the IMU frame too, as marl_deploy_node: the arms' gravity offset reads the pelvis-frame gravity through it
+    # the IMU frame and the feet too, as marl_deploy_node: the arms' gravity offset reads the pelvis-frame gravity
+    # through the IMU frame, and the controller reads the feet's heights
     imu_frame = cfg["imu"]["frame"]
     kin = ArmKinematics(urdf, names, cfg["arms"]["ee_frames"], [names[ARM_START:ARM_START + 7], names[ARM_START + 7:]],
-                        extra_frames=list(dict.fromkeys([cfg["slam_frame"], imu_frame])))
+                        extra_frames=list(dict.fromkeys([cfg["slam_frame"], imu_frame, *FEET])))
     legs_net = load_network(os.path.join(args.export, cfg["legs"]["policy"]), cfg["legs"]["num_obs"], cfg["legs"]["num_actions"])
     arms_net = load_network(os.path.join(args.export, cfg["arms"]["policy"]), cfg["arms"]["num_obs"], cfg["arms"]["num_actions"])
     # a calibrated export: the robot's quaternion carries an offset lmg_deploy's calibration takes back out
@@ -143,10 +145,11 @@ def main(env_cfg, agent_cfg: dict):
     not_compared = [] if ctrl is not None else list(worst)  # the controller's comparisons, when it refused the export
     worst = {} if ctrl is None else worst
     worst |= {"net/legs": 0.0, "net/arms": 0.0, "imu/gyro_lowpass": 0.0, "kin/rest_pose": 0.0, "kin/arm_solve": 0.0}
-    # the arm command's joint solve (export.yaml arm_ik.solve) in lmg_deploy's kinematics: its limits per policy joint
+    # the arm command's joint solve (export.yaml arm_ik.solve) in lmg_deploy's kinematics: its limits per policy joint,
+    # on the upper body (torso, both arms)
     solve = cfg["arm_ik"]["solve"]
     solve_low, solve_high = np.full(len(names), -np.inf), np.full(len(names), np.inf)
-    solve_low[ARM_START:], solve_high[ARM_START:] = solve["low"], solve["high"]
+    solve_low[UPPER_START:], solve_high[UPPER_START:] = solve["low"], solve["high"]
     default_q = np.asarray(cfg["default_joint_pos"], dtype=np.float64)
 
     class DeployGyro:
@@ -211,12 +214,12 @@ def main(env_cfg, agent_cfg: dict):
         ctrl.frozen, ctrl.settled_steps = bool(arms_term._frozen[i]), int(arms_term._settled_steps[i])
 
     def solved(believed: np.ndarray, start: np.ndarray, iters: int) -> np.ndarray:
-        """(14,): lmg_deploy's kinematics' solve for the wrist poses believed (2, 7), iters iterations from the arm
-        angles start (14,)."""
+        """(15,): lmg_deploy's kinematics' coupled solve for the wrist poses believed (2, 7), iters iterations from the
+        upper-body angles start (15,: torso, both arms)."""
         q0 = default_q.copy()
-        q0[ARM_START:] = start
-        return kin.solve_arms(believed, q0, solve_low, solve_high, iters=iters, damping=float(solve["damping"]),
-                              rot_weight=float(solve["rot_weight"]))[ARM_START:]
+        q0[UPPER_START:] = start
+        return kin.solve_upper(believed, q0, solve_low, solve_high, iters=iters, damping=float(solve["damping"]),
+                               rot_weight=float(solve["rot_weight"]))[UPPER_START:]
 
     def compare(prefix, terms, deploy, trained):
         k = 0
@@ -261,7 +264,7 @@ def main(env_cfg, agent_cfg: dict):
         if ctrl is not None:
             applied = robot.data.joint_pos_target[0, ids].double().cpu().numpy()
             worst["target/legs"] = max(worst["target/legs"], float(np.abs(target_legs - applied[:NUM_LEGS]).max()))
-            worst["target/arms"] = max(worst["target/arms"], float(np.abs(target_arms - applied[ARM_START:]).max()))
+            worst["target/arms"] = max(worst["target/arms"], float(np.abs(target_arms - applied[UPPER_START:]).max()))
         if not done and int(arm.command_counter[0]) == last_goal and bool(arm.arm_mode[0] & ~arm.rest_goal[0]):
             # the same goal a step on: the env's solution is step_iters iterations from its last one
             deploy_seed = solved(arm.believed_b[0].double().cpu().numpy(), last_seed, int(solve["step_iters"]))
