@@ -1,0 +1,135 @@
+"""The Skills-v0 acceptance bar on GOLEM's real skill goals, per checkpoint: c6's real-skills replay
+(evals.mujoco.arms.get_skill_replay, which exports the checkpoint itself) free-standing, with the arms policy and with
+its residual 0 (the base controller alone), the goals reactive (each held until GoalJudge's verdict or its timeout:
+how the skills wait in deployment) and at the recorded holds (the skills' pace), the solve's limits the export's.
+
+Reached is GoalJudge's (each grasp frame within 15 mm / 0.1 rad for 0.5 s) over every replayed goal. The bar (the
+alignment session's, 12-13): free, residual on, reactive > 91% and holds > 53%, the base controller's at margin 0.03
+on agent_1000032.
+
+    python -m evals.mujoco.arms.skills_acceptance --checkpoint <run>/checkpoints/agent_<N>.pt
+    python -m evals.mujoco.arms.skills_acceptance --run <run> --every 50000      # every checkpoint near a multiple
+                                                                                  # of 50k steps not yet scored
+
+Appends one row per checkpoint to logs/evals/<run>/mujoco/arms/skills_acceptance.{jsonl,md}. CPU only (MuJoCo);
+needs get_skill_replay (fix/settle-diag) and a mujoco python (CL_ASSETS_DIR set as for the other MuJoCo evals).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+BAR = {"reactive": 0.91, "holds": 0.53}
+GOALS = "/tmp/claude-1000/align/skill_goals.npz"
+
+
+def step_of(path: Path) -> int:
+    m = re.search(r"agent_(\d+)\.pt$", path.name)
+    if not m:
+        raise ValueError(f"{path}: not an agent_<step>.pt checkpoint")
+    return int(m.group(1))
+
+
+def replay(checkpoint: Path, timing: str, a) -> dict:
+    """Run the replay for one timing; {residual: (reached, goals, falls)} from its 'all' row."""
+    cmd = [sys.executable, "-m", "evals.mujoco.arms.get_skill_replay", "--checkpoint", str(checkpoint),
+           "--goals", a.goals, "--seq", a.seq, "--mode", "free", "--residual", "on,0", "--timing", timing,
+           "--workers", str(a.workers)]
+    print("[acceptance]", " ".join(cmd), flush=True)
+    out = subprocess.run(cmd, cwd=a.repo, capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.stderr.write(out.stdout[-4000:] + out.stderr[-4000:])
+        raise RuntimeError(f"get_skill_replay failed ({timing}) on {checkpoint}")
+    written = re.findall(r"\[evals\] wrote (\S+)\.json", out.stdout)
+    if not written:
+        raise RuntimeError(f"get_skill_replay wrote no json ({timing}) on {checkpoint}")
+    res = json.load(open(written[-1] + ".json"))
+    rates = {}
+    for residual in ("on", "0"):
+        rows = res["results"][f"free_residual_{residual}"]["per_goal"]
+        row = next(r for r in rows if r["goal"] == "all") if len(rows) > 1 else rows[0]
+        rates[residual] = (row["reached_deploy"], row["episodes"], row["falls"])
+    return {"rates": rates, "json": written[-1] + ".json"}
+
+
+def score(checkpoint: Path, a) -> dict:
+    row = {"checkpoint": str(checkpoint), "step": step_of(checkpoint), "goals": a.goals, "seq": a.seq}
+    passed = True
+    for timing in ("reactive", "holds"):
+        r = replay(checkpoint, timing, a)
+        for residual, (hit, n, falls) in r["rates"].items():
+            row[f"{timing}_{residual}"] = hit / n if n else float("nan")
+            row[f"{timing}_{residual}_n"] = n
+            row[f"{timing}_{residual}_falls"] = falls
+        row[f"{timing}_json"] = r["json"]
+        passed &= row[f"{timing}_on"] > BAR[timing]
+    row["pass"] = passed
+    return row
+
+
+def write(run_dir: Path, row: dict):
+    out = REPO / "logs" / "evals" / run_dir.name / "mujoco" / "arms"
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / "skills_acceptance.jsonl", "a") as f:
+        f.write(json.dumps(row) + "\n")
+    md = out / "skills_acceptance.md"
+    if not md.exists():
+        md.write_text(
+            "# Skills-v0 acceptance: real skills replay, free-standing, GoalJudge 15 mm / 0.1 rad\n\n"
+            f"Bar: residual on, reactive > {100 * BAR['reactive']:.0f}% and holds > {100 * BAR['holds']:.0f}%. "
+            "Residual 0: the base controller alone (the reference).\n\n"
+            "| step | reactive on | reactive 0 | holds on | holds 0 | falls (on) | pass |\n|---|---|---|---|---|---|---|\n")
+    pct = lambda v: f"{100 * v:.1f}%"  # noqa: E731
+    with open(md, "a") as f:
+        f.write(f"| {row['step']} | {pct(row['reactive_on'])} | {pct(row['reactive_0'])} | {pct(row['holds_on'])} | "
+                f"{pct(row['holds_0'])} | {row['reactive_on_falls']} / {row['holds_on_falls']} | "
+                f"{'PASS' if row['pass'] else 'fail'} |\n")
+    print(f"[acceptance] step {row['step']}: reactive {pct(row['reactive_on'])} (base {pct(row['reactive_0'])}), "
+          f"holds {pct(row['holds_on'])} (base {pct(row['holds_0'])}): {'PASS' if row['pass'] else 'fail'}"
+          f" -> {md}", flush=True)
+
+
+def scored_steps(run_dir: Path) -> set[int]:
+    path = REPO / "logs" / "evals" / run_dir.name / "mujoco" / "arms" / "skills_acceptance.jsonl"
+    if not path.exists():
+        return set()
+    return {json.loads(line)["step"] for line in open(path) if line.strip()}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--checkpoint", help="One checkpoint (agent_<step>.pt).")
+    p.add_argument("--run", help="A run folder: its checkpoints nearest each multiple of --every not yet scored.")
+    p.add_argument("--every", type=int, default=50_000, help="Env steps between scored checkpoints (--run).")
+    p.add_argument("--goals", default=GOALS, help="GOLEM's skill_goals.npz.")
+    p.add_argument("--seq", default="left_only", help="The skill sequence whose runs are replayed.")
+    p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--repo", default=str(REPO), help="The checkout whose get_skill_replay runs (default: this one).")
+    a = p.parse_args()
+    if bool(a.checkpoint) == bool(a.run):
+        p.error("give --checkpoint or --run")
+    if a.checkpoint:
+        ckpt = Path(a.checkpoint).resolve()
+        write(ckpt.parents[1], score(ckpt, a))
+        return
+    run_dir = Path(a.run).resolve()
+    ckpts = {step_of(c): c for c in (run_dir / "checkpoints").glob("agent_*.pt")}
+    if not ckpts:
+        sys.exit(f"no checkpoints in {run_dir}/checkpoints")
+    done = scored_steps(run_dir)
+    targets = sorted({min(ckpts, key=lambda s: abs(s - k * a.every))
+                      for k in range(1, max(ckpts) // a.every + 1)})
+    for step in targets:
+        if step not in done:
+            write(run_dir, score(ckpts[step], a))
+
+
+if __name__ == "__main__":
+    main()
