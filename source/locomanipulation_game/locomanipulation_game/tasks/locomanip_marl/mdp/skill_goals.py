@@ -6,7 +6,8 @@ SkillTargetsCommand is ArmTargetsCommand (commands.py) with three kinds of fresh
   crouch drops), riding on the stance frame or, per arm with paper_world_prob, world-fixed;
 - posture (posture_prob): one of golem_upper_ik's named postures (data/skill_postures.yaml), with small noise
   (posture_pos_noise, posture_rot_noise), both arms, held posture_time_range s (log-uniform);
-- task (the rest): a pick-and-place sequence. The working arm (with task_both_prob both arms) runs through
+- task (the rest): a pick-and-place sequence. The working arm (with task_both_prob both arms, each from the
+  sequences whose torso angle stays within pair_torso_tol / 2 of 0 throughout, so the pair's agree) runs through
   staging -> pre-grasp -> grasp -> lift -> carry -> pre-place -> place -> retreat, one goal per phase, each lasting
   its phase_time_ranges entry (log-uniform), or with long_hold_prob long_hold_range; the other arm holds the prep
   posture throughout (a one-arm move every phase). The sequences are a pool built once per run (skill_pool_size per
@@ -245,6 +246,14 @@ class SkillTargetsCommand(ArmTargetsCommand):
                 torch.save(data, path)
         self._seq_poses = [p.to(self.believed_b.dtype) for p in data["poses"]]
         self._seq_joints = [j.to(self.seed_q.dtype) for j in data["joints"]]
+        # both-arm tasks: each arm's sequences whose torso angle stays within half the pair tolerance of 0 in every
+        # phase, so the two arms' rows never disagree by more than pair_torso_tol (the paper draw's torso pairing)
+        half = 0.5 * cfg.pair_torso_tol if cfg.pair_torso_tol > 0 else float("inf")
+        self._seq_calm = [torch.nonzero(j[..., 0].abs().amax(dim=-1) <= half).flatten() for j in self._seq_joints]
+        if min(len(r) for r in self._seq_calm) == 0:
+            raise RuntimeError(f"no pick-and-place sequence keeps |torso| <= {half} rad for both-arm tasks")
+        print(f"[INFO] SkillTargetsCommand: both-arm tasks draw among {[len(r) for r in self._seq_calm]} sequences "
+              f"with |torso| <= {half:.2f} rad")
 
     def _build_skill_pool(self) -> dict:
         cfg, kin, dev = self.cfg, self._kin, self.device
@@ -478,7 +487,9 @@ class SkillTargetsCommand(ArmTargetsCommand):
         both = torch.rand(m, device=dev) < cfg.task_both_prob
         arms = torch.nn.functional.one_hot(arm, self.num_arms).bool() | both.unsqueeze(1)
         self.task_arms[ids] = arms
-        self.task_rows[ids] = torch.stack([torch.randint(len(p), (m,), device=dev) for p in self._seq_poses], dim=1)
+        rows = torch.stack([torch.randint(len(p), (m,), device=dev) for p in self._seq_poses], dim=1)
+        calm = torch.stack([r[torch.randint(len(r), (m,), device=dev)] for r in self._seq_calm], dim=1)
+        self.task_rows[ids] = torch.where(both.unsqueeze(1), calm, rows)
         world = torch.rand(m, device=dev) < cfg.task_world_prob
         self.world_flag[ids] = arms & world.unsqueeze(1)
         self.world_fixed[ids] = False  # anchored by _update_world_frames when the command is slow
