@@ -168,6 +168,12 @@ else:
     half = 0.5 * (lim[:, 1] - lim[:, 0]) * soft_factor
     solve_low = [round(float(v), 6) for v in (mid - half + margin).tolist()]
     solve_high = [round(float(v), 6) for v in (mid + half - margin).tolist()]
+    # ArmTargetsCommandCfg.solve_limit_overrides: per-joint bounds in place of the margin's (absent: none)
+    upper_names = ([arm_cmd.get("torso_joint_name", "torso_joint")] if use_torso else []) + [
+        name for names in arm_cmd["joint_names"] for name in names]
+    for name, (low, high) in (arm_cmd.get("solve_limit_overrides") or {}).items():
+        i = upper_names.index(name)
+        solve_low[i], solve_high[i] = round(float(low), 6), round(float(high), 6)
     source_extra = {}
     pool_out = None
 

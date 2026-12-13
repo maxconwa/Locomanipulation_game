@@ -560,6 +560,10 @@ class ArmTargetsCommand(CommandTerm):
         limits = self.robot.data.soft_joint_pos_limits[0, self._upper_joint_ids]  # (15, 2)
         self._solve_low = limits[:, 0] + cfg.joint_range_margin
         self._solve_high = limits[:, 1] - cfg.joint_range_margin
+        upper_names = [cfg.torso_joint_name] + [name for names in cfg.joint_names for name in names]
+        for name, (low, high) in (cfg.solve_limit_overrides or {}).items():
+            i = upper_names.index(name)
+            self._solve_low[i], self._solve_high[i] = float(low), float(high)
         self.seed_q = self._default_arm_q.unsqueeze(0).repeat(self.num_envs, 1)  # (N, 15)
 
         pool = self._load_or_build_pool(env)
@@ -923,7 +927,8 @@ class ArmTargetsCommand(CommandTerm):
         limits."""
         cfg, kin = self.cfg, self._kin
         q = kin.solve(command_b.to(kin.dtype), start_q.to(kin.dtype), self._solve_low, self._solve_high, iters=iters,
-                      damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight)
+                      damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight, torso_weight=cfg.solve_torso_weight,
+                      torso_center_gain=cfg.solve_torso_center_gain)
         return q.to(self.seed_q.dtype)
 
     @property
@@ -1084,6 +1089,9 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """deg: continuous roll about approach axis in [-roll_deg, +roll_deg] (full circle)."""
     joint_range_margin: float = 0.1
     """rad: a goal's joint solutions stay this far inside each soft joint limit."""
+    solve_limit_overrides: dict = {}
+    """Joint name -> (low, high) rad: the solve's bounds for that joint in place of the soft limit less
+    joint_range_margin (the pool's and every per-step solve's; exported as arm_ik.solve.low/high)."""
     reach_random_starts: int = 3
     """Random start configurations, besides the rest pose, from which a proposal is tried."""
     reach_check_pos_tol: float = 0.01
@@ -1115,6 +1123,11 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     solve_damping: float = 0.05
     solve_rot_weight: float = 0.5
     """m per rad of rotation in the solve's pose error."""
+    solve_torso_weight: float = 0.1
+    solve_torso_center_gain: float = 0.3
+    """The per-step solve's torso column weight and torso-centring null-space gain (ArmKinematics.solve); exported as
+    arm_ik.solve.torso_weight / torso_center_gain for lmg_deploy and the MuJoCo sim. The pool's rejection sampling
+    keeps ArmKinematics.solve's defaults."""
 
     # -- the gantry, the curriculum
     wait_for_release: bool = True

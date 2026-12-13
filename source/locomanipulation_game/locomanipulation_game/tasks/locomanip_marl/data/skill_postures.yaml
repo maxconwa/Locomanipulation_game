@@ -1,0 +1,1107 @@
+about: 'golem_upper_ik''s named H1-2 arm postures (config/h12/robot.yaml named_configs; the torso at 0, legs at the policy''s
+  default pose, upright) by lmg_deploy''s kinematics (CL_Assets h1_2_magpie.urdf). Poses are [x, y, z, qw, qx, qy, qz] (m,
+  wxyz). wrist: the policy''s goal frames (export arms.ee_frames), the arm command''s convention; grasp: left/right_grasp_frame
+  (golem_skills'' pinch frames). stance: lmg_deploy''s stance frame at that state (stance_height over the lower sole, the
+  pelvis''s heading). pool_nearest: the nearest goal of policies/h12/arm_goal_pool.npz (stance frame) to the wrist pose.'
+policy: 'Paper15DoF_Expanded1M_s42 agent_1000032 (GOLEM PR #98)'
+ee_frames:
+- left_wrist_yaw_link
+- right_wrist_yaw_link
+stance_height: 0.9798
+postures:
+  home:
+    joints_L7_R7:
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - 0.234
+      - 0.2095
+      - 0.095
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      wrist_stance:
+      - 0.234
+      - 0.2095
+      - 0.095
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      grasp_pelvis:
+      - 0.466
+      - 0.2095
+      - 0.0956
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      grasp_stance:
+      - 0.466
+      - 0.2095
+      - 0.0956
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      pool_nearest_mm: 7.0
+      pool_nearest_rot_deg: 163.9
+      pool_min_rot_deg_within_50mm: 28.5
+    right:
+      wrist_pelvis:
+      - 0.234
+      - -0.2095
+      - 0.095
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      wrist_stance:
+      - 0.234
+      - -0.2095
+      - 0.095
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      grasp_pelvis:
+      - 0.466
+      - -0.2095
+      - 0.0956
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      grasp_stance:
+      - 0.466
+      - -0.2095
+      - 0.0956
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      pool_nearest_mm: 12.0
+      pool_nearest_rot_deg: 162.6
+      pool_min_rot_deg_within_50mm: 19.4
+  t_pose:
+    joints_L7_R7:
+    - 0.0
+    - 1.5
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - -1.5
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - 0.234
+      - 0.5473
+      - 0.4096
+      - 0.7317
+      - 0.6816
+      - 0.0
+      - 0.0
+      wrist_stance:
+      - 0.234
+      - 0.5473
+      - 0.4097
+      - 0.7317
+      - 0.6816
+      - 0.0
+      - 0.0
+      grasp_pelvis:
+      - 0.466
+      - 0.5466
+      - 0.4097
+      - 0.7317
+      - 0.6816
+      - 0.0
+      - 0.0
+      grasp_stance:
+      - 0.466
+      - 0.5466
+      - 0.4097
+      - 0.7317
+      - 0.6816
+      - 0.0
+      - 0.0
+      pool_nearest_mm: 8.2
+      pool_nearest_rot_deg: 173.9
+      pool_min_rot_deg_within_50mm: 29.1
+    right:
+      wrist_pelvis:
+      - 0.234
+      - -0.5473
+      - 0.4096
+      - 0.7317
+      - -0.6816
+      - 0.0
+      - 0.0
+      wrist_stance:
+      - 0.234
+      - -0.5473
+      - 0.4097
+      - 0.7317
+      - -0.6816
+      - 0.0
+      - 0.0
+      grasp_pelvis:
+      - 0.466
+      - -0.5466
+      - 0.4097
+      - 0.7317
+      - -0.6816
+      - 0.0
+      - 0.0
+      grasp_stance:
+      - 0.466
+      - -0.5466
+      - 0.4097
+      - 0.7317
+      - -0.6816
+      - 0.0
+      - 0.0
+      pool_nearest_mm: 17.5
+      pool_nearest_rot_deg: 79.9
+      pool_min_rot_deg_within_50mm: 22.6
+  arms_front_45:
+    joints_L7_R7:
+    - -0.75
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - -0.75
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - 0.3982
+      - 0.1451
+      - 0.3354
+      - 0.9305
+      - 0.0
+      - -0.3538
+      - -0.0948
+      wrist_stance:
+      - 0.3982
+      - 0.1451
+      - 0.3354
+      - 0.9305
+      - 0.0
+      - -0.3538
+      - -0.0948
+      grasp_pelvis:
+      - 0.5676
+      - 0.1042
+      - 0.4886
+      - 0.9305
+      - 0.0
+      - -0.3538
+      - -0.0948
+      grasp_stance:
+      - 0.5676
+      - 0.1042
+      - 0.4886
+      - 0.9305
+      - 0.0
+      - -0.3538
+      - -0.0948
+      pool_nearest_mm: 3.7
+      pool_nearest_rot_deg: 90.3
+      pool_min_rot_deg_within_50mm: 23.3
+    right:
+      wrist_pelvis:
+      - 0.3982
+      - -0.1451
+      - 0.3354
+      - 0.9305
+      - 0.0
+      - -0.3538
+      - 0.0948
+      wrist_stance:
+      - 0.3982
+      - -0.1451
+      - 0.3354
+      - 0.9305
+      - 0.0
+      - -0.3538
+      - 0.0948
+      grasp_pelvis:
+      - 0.5676
+      - -0.1042
+      - 0.4886
+      - 0.9305
+      - 0.0
+      - -0.3538
+      - 0.0948
+      grasp_stance:
+      - 0.5676
+      - -0.1042
+      - 0.4886
+      - 0.9305
+      - 0.0
+      - -0.3538
+      - 0.0948
+      pool_nearest_mm: 7.7
+      pool_nearest_rot_deg: 112.5
+      pool_min_rot_deg_within_50mm: 10.1
+  arms_overhead:
+    joints_L7_R7:
+    - 0.0
+    - 2.9
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - -2.9
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - 0.234
+      - 0.2905
+      - 0.7623
+      - 0.1205
+      - 0.9927
+      - 0.0
+      - 0.0
+      wrist_stance:
+      - 0.234
+      - 0.2905
+      - 0.7624
+      - 0.1205
+      - 0.9927
+      - 0.0
+      - 0.0
+      grasp_pelvis:
+      - 0.466
+      - 0.2904
+      - 0.7617
+      - 0.1205
+      - 0.9927
+      - 0.0
+      - 0.0
+      grasp_stance:
+      - 0.466
+      - 0.2904
+      - 0.7618
+      - 0.1205
+      - 0.9927
+      - 0.0
+      - 0.0
+      pool_nearest_mm: 3.7
+      pool_nearest_rot_deg: 101.4
+      pool_min_rot_deg_within_50mm: 15.4
+    right:
+      wrist_pelvis:
+      - 0.234
+      - -0.2905
+      - 0.7623
+      - 0.1205
+      - -0.9927
+      - -0.0
+      - -0.0
+      wrist_stance:
+      - 0.234
+      - -0.2905
+      - 0.7624
+      - 0.1205
+      - -0.9927
+      - 0.0
+      - 0.0
+      grasp_pelvis:
+      - 0.466
+      - -0.2904
+      - 0.7617
+      - 0.1205
+      - -0.9927
+      - -0.0
+      - -0.0
+      grasp_stance:
+      - 0.466
+      - -0.2904
+      - 0.7618
+      - 0.1205
+      - -0.9927
+      - 0.0
+      - 0.0
+      pool_nearest_mm: 11.7
+      pool_nearest_rot_deg: 119.2
+      pool_min_rot_deg_within_50mm: 14.8
+  arms_asym:
+    joints_L7_R7:
+    - -1.45
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - -1.5
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - 0.3588
+      - 0.0736
+      - 0.6023
+      - 0.7485
+      - 0.0
+      - -0.6405
+      - -0.1716
+      wrist_stance:
+      - 0.3588
+      - 0.0736
+      - 0.6024
+      - 0.7485
+      - 0.0
+      - -0.6405
+      - -0.1716
+      grasp_pelvis:
+      - 0.3862
+      - 0.0141
+      - 0.8249
+      - 0.7485
+      - 0.0
+      - -0.6405
+      - -0.1716
+      grasp_stance:
+      - 0.3862
+      - 0.0141
+      - 0.8249
+      - 0.7485
+      - 0.0
+      - -0.6405
+      - -0.1716
+      pool_nearest_mm: 11.9
+      pool_nearest_rot_deg: 178.0
+      pool_min_rot_deg_within_50mm: 34.6
+    right:
+      wrist_pelvis:
+      - 0.234
+      - -0.5473
+      - 0.4096
+      - 0.7317
+      - -0.6816
+      - 0.0
+      - 0.0
+      wrist_stance:
+      - 0.234
+      - -0.5473
+      - 0.4097
+      - 0.7317
+      - -0.6816
+      - 0.0
+      - 0.0
+      grasp_pelvis:
+      - 0.466
+      - -0.5466
+      - 0.4097
+      - 0.7317
+      - -0.6816
+      - 0.0
+      - 0.0
+      grasp_stance:
+      - 0.466
+      - -0.5466
+      - 0.4097
+      - 0.7317
+      - -0.6816
+      - 0.0
+      - 0.0
+      pool_nearest_mm: 17.5
+      pool_nearest_rot_deg: 79.9
+      pool_min_rot_deg_within_50mm: 22.6
+  arms_front_yaw:
+    joints_L7_R7:
+    - -1.45
+    - 0.0
+    - 1.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - -1.45
+    - 0.0
+    - -1.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - 0.3965
+      - 0.2865
+      - 0.5425
+      - 0.7392
+      - -0.3071
+      - -0.5621
+      - 0.2082
+      wrist_stance:
+      - 0.3965
+      - 0.2865
+      - 0.5425
+      - 0.7392
+      - -0.3071
+      - -0.5621
+      - 0.2082
+      grasp_pelvis:
+      - 0.4611
+      - 0.4381
+      - 0.7057
+      - 0.7392
+      - -0.3071
+      - -0.5621
+      - 0.2082
+      grasp_stance:
+      - 0.4611
+      - 0.4381
+      - 0.7057
+      - 0.7392
+      - -0.3071
+      - -0.5621
+      - 0.2082
+      pool_nearest_mm: 8.7
+      pool_nearest_rot_deg: 156.2
+      pool_min_rot_deg_within_50mm: 10.8
+    right:
+      wrist_pelvis:
+      - 0.3965
+      - -0.2865
+      - 0.5425
+      - 0.7392
+      - 0.3071
+      - -0.5621
+      - -0.2082
+      wrist_stance:
+      - 0.3965
+      - -0.2865
+      - 0.5425
+      - 0.7392
+      - 0.3071
+      - -0.5621
+      - -0.2082
+      grasp_pelvis:
+      - 0.4611
+      - -0.4381
+      - 0.7057
+      - 0.7392
+      - 0.3071
+      - -0.5621
+      - -0.2082
+      grasp_stance:
+      - 0.4611
+      - -0.4381
+      - 0.7057
+      - 0.7392
+      - 0.3071
+      - -0.5621
+      - -0.2082
+      pool_nearest_mm: 12.8
+      pool_nearest_rot_deg: 77.1
+      pool_min_rot_deg_within_50mm: 17.8
+  init_1:
+    joints_L7_R7:
+    - 0.0
+    - 0.35
+    - 0.0
+    - 1.3
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - -0.35
+    - 0.0
+    - 1.3
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - 0.0564
+      - 0.3982
+      - -0.0833
+      - 0.7839
+      - 0.1386
+      - 0.5959
+      - 0.1054
+      wrist_stance:
+      - 0.0564
+      - 0.3982
+      - -0.0832
+      - 0.7839
+      - 0.1386
+      - 0.5959
+      - 0.1054
+      grasp_pelvis:
+      - 0.1191
+      - 0.4748
+      - -0.2931
+      - 0.7839
+      - 0.1386
+      - 0.5959
+      - 0.1054
+      grasp_stance:
+      - 0.1191
+      - 0.4748
+      - -0.2931
+      - 0.7839
+      - 0.1386
+      - 0.5959
+      - 0.1054
+      pool_nearest_mm: 4.9
+      pool_nearest_rot_deg: 122.5
+      pool_min_rot_deg_within_50mm: 17.0
+    right:
+      wrist_pelvis:
+      - 0.0564
+      - -0.3982
+      - -0.0833
+      - 0.7839
+      - -0.1386
+      - 0.5959
+      - -0.1054
+      wrist_stance:
+      - 0.0564
+      - -0.3982
+      - -0.0832
+      - 0.7839
+      - -0.1386
+      - 0.5959
+      - -0.1054
+      grasp_pelvis:
+      - 0.1191
+      - -0.4748
+      - -0.2931
+      - 0.7839
+      - -0.1386
+      - 0.5959
+      - -0.1054
+      grasp_stance:
+      - 0.1191
+      - -0.4748
+      - -0.2931
+      - 0.7839
+      - -0.1386
+      - 0.5959
+      - -0.1054
+      pool_nearest_mm: 10.5
+      pool_nearest_rot_deg: 166.7
+      pool_min_rot_deg_within_50mm: 6.4
+  init_2:
+    joints_L7_R7:
+    - 0.7
+    - 0.35
+    - 0.0
+    - 1.3
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.7
+    - -0.35
+    - 0.0
+    - 1.3
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - -0.3138
+      - 0.3739
+      - 0.0075
+      - 0.5297
+      - 0.1122
+      - 0.8318
+      - 0.1226
+      wrist_stance:
+      - -0.3138
+      - 0.3739
+      - 0.0075
+      - 0.5297
+      - 0.1122
+      - 0.8318
+      - 0.1226
+      grasp_pelvis:
+      - -0.4092
+      - 0.4474
+      - -0.1908
+      - 0.5297
+      - 0.1122
+      - 0.8318
+      - 0.1226
+      grasp_stance:
+      - -0.4092
+      - 0.4474
+      - -0.1908
+      - 0.5297
+      - 0.1122
+      - 0.8318
+      - 0.1226
+      pool_nearest_mm: 158.4
+      pool_nearest_rot_deg: 140.8
+      pool_min_rot_deg_within_50mm: null
+    right:
+      wrist_pelvis:
+      - -0.3138
+      - -0.3739
+      - 0.0075
+      - 0.5297
+      - -0.1122
+      - 0.8318
+      - -0.1226
+      wrist_stance:
+      - -0.3138
+      - -0.3739
+      - 0.0075
+      - 0.5297
+      - -0.1122
+      - 0.8318
+      - -0.1226
+      grasp_pelvis:
+      - -0.4092
+      - -0.4474
+      - -0.1908
+      - 0.5297
+      - -0.1122
+      - 0.8318
+      - -0.1226
+      grasp_stance:
+      - -0.4092
+      - -0.4474
+      - -0.1908
+      - 0.5297
+      - -0.1122
+      - 0.8318
+      - -0.1226
+      pool_nearest_mm: 146.1
+      pool_nearest_rot_deg: 135.0
+      pool_min_rot_deg_within_50mm: null
+  init_3:
+    joints_L7_R7:
+    - 0.7
+    - 0.35
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.7
+    - -0.35
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - -0.0422
+      - 0.3437
+      - 0.0479
+      - 0.925
+      - 0.1636
+      - 0.3416
+      - 0.0297
+      wrist_stance:
+      - -0.0422
+      - 0.3437
+      - 0.0479
+      - 0.925
+      - 0.1636
+      - 0.3416
+      - 0.0297
+      grasp_pelvis:
+      - 0.1357
+      - 0.3822
+      - -0.096
+      - 0.925
+      - 0.1636
+      - 0.3416
+      - 0.0297
+      grasp_stance:
+      - 0.1357
+      - 0.3822
+      - -0.096
+      - 0.925
+      - 0.1636
+      - 0.3416
+      - 0.0297
+      pool_nearest_mm: 4.6
+      pool_nearest_rot_deg: 135.0
+      pool_min_rot_deg_within_50mm: 18.8
+    right:
+      wrist_pelvis:
+      - -0.0422
+      - -0.3437
+      - 0.0479
+      - 0.925
+      - -0.1636
+      - 0.3416
+      - -0.0297
+      wrist_stance:
+      - -0.0422
+      - -0.3437
+      - 0.0479
+      - 0.925
+      - -0.1636
+      - 0.3416
+      - -0.0297
+      grasp_pelvis:
+      - 0.1357
+      - -0.3822
+      - -0.096
+      - 0.925
+      - -0.1636
+      - 0.3416
+      - -0.0297
+      grasp_stance:
+      - 0.1357
+      - -0.3822
+      - -0.096
+      - 0.925
+      - -0.1636
+      - 0.3416
+      - -0.0297
+      pool_nearest_mm: 8.7
+      pool_nearest_rot_deg: 105.1
+      pool_min_rot_deg_within_50mm: 11.5
+  prep:
+    joints_L7_R7:
+    - 0.7
+    - 0.35
+    - 0.0
+    - -0.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.7
+    - -0.35
+    - 0.0
+    - -0.7
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - 0.0182
+      - 0.2938
+      - 0.1834
+      - 0.9861
+      - 0.1638
+      - 0.0037
+      - -0.0282
+      wrist_stance:
+      - 0.0182
+      - 0.2938
+      - 0.1835
+      - 0.9861
+      - 0.1638
+      - 0.0037
+      - -0.0282
+      grasp_pelvis:
+      - 0.2498
+      - 0.281
+      - 0.1802
+      - 0.9861
+      - 0.1638
+      - 0.0037
+      - -0.0282
+      grasp_stance:
+      - 0.2498
+      - 0.281
+      - 0.1802
+      - 0.9861
+      - 0.1638
+      - 0.0037
+      - -0.0282
+      pool_nearest_mm: 9.0
+      pool_nearest_rot_deg: 69.0
+      pool_min_rot_deg_within_50mm: 17.7
+    right:
+      wrist_pelvis:
+      - 0.0182
+      - -0.2938
+      - 0.1834
+      - 0.9861
+      - -0.1638
+      - 0.0037
+      - 0.0282
+      wrist_stance:
+      - 0.0182
+      - -0.2938
+      - 0.1835
+      - 0.9861
+      - -0.1638
+      - 0.0037
+      - 0.0282
+      grasp_pelvis:
+      - 0.2498
+      - -0.281
+      - 0.1802
+      - 0.9861
+      - -0.1638
+      - 0.0037
+      - 0.0282
+      grasp_stance:
+      - 0.2498
+      - -0.281
+      - 0.1802
+      - 0.9861
+      - -0.1638
+      - 0.0037
+      - 0.0282
+      pool_nearest_mm: 13.5
+      pool_nearest_rot_deg: 146.2
+      pool_min_rot_deg_within_50mm: 17.3
+  staging_right:
+    joints_L7_R7:
+    - 0.7
+    - 0.35
+    - 0.0
+    - -0.7
+    - 0.0
+    - 0.0
+    - 0.0
+    - -1.0597
+    - -0.8747
+    - 1.5802
+    - -0.5551
+    - 2.4575
+    - -0.0036
+    - -1.2632
+    left:
+      wrist_pelvis:
+      - 0.0182
+      - 0.2938
+      - 0.1834
+      - 0.9861
+      - 0.1638
+      - 0.0037
+      - -0.0282
+      wrist_stance:
+      - 0.0182
+      - 0.2938
+      - 0.1835
+      - 0.9861
+      - 0.1638
+      - 0.0037
+      - -0.0282
+      grasp_pelvis:
+      - 0.2498
+      - 0.281
+      - 0.1802
+      - 0.9861
+      - 0.1638
+      - 0.0037
+      - -0.0282
+      grasp_stance:
+      - 0.2498
+      - 0.281
+      - 0.1802
+      - 0.9861
+      - 0.1638
+      - 0.0037
+      - -0.0282
+      pool_nearest_mm: 9.0
+      pool_nearest_rot_deg: 69.0
+      pool_min_rot_deg_within_50mm: 17.7
+    right:
+      wrist_pelvis:
+      - 0.2622
+      - -0.2046
+      - 0.284
+      - 0.766
+      - 0.0017
+      - 0.6429
+      - 0.0032
+      wrist_stance:
+      - 0.2622
+      - -0.2046
+      - 0.2841
+      - 0.766
+      - 0.0017
+      - 0.6429
+      - 0.0032
+      grasp_pelvis:
+      - 0.303
+      - -0.203
+      - 0.0557
+      - 0.766
+      - 0.0017
+      - 0.6429
+      - 0.0032
+      grasp_stance:
+      - 0.303
+      - -0.203
+      - 0.0557
+      - 0.766
+      - 0.0017
+      - 0.6429
+      - 0.0032
+      pool_nearest_mm: 8.1
+      pool_nearest_rot_deg: 73.1
+      pool_min_rot_deg_within_50mm: 21.9
+  staging_left:
+    joints_L7_R7:
+    - -1.0597
+    - 0.8747
+    - -1.5802
+    - -0.5551
+    - -2.4575
+    - -0.0036
+    - 1.2632
+    - 0.7
+    - -0.35
+    - 0.0
+    - -0.7
+    - 0.0
+    - 0.0
+    - 0.0
+    left:
+      wrist_pelvis:
+      - 0.2622
+      - 0.2046
+      - 0.284
+      - 0.766
+      - -0.0017
+      - 0.6429
+      - -0.0032
+      wrist_stance:
+      - 0.2622
+      - 0.2046
+      - 0.2841
+      - 0.766
+      - -0.0017
+      - 0.6429
+      - -0.0032
+      grasp_pelvis:
+      - 0.303
+      - 0.203
+      - 0.0557
+      - 0.766
+      - -0.0017
+      - 0.6429
+      - -0.0032
+      grasp_stance:
+      - 0.303
+      - 0.203
+      - 0.0557
+      - 0.766
+      - -0.0017
+      - 0.6429
+      - -0.0032
+      pool_nearest_mm: 8.0
+      pool_nearest_rot_deg: 88.2
+      pool_min_rot_deg_within_50mm: 24.3
+    right:
+      wrist_pelvis:
+      - 0.0182
+      - -0.2938
+      - 0.1834
+      - 0.9861
+      - -0.1638
+      - 0.0037
+      - 0.0282
+      wrist_stance:
+      - 0.0182
+      - -0.2938
+      - 0.1835
+      - 0.9861
+      - -0.1638
+      - 0.0037
+      - 0.0282
+      grasp_pelvis:
+      - 0.2498
+      - -0.281
+      - 0.1802
+      - 0.9861
+      - -0.1638
+      - 0.0037
+      - 0.0282
+      grasp_stance:
+      - 0.2498
+      - -0.281
+      - 0.1802
+      - 0.9861
+      - -0.1638
+      - 0.0037
+      - 0.0282
+      pool_nearest_mm: 13.5
+      pool_nearest_rot_deg: 146.2
+      pool_min_rot_deg_within_50mm: 17.3
+  golem_skills_H12_LMG_PREP:
+    note: golem_skills robots.H12_LMG_PREP (grasp frames given in the stance frame); wrist_stance by lmg_deploy's GraspFrames.wrist_goal
+    left:
+      grasp_stance:
+      - 0.4
+      - 0.27
+      - -0.03
+      - 0.9626
+      - -0.1359
+      - 0.2319
+      - -0.034
+      wrist_stance:
+      - 0.1932
+      - 0.2997
+      - 0.0709
+      - 0.9626
+      - -0.1359
+      - 0.2319
+      - -0.034
+      pool_nearest_mm: 7.7
+      pool_min_rot_deg_within_50mm: 20.2
+    right:
+      grasp_stance:
+      - 0.4
+      - -0.27
+      - -0.03
+      - 0.9626
+      - 0.1359
+      - 0.2319
+      - 0.034
+      wrist_stance:
+      - 0.1932
+      - -0.2997
+      - 0.0709
+      - 0.9626
+      - 0.1359
+      - 0.2319
+      - 0.034
+      pool_nearest_mm: 7.0
+      pool_min_rot_deg_within_50mm: 23.8

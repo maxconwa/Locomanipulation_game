@@ -128,7 +128,10 @@ def read_deploy_settings(run_dir: Path) -> dict:
                   "joint_range_margin": float(arm_cmd["joint_range_margin"]),
                   "random_starts": int(arm_cmd["reach_random_starts"]),
                   "use_torso": bool(arm_cmd.get("use_torso", False)),
-                  "draw_from_last": bool(arm_cmd.get("draw_from_last", False))},
+                  "draw_from_last": bool(arm_cmd.get("draw_from_last", False)),
+                  # absent: a run from before they were cfg fields (ArmKinematics.solve's defaults)
+                  "torso_weight": float(arm_cmd.get("solve_torso_weight", 0.1)),
+                  "torso_center_gain": float(arm_cmd.get("solve_torso_center_gain", 0.3))},
     }
     sampler_keys = ("rel_standing_envs", "pure_longitudinal_prob", "pure_longitudinal_speed", "pure_lateral_prob",
                     "pure_lateral_speed", "pure_turn_prob", "pure_turn_speed", "resampling_time_range",

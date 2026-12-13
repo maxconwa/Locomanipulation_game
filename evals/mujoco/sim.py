@@ -265,6 +265,9 @@ class MarlMujoco:
         # arms ([torso, left 7, right 7]) for a run with the torso unlocked (ArmTargetsCommandCfg.use_torso), else the
         # two arms with the torso held at its default angle
         self.use_torso = bool(c["solve"].get("use_torso", False))
+        # the solve's torso weight and centring gain (absent from older exports: ArmKinematics.solve's defaults)
+        self._torso_solve = {"torso_weight": float(c["solve"].get("torso_weight", 0.1)),
+                             "torso_center_gain": float(c["solve"].get("torso_center_gain", 0.3))}
         self.up_idx = np.arange(TORSO if self.use_torso else TORSO + 1, len(ALL_NAMES))
         self.n_up = len(self.up_idx)
         if len(c["solve"]["low"]) != self.n_up or len(self.arm_scale) != self.n_up:
@@ -468,7 +471,8 @@ class MarlMujoco:
         c = self.arm_ik["solve"]
         def solve(q, n):
             return self._kin.solve(torch.tensor(self.believed)[None], self._kin_q(q), self._solve_low, self._solve_high,
-                                   iters=n, damping=c["damping"], rot_weight=c["rot_weight"])[0].numpy().reshape(-1)
+                                   iters=n, damping=c["damping"], rot_weight=c["rot_weight"],
+                                   **self._torso_solve)[0].numpy().reshape(-1)
         if self.elbows_out <= 0.0:
             return solve(start_q, iters)
         # with the elbow bias: each iteration a solve step, then an elbow step once both wrists are within
@@ -499,7 +503,7 @@ class MarlMujoco:
         Qt = Qt if self.use_torso else Qt.view(n, 2, 7)
         goal = torch.as_tensor(np.asarray(goal_b, float))[None].expand(n, 2, 7)
         q = self._kin.solve(goal, Qt, self._solve_low, self._solve_high, iters=self.ELBOW_ITERS, damping=c["damping"],
-                            rot_weight=c["rot_weight"])
+                            rot_weight=c["rot_weight"], **self._torso_solve)
         p, R = self._kin._arm_links(q)
         pos = (p[:, :, 6] - goal[..., :3]).norm(dim=-1).numpy()
         rot = AK.rotation_error(AK.matrix_from_quat(goal[..., 3:]), R[:, :, 6]).norm(dim=-1).numpy()

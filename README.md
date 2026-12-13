@@ -79,6 +79,15 @@ disturbances:
   point; while an arm goal is held, 3 pushes a minute on one wrist, `1-3 s` of `2-15 N`, 80% within `30 deg` of
   straight down.
 
+`LocoManip-Marl-Skills-v0` (`skills_env_cfg.py`, `mdp/skill_goals.py`) is the paper task with the arm goals GOLEM's
+grasp and pick_place skills send, for deployment rather than the paper: 40% of fresh arm goals the paper pool's, 15%
+golem_upper_ik's named postures (`data/skill_postures.yaml`, with noise), 45% pick-and-place tasks (staging,
+pre-grasp, grasp, lift, carry, pre-place, place, retreat at a 0.82-0.92 m table; one arm working while the other holds
+prep; moves in segments of at most 10 cm / 0.35 rad; mostly world-fixed while the command is slow), the solve's joint
+margin 0.03 rad with per-joint bounds covering the named postures, 40% stands, and settling terms: the arms' tight
+kernel (15 mm, 0.1 rad) and, near the goal, costs on the wrists' speed, the residual and its rate and the torso's
+speed; the legs' stance height, stance symmetry and ankle-roll margin.
+
 `LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`, `agents/skrl_mappo_wholebody_cfg.yaml`) is the paper's monolithic
 baseline: one agent for all 26 joints on the same task, warm start included. It observes both agents' observations
 combined (no lambdas), its 26 actions are interpreted as the legs' then the arms', and its reward is the sum of both
@@ -127,7 +136,7 @@ git submodule update --init --recursive   # third_party/CL_Assets: the robot's U
 git lfs pull                              # the *.pt files (paper_results/'s checkpoints and goal pools)
 conda activate env_isaaclab
 pip install -e source/locomanipulation_game
-python scripts/list_envs.py               # ours: the five ids that start with LocoManip-
+python scripts/list_envs.py               # ours: the six ids that start with LocoManip-
 ```
 
 The MuJoCo evaluations and the deploy gate's CPU checks run in a second python with mujoco, torch, numpy, scipy,
