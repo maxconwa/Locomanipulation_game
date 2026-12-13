@@ -418,7 +418,9 @@ class MarlMujoco:
         draw_iters damped-least-squares iterations from start_q (the goal pool's solution of its rows: (15,)
         [torso, left 7, right 7] with the torso unlocked, else (2, 7)), or
         without start_q from the best of the multi-start solve (ArmKinematics.solve_from_starts: a pose that is not a
-        pool row), then one step's update. The actors' observations change with the command: take them again
+        pool row); with the torso unlocked and the export's solve.draw_from_last, also from the last solution and the
+        default angles, keeping the best (ArmKinematics.solve_best, as ArmTargetsCommand; not with elbows_out, whose
+        branch choice it would undo); then one step's update. The actors' observations change with the command: take them again
         (observations) before the next step."""
         c = self.arm_ik["solve"]
         poses_b = np.asarray(poses_b, float).reshape(2, 7)
@@ -439,7 +441,15 @@ class MarlMujoco:
             at_drop = self.goal_v.copy()
             at_drop[:, 2] += float(drop)
             start_q = self._elbows_out_start(start_q, at_drop)
-        self.seed_q = self._solve(np.asarray(start_q, float).reshape(-1), c["draw_iters"])
+        start_q = np.asarray(start_q, float).reshape(-1)
+        if self.use_torso and c.get("draw_from_last", False) and self.elbows_out <= 0.0:
+            starts = torch.tensor(np.stack([start_q, np.asarray(self.seed_q, float).reshape(-1),
+                                            np.asarray(self.default[self.up_idx], float).reshape(-1)]))[:, None]
+            q, _ = self._kin.solve_best(torch.tensor(self.believed)[None], starts, self._solve_low, self._solve_high,
+                                        iters=c["draw_iters"], damping=c["damping"], rot_weight=c["rot_weight"])
+            self.seed_q = q[0].numpy().reshape(-1)
+        else:
+            self.seed_q = self._solve(start_q, c["draw_iters"])
         self._update_arm_command()
 
     def still(self) -> bool:

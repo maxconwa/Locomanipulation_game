@@ -46,6 +46,8 @@ class GoalPool:
             self.poses[i], self.joints[i], self.masks[i] = self.poses[i][keep], self.joints[i][keep], self.masks[i][keep]
         self.drops = data["drops"].astype(float)
         self.pair_retries = int(sampler["pair_retries"])
+        # rad: the two rows' torso angles within it (mdp.draw_torso_pairs); absent (a run from before it): independent
+        self.pair_torso_tol = float(sampler.get("pair_torso_tol", 0.0))
         self.levels, self.max_drop = int(sampler["curriculum_levels"]), float(sampler["curriculum_drop"])
         self.z_low = float(sampler["goal_box_z_low"])
         self.z_on_pinch = bool(sampler.get("z_on_pinch", False))
@@ -65,13 +67,24 @@ class GoalPool:
         bits = np.stack([(m >> i) & 1 for i in range(len(self.drops))])
         return self.drops[bits.argmax(axis=0)]
 
+    def _torso_pair(self, rng: np.random.Generator, eligible: list[np.ndarray], angles: list[np.ndarray]) -> list[int]:
+        """A row per arm (eligible sorted by angles, their torso angles): mdp.draw_torso_pairs for one draw."""
+        lead = int(rng.integers(2))
+        i = int(rng.integers(len(eligible[lead])))
+        j = _nearest_window(angles[1 - lead], float(angles[lead][i]), self.pair_torso_tol, float(rng.random()))
+        rows = [0, 0]
+        rows[lead], rows[1 - lead] = int(eligible[lead][i]), int(eligible[1 - lead][j])
+        return rows
+
     def draw(self, rng: np.random.Generator, level: int = 1,
              where: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
         """(poses (2, 7), joints): a pool row per arm among the level's (z at least goal_box's lower bound less
         f x curriculum_drop, reached at a drop no larger; f = (level - 1) / (levels - 1)), drawn again (pair_retries
         times) while the two arms' stored solutions collide with each other or share no drop the level allows; the
-        last draw is kept. joints: the rows' stored solutions, (15,) [torso, left 7, right 7] for a pool with the
-        torso unlocked (each row's torso angle averaged, as ArmTargetsCommand._combine_pool_q), else (2, 7). self.drop: the pair's pelvis drop (the smallest common one). where: per arm a (rows,) bool
+        last draw is kept; with the torso unlocked and pair_torso_tol, each draw's rows have torso angles within it of
+        each other (mdp.draw_torso_pairs: a lead arm, its row uniform, the other's uniform among its rows within tol,
+        the nearest when none is). joints: the rows' stored solutions, (15,) [torso, left 7, right 7] for a pool with
+        the torso unlocked (each row's torso angle averaged, as ArmTargetsCommand._combine_pool_q), else (2, 7). self.drop: the pair's pelvis drop (the smallest common one). where: per arm a (rows,) bool
         mask further limiting the rows (the videos' low and high goals; training has none)."""
         max_drop = (level - 1) / max(self.levels - 1, 1) * self.max_drop
         allowed = sum(1 << i for i, d in enumerate(self.drops) if d <= max_drop + 1e-6)
@@ -81,8 +94,15 @@ class GoalPool:
             eligible = [e[w[e]] for e, w in zip(eligible, where)]
             if not all(len(e) for e in eligible):
                 raise ValueError("no pool row is both the level's and where's")
+        torso = self.joints[0].shape[1] == 8 and self.pair_torso_tol > 0.0
+        if torso:  # each arm's eligible rows sorted by their torso angle
+            eligible = [e[np.argsort(j[e, 0], kind="stable")] for e, j in zip(eligible, self.joints)]
+            angles = [j[e, 0] for e, j in zip(eligible, self.joints)]
         for _ in range(self.pair_retries + 1):
-            rows = [int(e[rng.integers(len(e))]) for e in eligible]
+            if torso:
+                rows = self._torso_pair(rng, eligible, angles)
+            else:
+                rows = [int(e[rng.integers(len(e))]) for e in eligible]
             if self.joints[0].shape[1] == 8:
                 jl, jr = self.joints[0][rows[0]], self.joints[1][rows[1]]
                 q = np.concatenate([[0.5 * (jl[0] + jr[0])], jl[1:], jr[1:]])
@@ -94,6 +114,17 @@ class GoalPool:
         self.drop = (self._lowest_drop(common) if common else
                      max(self._lowest_drop(int(m[r])) for m, r in zip(self.masks, rows)))
         return np.stack([p[r] for p, r in zip(self.poses, rows)]), q
+
+
+def _nearest_window(angle: np.ndarray, t: float, tol: float, u: float) -> int:
+    """mdp.draw_torso_pairs' pick in angle (sorted): uniform (u in [0, 1)) among the angles within tol of t, else the
+    nearest one."""
+    lo, hi = int(np.searchsorted(angle, t - tol)), int(np.searchsorted(angle, t + tol, side="right"))
+    if hi > lo:
+        return lo + min(int(u * (hi - lo)), hi - lo - 1)
+    at = min(int(np.searchsorted(angle, t)), len(angle) - 1)
+    below = max(at - 1, 0)
+    return below if abs(angle[below] - t) < abs(angle[at] - t) else at
 
 
 def reward_share(settings: dict, given: dict | None) -> dict:
