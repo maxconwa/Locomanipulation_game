@@ -65,6 +65,49 @@ def rotation_error(R_goal: torch.Tensor, R: torch.Tensor) -> torch.Tensor:
     return torch.where(s > 1e-9, v / s.clamp(min=1e-12) * angle, 2.0 * v)
 
 
+def sort_by_torso(rows: torch.Tensor, torso: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Pool rows (n,) and their stored torso angles (n,), both reordered by the angle (draw_torso_pairs' input)."""
+    angle, order = torch.sort(torso)
+    return rows[order], angle
+
+
+def draw_torso_pairs(rows: list[torch.Tensor], torso: list[torch.Tensor], tol: float, shape: tuple[int, ...],
+                     generator: torch.Generator | None = None) -> list[torch.Tensor]:
+    """A pool row per arm for each of shape's draws, both arms' stored torso angles within tol (rad) of each other.
+
+    rows, torso: per arm its eligible rows and their stored torso angles (pool joints column 0), sorted by the angle
+    (sort_by_torso). Each draw picks a lead arm (uniform), the lead's row uniform among its rows, then the other arm's
+    row uniform among its rows whose torso angle is within tol of the lead's (the nearest one when none is). Each row
+    holds the arm's goal reached with its own torso angle; the two arms share one torso, so a pair whose angles are far
+    apart is often reachable by neither (ArmTargetsCommand's doc). tol <= 0: both rows uniform and independent."""
+    device = rows[0].device
+    if tol <= 0.0:
+        return [r[torch.randint(len(r), shape, device=device, generator=generator)] for r in rows]
+    n = math.prod(shape)
+    lead = torch.randint(2, (n,), device=device, generator=generator)
+    out = [torch.empty(n, dtype=torch.long, device=device) for _ in rows]
+    for a in (0, 1):
+        sel = torch.nonzero(lead == a).flatten()
+        if len(sel) == 0:
+            continue
+        b = 1 - a
+        i = torch.randint(len(rows[a]), (len(sel),), device=device, generator=generator)
+        t = torso[a][i]
+        angle = torso[b]
+        lo = torch.searchsorted(angle, t - tol)
+        hi = torch.searchsorted(angle, t + tol, right=True)
+        width = hi - lo
+        # an empty window: the row nearest t (the neighbours of its insertion point)
+        at = torch.searchsorted(angle, t).clamp(max=len(angle) - 1)
+        below = (at - 1).clamp(min=0)
+        nearest = torch.where((angle[below] - t).abs() < (angle[at] - t).abs(), below, at)
+        u = torch.rand(len(sel), device=device, generator=generator)
+        j = torch.where(width > 0, lo + (u * width.clamp(min=1)).long().clamp(max=(width - 1).clamp(min=0)), nearest)
+        out[a][sel] = rows[a][i]
+        out[b][sel] = rows[b][j]
+    return [o.view(shape) for o in out]
+
+
 class ArmKinematics:
     """Both arms of the URDF's robot from the pelvis: fk, jacobian, solve, collides (module doc)."""
 

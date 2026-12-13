@@ -66,7 +66,9 @@ disturbances:
   DLS rejection-sampling pool (`arm_goal_pool.pt`) in the stance frame (4-8 s uniform duration, 10% rest) with pinch
   point (`<arm>_grasp_frame`, 0.232 m along `wrist_yaw_link` +x) in `x: [0.05, 0.65]`, `y: [-0.20, 0.65]` (20 cm across
   midline out to full reach, right arm mirrored), `z: [-0.28, 0.85]` (curriculum opens `0.30 m` lower), approach pitch
-  `[-45, 89]` deg below horizontal, heading `[-90, 90]` deg, and full continuous roll `[-180, 180]` deg.
+  `[-45, 89]` deg below horizontal, heading `[-90, 90]` deg, and full continuous roll `[-180, 180]` deg. Each pool row
+  reaches its arm's goal with its own torso angle; a goal pairs a left and a right row whose torso angles are within
+  `0.2 rad` (`pair_torso_tol`), so the shared torso can reach both.
 - **Paper velocity commands.** 4-8 s uniform duration, 0.5 s low-pass: 25% stand, 30% uniform over
   `[-0.5, 0.5] x [-0.5, 0.5] m/s` and `[-1, 1] rad/s`, 15% each longitudinal (`|vx| in [0.1, 0.5]`), lateral
   (`|vy| in [0.1, 0.5]`), and turn-in-place (`|wz| in [0.2, 1.0]`).

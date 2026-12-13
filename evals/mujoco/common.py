@@ -78,8 +78,8 @@ def read_deploy_settings(run_dir: Path) -> dict:
       gait_period, zero_cmd_eps, command_ranges, command_filter_tau   the gait clock and the velocity command
       command_sampler             mdp.ModalVelocityCommand's draw (evals.common.legs_scorecard.sampled_program)
       arm_goals                   whether the run trained arm goals at all (arm_goal_prob > 0)
-      arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, the curriculum's levels and height
-                                  offsets, and the wrist's up cone (the pool file is export_marl.py's)
+      arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, pair_torso_tol, the curriculum's levels
+                                  and height offsets, and the wrist's up cone (the pool file is export_marl.py's)
       reward_share                per agent, the [low, high] its lambda was drawn from
       legs_obs_terms, arms_obs_terms   each actor's observation terms in order (whole_obs_terms for the whole-body
                                   agent's run)"""
@@ -164,6 +164,7 @@ def read_deploy_settings(run_dir: Path) -> dict:
             "z_on_pinch": "unified_pinch_z" in arm_cmd,
             "stance_height": float(arm_cmd["stance_height"]),
             **({"pair_retries": int(arm_cmd["pair_retries"])} if "pair_retries" in arm_cmd else {}),
+            **({"pair_torso_tol": float(arm_cmd["pair_torso_tol"])} if "pair_torso_tol" in arm_cmd else {}),
             "wrist_up_cone_deg": float(arm_cmd["wrist_up_cone_deg"] if "wrist_up_cone_deg" in arm_cmd
                                        else arm_cmd.get("unified_roll_deg", 180.0)),
         },

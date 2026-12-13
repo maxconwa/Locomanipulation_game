@@ -31,7 +31,7 @@ from isaaclab.utils.math import (
 from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
 
 from ..terrain import ground_height
-from .arm_kinematics import ArmKinematics
+from .arm_kinematics import ArmKinematics, draw_torso_pairs, sort_by_torso
 from .legs_rewards import standing_command
 
 if TYPE_CHECKING:
@@ -472,9 +472,10 @@ class ArmTargetsCommand(CommandTerm):
     of the drops 0, drop_step, ... curriculum_drop, within reach_check_pos_tol / reach_check_rot_tol inside the joint
     limits (the soft limits less joint_range_margin) without self-collision; each row keeps the mask of the drops it
     is reached at. The kept poses are a pool of pool_size per arm, built once per run and saved to
-    <log_dir>/<pool_file>; a goal is one pool row per arm among the level's (the goal curriculum), drawn again
-    (pair_retries times) while the two arms' solutions collide with each other or the two share no drop the level
-    allows. The pair's smallest common drop is the crouch it needs (needs_legs, z_offset = minus it). With
+    <log_dir>/<pool_file>; a goal is one pool row per arm among the level's (the goal curriculum), the two rows' torso
+    angles within pair_torso_tol of each other (draw_torso_pairs: each row reaches its goal with its own torso angle,
+    and the arms share one torso), drawn again (pair_retries times) while the two arms' solutions collide with each
+    other or the two share no drop the level allows. The pair's smallest common drop is the crouch it needs (needs_legs, z_offset = minus it). With
     rest_goal_prob, that share of arm goals is the rest pose.
 
     **Goal heights.** Every non-rest arm goal rides on the stance frame: the pelvis's horizontal position at
@@ -568,7 +569,8 @@ class ArmTargetsCommand(CommandTerm):
             self._kin.pinch_points(p.to(self._kin.dtype), a)[:, 2] for a, p in enumerate(self._pool_poses)
         ]
         self._drops = torch.as_tensor(pool["drops"], dtype=torch.float32, device=self.device)
-        self._eligible: tuple[int, list[torch.Tensor], int] | None = None  # (level, rows per arm, allowed drop bits)
+        # (level, rows per arm sorted by their torso angle, those angles, allowed drop bits)
+        self._eligible: tuple[int, list[torch.Tensor], list[torch.Tensor], int] | None = None
 
     def __str__(self) -> str:
         cfg = self.cfg
@@ -835,7 +837,8 @@ class ArmTargetsCommand(CommandTerm):
                 getattr(self, key)[arm_ids] = value
 
     def _combine_pool_q(self, q_left: torch.Tensor, q_right: torch.Tensor) -> torch.Tensor:
-        """Combine left and right 15-DoF pool joint rows (..., 8) into (..., 15)."""
+        """Combine left and right 15-DoF pool joint rows (..., 8) into (..., 15): the torso at the rows' mean, which
+        draw_torso_pairs keeps within pair_torso_tol of each row's own."""
         q_torso = 0.5 * (q_left[..., 0:1] + q_right[..., 0:1])
         return torch.cat([q_torso, q_left[..., 1:], q_right[..., 1:]], dim=-1)
 
@@ -845,11 +848,12 @@ class ArmTargetsCommand(CommandTerm):
         m = len(arm_ids)
         cfg = self.cfg
         rest = torch.rand(m, device=self.device) < cfg.rest_goal_prob
-        # a pool row per arm among the level's: pair_retries more candidates per env, the first whose arms don't
-        # collide with each other and share a pelvis drop the level allows
-        eligible, allowed = self._eligible_rows()
+        # a pool row per arm among the level's, their torso angles within pair_torso_tol: pair_retries more
+        # candidates per env, the first whose arms don't collide with each other and share a pelvis drop the level
+        # allows
+        eligible, torso, allowed = self._eligible_rows()
         k = cfg.pair_retries + 1
-        rows = [rows_a[torch.randint(len(rows_a), (k, m), device=self.device)] for rows_a in eligible]
+        rows = draw_torso_pairs(eligible, torso, cfg.pair_torso_tol, (k, m))
         q_pair = self._combine_pool_q(self._pool_joints[0][rows[0]], self._pool_joints[1][rows[1]])
         q_flat = q_pair.reshape(k * m, *q_pair.shape[2:]).to(self._kin.dtype)
         common = self._pool_masks[0][rows[0]] & self._pool_masks[1][rows[1]] & allowed  # (k, m)
@@ -886,10 +890,10 @@ class ArmTargetsCommand(CommandTerm):
         bits = torch.stack([(masks >> i) & 1 for i in range(len(self._drops))], dim=-1)
         return torch.where(bits.any(dim=-1), self._drops[bits.float().argmax(dim=-1)], 0.0)
 
-    def _eligible_rows(self) -> tuple[list[torch.Tensor], int]:
+    def _eligible_rows(self) -> tuple[list[torch.Tensor], list[torch.Tensor], int]:
         """The level's pool rows per arm (pinch z at least unified_pinch_z[0] - f * curriculum_drop, and reached at a
-        drop no larger) and the mask of the drops it allows; f = level_frac with the curriculum or a fixed level,
-        else 0."""
+        drop no larger) sorted by their torso angle, those angles (draw_torso_pairs' input) and the mask of the drops
+        it allows; f = level_frac with the curriculum or a fixed level, else 0."""
         level = self.level if (self.cfg.curriculum or self.cfg.curriculum_fixed_level) else 1
         if self._eligible is None or self._eligible[0] != level:
             cfg = self.cfg
@@ -900,8 +904,9 @@ class ArmTargetsCommand(CommandTerm):
                     for pinch_z, masks in zip(self._pool_pinch_z, self._pool_masks)]
             if min(len(r) for r in rows) == 0:
                 raise RuntimeError(f"no pool rows at level {level}")
-            self._eligible = (level, rows, allowed)
-        return self._eligible[1], self._eligible[2]
+            by_torso = [sort_by_torso(r, joints[r, 0]) for r, joints in zip(rows, self._pool_joints)]
+            self._eligible = (level, [r for r, _ in by_torso], [t for _, t in by_torso], allowed)
+        return self._eligible[1], self._eligible[2], self._eligible[3]
 
     def _solve(self, command_b: torch.Tensor, start_q: torch.Tensor, iters: int) -> torch.Tensor:
         """(n, 15): iters coupled damped-least-squares iterations from start_q toward command_b, inside the joint
@@ -1081,6 +1086,10 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     built and saved there."""
     pair_retries: int = 8
     """Draws after the first while the two arms' solutions collide with each other or share no drop; the last is kept."""
+    pair_torso_tol: float = 0.2
+    """rad: a goal's two pool rows have torso angles at most this far apart (draw_torso_pairs; the draw's seed takes
+    their mean). Drawn independently, 38% of level-1 pairs were over 0.6 rad apart, and 61% of those stayed over 5 cm
+    off after 4 s of the solve (the arms share one torso); within 0.2 rad, 0.2% do. 0: independent draws, as before."""
 
     # -- the joint solution
     draw_solve_iters: int = 20
