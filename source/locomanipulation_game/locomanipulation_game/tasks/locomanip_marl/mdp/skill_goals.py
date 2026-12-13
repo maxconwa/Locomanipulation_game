@@ -458,6 +458,10 @@ class SkillTargetsCommand(ArmTargetsCommand):
         self.z_offset[ids] = 0.0
         self.believed_b[ids] = _relative(root_pos, root_quat, self.targets_w()[ids])
         if self.cfg.draw_from_last:  # as ArmTargetsCommand's draw: also from the last solution and the default angles
+            # NB: ArmKinematics.solve_best takes no torso_weight / torso_center_gain: it solves at ArmKinematics.solve's
+            # defaults (0.1 / 0.3), which equal solve_torso_weight / solve_torso_center_gain only while those keep their
+            # defaults (as in Skills-v0 and the paper task). Changing them needs solve_best (here, in
+            # ArmTargetsCommand._draw_arm_goals, sim.py and lmg_deploy) to take them too.
             starts = torch.stack([start_q, self.seed_q[ids], self._default_arm_q.expand_as(start_q)]).to(self._kin.dtype)
             seed, _ = self._kin.solve_best(self.believed_b[ids].to(self._kin.dtype), starts, self._solve_low,
                                            self._solve_high, iters=self.cfg.draw_solve_iters,
