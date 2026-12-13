@@ -50,6 +50,9 @@ the wrist more than IK_FALLBACK_M off.
 joint_range_margin, 0.1 in training: the solve limits ArmTargetsCommand and lmg_deploy share); evaluation only, the
 policy never trained with it.
 
+--draw_from_last: each goal's solve also from the last solution and the default angles, the best kept
+(ArmKinematics.solve_best, arm_ik.solve.draw_from_last: on for exports that have it), for an export from before it.
+
 --integral_gain g / --integral_leak_s / --integral_clamp: mdp.IKPostureArmAction's pose-error integral overridden
 (gain per policy step; 0 freezes it at 0), evaluation only.
 
@@ -575,6 +578,8 @@ def main():
     p.add_argument("--assumed_quat", default="carry", choices=["carry", "h12prep"],
                    help="Real skills: the orientation of a goal that has none logged (module doc).")
     p.add_argument("--timeout", type=float, default=SKILL_TIMEOUT_S, help="s: the skill's timeout for reached_*.")
+    p.add_argument("--draw_from_last", type=int, default=None, choices=[0, 1],
+                   help="Override the export's arm_ik.solve.draw_from_last (best of three solve starts).")
     p.add_argument("--integral_gain", type=float, default=None, help="The pose-error integral's gain per step.")
     p.add_argument("--integral_leak_s", type=float, default=None, help="The pose-error integral's leak time (s).")
     p.add_argument("--integral_clamp", type=float, default=None, help="The pose-error integral's clamp (rad).")
@@ -595,6 +600,8 @@ def main():
     integral_override = {k: v for k, v in (("gain", a.integral_gain), ("leak_s", a.integral_leak_s),
                                            ("clamp", a.integral_clamp)) if v is not None}
     settings["arm_ik"]["integral"].update(integral_override)
+    if a.draw_from_last is not None:
+        settings["arm_ik"]["solve"]["draw_from_last"] = bool(a.draw_from_last)
     if a.solve_margin is not None:  # the soft limits less the new margin, from the export's range
         solve = settings["arm_ik"]["solve"]
         shift = float(solve["joint_range_margin"]) - a.solve_margin
@@ -617,6 +624,7 @@ def main():
                                 + ("_all" if a.all_goals else "")
                                 + ("" if a.assumed_quat == "carry" else f"_{a.assumed_quat}"))
     tag += "" if a.solve_margin is None else f"_margin{a.solve_margin:g}"
+    tag += "" if a.draw_from_last is None else f"_dfl{a.draw_from_last}"
     tag += "".join(f"_int{k.replace('_s', '')}{v:g}" for k, v in integral_override.items())
     base = a.out or str(outputs.base(runs.name(run_dir), "mujoco", "arms", "skill_replay", runs.step_of(checkpoint),
                                      tag + ("" if a.plant == "robocasa" else f"_{a.plant}")
@@ -627,6 +635,7 @@ def main():
            "lead": [n for n, _ in LEAD] if lead else None,
            "real_skills": real, "timeout_s": a.timeout, "seed_solve": a.seed_solve,
            "solve_margin": a.solve_margin, "integral": settings["arm_ik"]["integral"],
+           "draw_from_last": bool(settings["arm_ik"]["solve"].get("draw_from_last", False)),
            "reach_criteria": {c: {"pos_m": m, "rot_rad": r, "settle_s": REACH_SETTLE_S}
                               for c, (m, r) in REACH_CRITERIA.items()},
            "settle_band": {"pos_m": SETTLE_POS_M, "rot_rad": SETTLE_ROT_RAD}, "results": {}}
