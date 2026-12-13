@@ -58,6 +58,7 @@ __all__ = [
     "joint_near_limit_sq",
     "arm_near_goal_residual_l2",
     "stance_height_exp",
+    "arm_settle_early",
     "stance_symmetry_l2",
 ]
 
@@ -107,6 +108,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
         self.seg_k = torch.ones(n, dtype=torch.long, device=dev)
         self.seg_rows = [torch.zeros(n, 8, device=dev, dtype=self.seed_q.dtype) for _ in range(self.num_arms)]
         self.seg_hold = torch.zeros(n, device=dev)
+        self.goal_age = torch.zeros(n, device=dev)  # s since the command last changed (a draw, a phase, a segment)
         self.drawn_kinds = {key: 0 for key in ("paper", "posture", "task", "task_both", "task_world", "long_hold",
                                                "phase_steps")}
         zeros = lambda: torch.zeros(n, device=dev)  # noqa: E731
@@ -356,6 +358,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
 
     def _update_metrics(self):
         super()._update_metrics()
+        self.goal_age += self._env.step_dt
         cfg = self.cfg
         pos_error, rot_error = self.errors()
         goal = (self.arm_mode & ~self.rest_goal).float()
@@ -376,6 +379,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
         self.invalidate_errors()
         cfg, dev = self.cfg, self.device
         env_ids = torch.as_tensor(env_ids, device=dev)
+        self.goal_age[env_ids] = 0.0
         # a task's next phase (not after a reset: reset() clears kind)
         task = (self.kind[env_ids] == KIND_TASK) & self.arm_mode[env_ids] & ~self.held[env_ids]
         seg = task & (self.seg_k[env_ids] < self.seg_n[env_ids])
@@ -767,3 +771,14 @@ def stance_height_exp(env: ManagerBasedRLEnv, height: float, std: float, arm_com
     free = ~(arm.needs_legs & arm.arm_mode)
     still = standing_command(env, env.command_manager.get_command(command_name))
     return torch.exp(-((h - height) / std).square()) * (free & still).float()
+
+
+def arm_settle_early(env: ManagerBasedRLEnv, command_name: str, pos_tol: float, rot_tol: float,
+                     tau: float) -> torch.Tensor:
+    """exp(-age / tau) while both wrists are within pos_tol (m) / rot_tol (rad) of an arm goal (not the rest pose),
+    age the s since the command last changed (SkillTargetsCommand.goal_age: a draw, a task phase, a segment); 0
+    otherwise. Summed over a goal it pays tau x exp(-t_enter / tau): entering the tolerance sooner pays more, so the
+    residual is paid to close the settle tail (the gravity offset the integral closes in ~2 s) faster."""
+    term = env.command_manager.get_term(command_name)
+    inside = _near_goal(env, command_name, pos_tol, rot_tol).all(dim=1)
+    return torch.exp(-term.goal_age / tau) * inside.float()

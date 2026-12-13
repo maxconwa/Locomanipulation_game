@@ -9,7 +9,8 @@ task's. The differences:
   0.35 rad, holds 0.5-50 s, 80% world-fixed while the command is slower than 0.3); ranges from the GOLEM sim's goals;
 - the IK's joint margin 0.03 rad (the paper's 0.1), so the skills' postures are reached without the torso;
 - velocity commands: 40% stands (the paper's 25%);
-- the arms' reward: settling on a goal: a tight kernel (15 mm, 0.1 rad: lmg_deploy's GoalJudge), and once within
+- the arms' reward: settling on a goal: a tight kernel (15 mm, 0.1 rad: lmg_deploy's GoalJudge), a bonus for being
+  inside it that decays from the command's change (settle_early: enter sooner), and once within
   3 cm / 0.3 rad the wrists' speed relative to the goal's frame, the residual's rate and the torso's speed charged;
 - the arms' reward also charges the integrated residual near the goal (the base controller alone is more accurate);
 - the legs' reward: the ankle rolls kept off their e-stop (+-0.26 rad) and, standing, the pelvis at the stance height
@@ -64,6 +65,10 @@ class SkillsArmsRewardsCfg(ArmsRewardsCfg):
     # both wrists inside lmg_deploy's GoalJudge, together: position and rotation in one kernel
     settle = RewTerm(func=mdp.arm_settle_exp, weight=2.0, params={
         "command_name": ARM_COMMAND, "pos_std": SETTLE_POS, "rot_std": SETTLE_ROT})
+    # inside GoalJudge's tolerance soon after the command changes: exp(-age / 1 s), so entering at 0.5 s pays 0.61 s
+    # of it, at 2 s 0.14 s (GOLEM's replay: the trajectory arrives in 0.14-0.28 s, the hand trails 0.4-3 s behind)
+    settle_early = RewTerm(func=mdp.arm_settle_early, weight=4.0, params={
+        "command_name": ARM_COMMAND, "pos_tol": SETTLE_POS, "rot_tol": SETTLE_ROT, "tau": 1.0})
     # near the goal, still: the wrists' speed in the goal's frame ((m/s)^2: 5 cm/s costs 0.05/s), the residual's
     # rate and the torso's speed (the wobble GOLEM's sim showed: 9.5 mm RMS, the torso swinging 0.3-0.5 rad)
     near_goal_velocity = RewTerm(func=mdp.arm_near_goal_velocity_l2, weight=-20.0, params=_NEAR)
