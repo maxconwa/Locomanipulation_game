@@ -19,6 +19,7 @@ task's. The differences:
 
 import math
 
+from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
@@ -130,4 +131,11 @@ class SkillsEnvCfg(LocoManipMarlEnvCfg):
             "prep": 4.0, "staging_left": 3.0, "staging_right": 3.0, "golem_skills_H12_LMG_PREP": 4.0, "init_3": 2.0,
             "home": 1.0, "init_1": 1.0, "init_2": 0.5, "t_pose": 0.5, "arms_overhead": 0.5, "arms_front_45": 1.0,
             "arms_asym": 0.5, "arms_front_yaw": 0.5}
+        # the arm links' masses scaled 0.8-1.35 per env at startup, while the base controller's gravity offset keeps the
+        # URDF's: in the MuJoCo plant the offset falls 25-35% short of the gravity load (skill replay, integral frozen),
+        # and the real arms' masses are not known better, so the residual learns to close a gravity mismatch of either
+        # sign instead of leaving it to the slow integral
+        self.events.arm_link_mass = EventTerm(func=mdp.randomize_rigid_body_mass, mode="startup", params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=r"(left|right)_(shoulder_(pitch|roll|yaw)|elbow|wrist_(roll|pitch|yaw))_link"),
+            "mass_distribution_params": (0.8, 1.35), "operation": "scale"})
         self.sync_derived()
