@@ -179,7 +179,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
     def _skill_pool_settings(self) -> dict:
         cfg = self.cfg
         keys = ("skill_pool_size", "task_table_height", "task_object_height", "task_pick_x", "task_pick_y",
-                "task_pitch_deg", "task_heading_deg", "task_roll_deg", "task_pre_grasp", "task_lift",
+                "task_pitch_deg", "task_heading_deg", "task_place_heading_deg", "task_roll_deg", "task_pre_grasp", "task_lift",
                 "task_place_dist", "task_place_height", "task_pre_place", "task_retreat", "task_carry_rise",
                 "reach_check_pos_tol", "reach_check_rot_tol", "joint_range_margin", "stance_height")
         out = {k: (list(v) if isinstance(v, (tuple, list)) else v) for k, v in ((k, getattr(cfg, k)) for k in keys)}
@@ -206,7 +206,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
         sym = lambda lim, x: math.radians(lim) * (2 * x - 1)  # noqa: E731
         R_pick = _frames(deg(cfg.task_pitch_deg, u(*sh)), sym(cfg.task_heading_deg, u(*sh)),
                          sym(cfg.task_roll_deg, u(*sh)))
-        R_place = _frames(deg(cfg.task_pitch_deg, u(*sh)), sym(cfg.task_heading_deg, u(*sh)),
+        R_place = _frames(deg(cfg.task_pitch_deg, u(*sh)), sym(cfg.task_place_heading_deg, u(*sh)),
                           sym(cfg.task_roll_deg, u(*sh)))
         up = torch.tensor([0.0, 0.0, 1.0], device=dev, dtype=dt)
         a_pick, a_place = R_pick[..., 0], R_place[..., 0]
@@ -457,7 +457,14 @@ class SkillTargetsCommand(ArmTargetsCommand):
         self.needs_legs[ids] = False
         self.z_offset[ids] = 0.0
         self.believed_b[ids] = _relative(root_pos, root_quat, self.targets_w()[ids])
-        self.seed_q[ids] = self._solve(self.believed_b[ids], start_q, self.cfg.draw_solve_iters)
+        if self.cfg.draw_from_last:  # as ArmTargetsCommand's draw: also from the last solution and the default angles
+            starts = torch.stack([start_q, self.seed_q[ids], self._default_arm_q.expand_as(start_q)]).to(self._kin.dtype)
+            seed, _ = self._kin.solve_best(self.believed_b[ids].to(self._kin.dtype), starts, self._solve_low,
+                                           self._solve_high, iters=self.cfg.draw_solve_iters,
+                                           damping=self.cfg.solve_damping, rot_weight=self.cfg.solve_rot_weight)
+            self.seed_q[ids] = seed.to(self.seed_q.dtype)
+        else:
+            self.seed_q[ids] = self._solve(self.believed_b[ids], start_q, self.cfg.draw_solve_iters)
         self.invalidate_errors()
 
     def _start_q(self, ids: torch.Tensor, rows8: list[torch.Tensor], moved: torch.Tensor) -> torch.Tensor:
@@ -629,28 +636,32 @@ class SkillTargetsCommandCfg(ArmTargetsCommandCfg):
     skill_pool_size: int = 20_000
     skill_pool_batch: int = 4096
     skill_pool_file: str = "skill_sequence_pool.pt"
-    # the GOLEM sim's goals (20 upper_ik runs, 1544 goals, pelvis frame at ~0.951 m: the stance frame ~3 cm higher),
-    # p5-p95 of the moving arm's pinch point: grasp x 0.32-0.48, y -0.24..0.28, z -0.085..-0.023; lift z -0.03..0.03;
-    # carry z 0.06-0.27; pre-place z 0.06-0.26; place x 0.27-0.42, z -0.02..0.12; retreat x 0.17-0.35, z 0.07-0.19
+    # the GOLEM sim's goals (v2: 1911 goals from 19 runs, pelvis at 0.970 m, the stance frame 1 cm higher), p5-p95 of
+    # the moving arm's pinch point: grasp x 0.26-0.48, y -0.19..0.37, world z 0.893-0.950 (table 0.85); lift +~5 cm;
+    # pre-place world z 1.04-1.22; place x 0.29-0.48, world z 0.96-1.11; retreat x 0.20-0.40, world z 1.05-1.19. The
+    # measured approach pitch (grasp frame, 49-82 deg for pre-grasp to release) sits inside task_pitch_deg, the roll
+    # (-9..+4 deg) inside task_roll_deg
     task_table_height: tuple[float, float] = (0.82, 0.92)
     """m over the ground."""
     task_object_height: tuple[float, float] = (0.02, 0.06)
     """m: the grasp's pinch point over the table top."""
-    task_pick_x: tuple[float, float] = (0.30, 0.50)
-    task_pick_y: tuple[float, float] = (-0.12, 0.32)
+    task_pick_x: tuple[float, float] = (0.26, 0.50)
+    task_pick_y: tuple[float, float] = (-0.19, 0.37)
     task_pitch_deg: tuple[float, float] = (45.0, 85.0)
     """deg: golem_skills' top_down grasp is 80 deg."""
     task_heading_deg: float = 30.0
-    """deg: the pelvis's yaw to the table in the GOLEM sim is within +-25."""
+    task_place_heading_deg: float = 60.0
+    """deg: the grasp's and the place's approach turned about the vertical (v2 measured grasp-frame yaw, pelvis frame,
+    p5..p95: grasp -23..+25, place -74..+47, release -56..+48, pre-place -35..+40)."""
     task_roll_deg: float = 15.0
     task_pre_grasp: tuple[float, float] = (0.05, 0.12)
     """m back along the approach from the grasp."""
     task_lift: tuple[float, float] = (0.03, 0.10)
     task_place_dist: tuple[float, float] = (0.05, 0.30)
     """m: the place's pinch point from the pick's, horizontally (clamped into the pick box)."""
-    task_place_height: tuple[float, float] = (0.06, 0.18)
+    task_place_height: tuple[float, float] = (0.08, 0.24)
     """m over the table top (golem_skills drops from 10 cm)."""
-    task_pre_place: tuple[float, float] = (0.03, 0.12)
+    task_pre_place: tuple[float, float] = (0.03, 0.15)
     task_carry_rise: tuple[float, float] = (0.0, 0.10)
     task_retreat: tuple[float, float] = (0.05, 0.12)
     phase_time_ranges: tuple[tuple[float, float], ...] = (
