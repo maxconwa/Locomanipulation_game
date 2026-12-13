@@ -1,0 +1,431 @@
+"""Skill replay in MuJoCo: a cheap acceptance test of the arms (and legs) on a sequence of skill-like wrist goals,
+without GOLEM's sim. Each goal of the sequence is held for its own time, one after another from a single reset, as
+GOLEM's skills hand the controller one pose after another, and scored per goal.
+
+    python -m evals.mujoco.arms.get_skill_replay --checkpoint <run>/checkpoints/agent_<N>.pt
+        [--goals synthetic|<skill_goals.npz>] [--mode pinned,free] [--residual on,0] [--episodes 8]
+        [--plant robocasa|isaac] [--arms left|right|both] [--workers 8] [--seed 7] [--out <base>]
+
+--mode    pinned: the pelvis welded at the stance height, the legs at their default pose (the arms alone);
+          free: the pelvis free, the checkpoint's own legs policy standing (zero velocity command).
+--residual on: the arms policy (base controller + its residual); 0: no arms actor, the base controller alone (the
+          IK trajectory, gravity offset and integral of mdp.IKPostureArmAction). The two together separate the
+          policy's error from the base controller's; each goal's IK error (the joint solution's own wrist error,
+          sim.seed_error) separates the base controller's from the solve's.
+
+Goals (stance frame: the pelvis's xy and yaw at stance_height over the floor, as training's arm goals). Every
+sequence starts with GOLEM's own postures (LEAD: prep, staging_right, staging_left and golem_skills' H12_LMG_PREP,
+from skill_postures.yaml beside this file: golem_upper_ik's named configs by lmg_deploy's kinematics; --no_lead drops
+them), then:
+  synthetic  a left-arm pick and place at a TABLE_Z table: pre-grasp -> grasp -> lift -> carry -> place -> retreat,
+             the right arm held at H12_LMG_PREP, held HOLDS_S (6-45 s in all); each episode moves the object and the
+             place spot by up to --jitter m. Built from pinch points (<arm>_grasp_frame) and approach angles
+             (synthetic_goals).
+  <npz>      a recorded sequence: "poses" (G, 2, 7) wrist poses [x y z qw qx qy qz] in the stance frame, or "pinch"
+             (G, 2, 3) pinch points and "quat" (G, 2, 4) wrist orientations; "hold_s" (G,) (default 10 s); "names"
+             (G,) optional; "frame" "stance" (default) or "world" (world with the robot at the origin facing +x and
+             the floor at z 0: the same thing, the stance height subtracted).
+
+Each new goal's joint solution (--seed_solve): pool (default), as lmg_deploy's Controller.request_arm_goal (GOLEM
+lmg_deploy/paper-15dof): draw_iters iterations from the current solution with each targeted arm's joints, and the
+torso, started at the goal pool's row nearest its goal (the torso at their mean), an arm targeted when its pose
+changes from the last goal; warm: from the current solution, falling back to the multi-start solve when that leaves
+the wrist more than IK_FALLBACK_M off.
+
+Per goal, on the scored arms (--arms, default both: GOLEM's GoalJudge judges every targeted arm), all errors on the
+grasp frame (the pinch point, <arm>_grasp_frame: the export's ee_frames plus the grasp offset, as lmg_deploy):
+  reached_<c>    lmg_deploy's GoalJudge: every scored grasp frame within criterion c's tolerance continuously for
+                 REACH_SETTLE_S, within the skill's --timeout (6 s) of the goal; c in REACH_CRITERIA: deploy (15 mm /
+                 0.1 rad, GRASP_DEFAULTS in marl_deploy_node.py) and posture (the skills' 30 mm / 0.15 rad)
+  t_<c>_s        the time from the goal to that verdict (GoalJudge's: the end of the first REACH_SETTLE_S inside),
+                 over the whole hold (None: never), so a late reach shows beside the timeout
+  settle_s       the time from the goal after which the pinch point stays within SETTLE_POS_M and the wrist within
+                 SETTLE_ROT_RAD of the goal to the goal's end (None: never)
+  final_mm/deg   the pinch position and wrist rotation error, median over the goal's last FINAL_S
+  jitter_mm      the pinch point's RMS deviation from its JITTER_WINDOW_S moving average over the goal's second half
+  ik_mm          the joint solution's own wrist error at the goal's end (the worse arm; the solve, not the tracking)
+  torso_max_deg  max |torso_joint| over the goal; torso_pp_deg its peak to peak
+  ankle_margin_deg  the smallest distance of either ankle roll to its GOLEM e-stop limit (export target_limits)
+  fell           the robot fell during it (free only); the episode ends there and its later goals are not scored
+
+Writes logs/evals/<run>/mujoco/arms/skill_replay_<N>[_<goals>][_<plant>].{json,md}: per (mode, residual) a per-goal
+table over the episodes, and every episode's per-goal record. CPU only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+from multiprocessing import Pool
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
+from evals.common import outputs, runs  # noqa: E402
+
+TABLE_Z = 0.85          # m: the table top above the floor
+OBJECT_GRASP_Z = 0.04   # m: the pinch point above the table top at the grasp (a ~8 cm object held at mid height)
+# the synthetic sequence: name, the left pinch point in the stance frame relative to the object (x, y) or absolute
+# (prep), its height above the table top, the approach pitch below horizontal (deg) and heading (deg, + toward the
+# left), and the hold (s)
+OBJECT_XY, PLACE_XY = (0.42, 0.18), (0.40, 0.32)
+HOLDS_S = {"pre_grasp": 8.0, "grasp": 10.0, "lift": 6.0, "carry": 12.0, "place": 10.0, "retreat": 6.0}
+APPROACH_PITCH_DEG = 30.0
+POSTURES_YAML = Path(__file__).with_name("skill_postures.yaml")
+LEAD = (("prep", 45.0), ("staging_right", 10.0), ("staging_left", 10.0), ("golem_skills_H12_LMG_PREP", 20.0))
+HOLD_POSTURE = "golem_skills_H12_LMG_PREP"  # the right arm's pose through the synthetic pick and place
+REACH_CRITERIA = {"deploy": (0.015, 0.1), "posture": (0.03, 0.15)}  # (m, rad)
+REACH_SETTLE_S, SKILL_TIMEOUT_S = 0.5, 6.0
+IK_FALLBACK_M = 0.01
+SETTLE_POS_M, SETTLE_ROT_RAD = 0.02, 0.1
+FINAL_S, JITTER_WINDOW_S = 1.0, 0.5
+ARMS = {"left": (0,), "right": (1,), "both": (0, 1)}
+
+
+def rot_zyx(heading_deg: float, pitch_deg: float, roll_deg: float = 0.0) -> np.ndarray:
+    """The wrist's rotation: its x axis (the approach) at heading (about z) and pitch below horizontal, rolled."""
+    h, p, r = (math.radians(v) for v in (heading_deg, pitch_deg, roll_deg))
+    rz = np.array([[math.cos(h), -math.sin(h), 0], [math.sin(h), math.cos(h), 0], [0, 0, 1]])
+    ry = np.array([[math.cos(p), 0, math.sin(p)], [0, 1, 0], [-math.sin(p), 0, math.cos(p)]])
+    rx = np.array([[1, 0, 0], [0, math.cos(r), -math.sin(r)], [0, math.sin(r), math.cos(r)]])
+    return rz @ ry @ rx
+
+
+def mat_quat(R: np.ndarray) -> np.ndarray:
+    import mujoco
+    q = np.zeros(4)
+    mujoco.mju_mat2Quat(q, np.ascontiguousarray(R).reshape(9))
+    return q if q[0] >= 0 else -q
+
+
+def wrist_from_pinch(pinch: np.ndarray, R: np.ndarray, offset: np.ndarray) -> np.ndarray:
+    """(7,) the wrist pose whose pinch point (offset in the wrist frame) is at pinch with rotation R."""
+    return np.r_[pinch - R @ offset, mat_quat(R)]
+
+
+def posture_goals(path: Path = POSTURES_YAML) -> dict[str, np.ndarray]:
+    """name -> (2, 7) the named posture's wrist poses in the stance frame (skill_postures.yaml's wrist_stance)."""
+    import yaml
+    data = yaml.safe_load(open(path))["postures"]
+    return {n: np.array([p["left"]["wrist_stance"], p["right"]["wrist_stance"]], float) for n, p in data.items()}
+
+
+def lead_goals() -> list[dict]:
+    postures = posture_goals()
+    return [{"name": n, "poses": postures[n].copy(), "hold_s": h} for n, h in LEAD]
+
+
+def synthetic_goals(offsets: np.ndarray, stance_height: float, rng: np.random.Generator | None,
+                    jitter: float) -> list[dict]:
+    """The left-arm pick and place (module doc), the right arm at HOLD_POSTURE; the object and the place spot moved by
+    up to jitter (m)."""
+    rest_b = posture_goals()[HOLD_POSTURE]
+    j = (lambda: rng.uniform(-jitter, jitter, 2)) if rng is not None and jitter > 0 else (lambda: np.zeros(2))
+    obj, place = np.array(OBJECT_XY) + j(), np.array(PLACE_XY) + j()
+    z = lambda above: TABLE_Z + above - stance_height  # noqa: E731  (a height above the floor, in the stance frame)
+    grasp_z, back = OBJECT_GRASP_Z, 0.10  # the pre-grasp: back along the approach, up
+    c = math.cos(math.radians(APPROACH_PITCH_DEG))
+    # name: (pinch xyz, heading, pitch)
+    spec = {
+        "pre_grasp": (np.r_[obj[0] - back * c, obj[1], z(grasp_z + 0.08)], 0.0, APPROACH_PITCH_DEG),
+        "grasp": (np.r_[obj, z(grasp_z)], 0.0, APPROACH_PITCH_DEG),
+        "lift": (np.r_[obj, z(grasp_z + 0.15)], 0.0, APPROACH_PITCH_DEG),
+        "carry": (np.r_[place, z(grasp_z + 0.15)], 20.0, APPROACH_PITCH_DEG),
+        "place": (np.r_[place, z(grasp_z + 0.005)], 20.0, APPROACH_PITCH_DEG),
+        "retreat": (np.r_[place[0] - back * c, place[1], z(grasp_z + 0.10)], 20.0, APPROACH_PITCH_DEG),
+    }
+    goals = []
+    for name, (pinch, heading, pitch) in spec.items():
+        poses = rest_b.copy()
+        poses[0] = wrist_from_pinch(pinch, rot_zyx(heading, pitch), offsets[0])
+        goals.append({"name": name, "poses": poses, "hold_s": HOLDS_S[name]})
+    return goals
+
+
+def npz_goals(path: str, offsets: np.ndarray, stance_height: float) -> list[dict]:
+    """A recorded sequence (module doc)."""
+    data = np.load(path, allow_pickle=True)
+    if "poses" in data:
+        poses = data["poses"].astype(float).reshape(-1, 2, 7).copy()
+    else:
+        pinch, quat = data["pinch"].astype(float).reshape(-1, 2, 3), data["quat"].astype(float).reshape(-1, 2, 4)
+        poses = np.zeros((len(pinch), 2, 7))
+        for g in range(len(pinch)):
+            for a in range(2):
+                q = quat[g, a] / np.linalg.norm(quat[g, a])
+                R = np.zeros(9)
+                import mujoco
+                mujoco.mju_quat2Mat(R, q)
+                poses[g, a] = np.r_[pinch[g, a] - R.reshape(3, 3) @ offsets[a], q]
+    frame = str(data["frame"]) if "frame" in data else "stance"
+    if frame == "world":
+        poses[..., 2] -= stance_height
+    elif frame != "stance":
+        raise ValueError(f"{path}: frame {frame!r} (stance or world)")
+    holds = data["hold_s"].astype(float).reshape(-1) if "hold_s" in data else np.full(len(poses), 10.0)
+    names = [str(n) for n in data["names"]] if "names" in data else [f"goal{g}" for g in range(len(poses))]
+    return [{"name": n, "poses": p, "hold_s": float(h)} for n, p, h in zip(names, poses, holds)]
+
+
+def moving_average(x: np.ndarray, n: int) -> np.ndarray:
+    """x (T, 3) averaged over a centred window of n samples (edges: the samples there are)."""
+    c = np.cumsum(np.vstack([np.zeros((1, x.shape[1])), x]), axis=0)
+    lo = np.clip(np.arange(len(x)) - n // 2, 0, len(x))
+    hi = np.clip(np.arange(len(x)) + n // 2 + 1, 0, len(x))
+    return (c[hi] - c[lo]) / (hi - lo)[:, None]
+
+
+def score_goal(pos_err, rot_err, pinch, torso, ankle_margin, ik_err, scored, dt, fell,
+               timeout: float = SKILL_TIMEOUT_S) -> dict:
+    """One goal's record (module doc) from its per-step arrays: pos_err, rot_err (T, 2), pinch (T, 2, 3), torso (T,),
+    ankle_margin (T,), ik_err (T,)."""
+    T = len(pos_err)
+    if T == 0:
+        return {"fell": True, "steps": 0, **{f"reached_{c}": False for c in REACH_CRITERIA}}
+    s = list(scored)
+    inside = (pos_err[:, s] < SETTLE_POS_M).all(1) & (rot_err[:, s] < SETTLE_ROT_RAD).all(1)
+    settle = None
+    if inside[-1] and not fell:
+        out = np.flatnonzero(~inside)
+        settle = round(float((out[-1] + 1) * dt if len(out) else 0.0), 3)
+    reach = {}
+    need = max(1, int(round(REACH_SETTLE_S / dt)))
+    for c, (tol_m, tol_rad) in REACH_CRITERIA.items():
+        ok = (pos_err[:, s] < tol_m).all(1) & (rot_err[:, s] < tol_rad).all(1)
+        run = np.convolve(ok.astype(int), np.ones(need, int), "valid")  # samples inside in each window
+        hit = np.flatnonzero(run == need)
+        t = round(float((hit[0] + need) * dt), 3) if len(hit) else None
+        reach[f"t_{c}_s"] = t
+        reach[f"reached_{c}"] = t is not None and t <= timeout + 1e-9
+    last = max(1, int(round(FINAL_S / dt)))
+    half = pinch[T // 2:]
+    jit = []
+    for a in s:
+        if len(half) >= 2:
+            dev = half[:, a] - moving_average(half[:, a], max(1, int(round(JITTER_WINDOW_S / dt))))
+            jit.append(float(np.sqrt((np.linalg.norm(dev, axis=1) ** 2).mean())))
+    return {"steps": T, "fell": bool(fell), **reach, "settle_s": settle,
+            "final_mm": round(1e3 * float(np.median(pos_err[-last:, s].max(1))), 2),
+            "final_deg": round(math.degrees(float(np.median(rot_err[-last:, s].max(1)))), 2),
+            "jitter_mm": round(1e3 * max(jit), 3) if jit else None,
+            "ik_mm": round(1e3 * float(ik_err[-1]), 2),
+            "torso_max_deg": round(math.degrees(float(np.abs(torso).max())), 2),
+            "torso_pp_deg": round(math.degrees(float(torso.max() - torso.min())), 2),
+            "ankle_margin_deg": round(math.degrees(float(ankle_margin.min())), 2)}
+
+
+def nearest_pool_row(pool, arm: int, goal: np.ndarray, rot_weight: float) -> np.ndarray:
+    """lmg_deploy's Controller._nearest_pool_row: the arm's pool row [torso, the arm's 7] nearest goal (7, stance
+    frame): squared position distance plus (rot_weight x rotation angle)^2, the angle squared from 8 (1 - |q . q_row|)."""
+    poses, joints = pool.poses[arm], pool.joints[arm]
+    d = ((poses[:, :3] - goal[:3]) ** 2).sum(1) + rot_weight ** 2 * 8.0 * (1.0 - np.abs(poses[:, 3:] @ goal[3:]))
+    return joints[int(np.argmin(d))]
+
+
+def job(spec):
+    """One episode: a reset, then every goal of the sequence in turn. Returns its per-goal records."""
+    import torch
+
+    from evals.mujoco import runner as R
+    from evals.mujoco.sim import TORSO, qconj, qmul, qrot
+    torch.set_num_threads(1)
+    e, settings, export, mode, residual, plant, goals_src, arms, seed, jitter, lead, timeout, seed_solve = spec
+    pinned = mode == "pinned"
+    sim = R.make_sim(settings, None if pinned else export, export if residual == "on" else None, plant, pinned=pinned)
+    rng = np.random.default_rng(seed + e)
+    offsets = sim._kin.grasp_offset.numpy().astype(float)
+    if goals_src == "synthetic":
+        goals = synthetic_goals(offsets, sim.stance_height, np.random.default_rng(seed + 1000 + e), jitter)
+    else:
+        goals = npz_goals(goals_src, offsets, sim.stance_height)
+    goals = (lead_goals() if lead else []) + goals
+    from evals.mujoco.sim import ALL_NAMES
+    ankles = [ALL_NAMES.index(n) for n in ("left_ankle_roll_joint", "right_ankle_roll_joint")]
+    lim = settings["target_limits"]
+    ank_lo = np.array([lim[ALL_NAMES[i]][0] for i in ankles])
+    ank_hi = np.array([lim[ALL_NAMES[i]][1] for i in ankles])
+
+    def pinch_w(poses_w):
+        return np.stack([poses_w[a, :3] + qrot(poses_w[a, 3:], offsets[a]) for a in range(2)])
+
+    pool = R.GoalPool(settings) if seed_solve == "pool" else None
+    if pool is not None and pool.joints[0].shape[1] != 8:
+        raise SystemExit("--seed_solve pool needs a 15-DoF goal pool (torso + arm per row)")
+    rot_weight = float(settings["arm_ik"]["solve"]["rot_weight"])
+    sim.reset(rng)
+    R.reset_actors(sim)
+    obs = sim.observations()
+    records, fell = [], False
+    last_poses = None
+    for goal in goals:
+        if fell:
+            records.append({"name": goal["name"], "hold_s": goal["hold_s"], "fell": True, "steps": 0, "skipped": True,
+                            **{f"reached_{c}": False for c in REACH_CRITERIA}})
+            continue
+        current = np.asarray(sim.seed_q, float).copy()
+        if pool is not None:
+            poses = np.asarray(goal["poses"], float)
+            targeted = [a_ for a_ in range(2) if last_poses is None or not np.allclose(poses[a_], last_poses[a_])]
+            start = current.copy()
+            if targeted:
+                unit = lambda x: np.r_[x[:3], x[3:] / np.linalg.norm(x[3:])]  # noqa: E731
+                rows = [nearest_pool_row(pool, a_, unit(poses[a_]), rot_weight) for a_ in targeted]
+                for a_, row in zip(targeted, rows):
+                    start[1 + 7 * a_:8 + 7 * a_] = row[1:]
+                start[0] = float(np.mean([row[0] for row in rows]))
+            sim.set_arm_goal(poses, start)
+            solve = "pool:" + "".join("LR"[a_] for a_ in targeted)
+        else:
+            sim.set_arm_goal(goal["poses"], current)
+            solve = "warm"
+        last_poses = np.asarray(goal["poses"], float)
+        if pool is None and sim.seed_error > IK_FALLBACK_M:
+            warm = (sim.seed_q.copy(), sim.seed_error)
+            sim.set_arm_goal(goal["poses"], None)
+            solve = "multistart"
+            if sim.seed_error > warm[1]:  # keep the better of the two
+                sim.set_arm_goal(goal["poses"], current)
+                solve = "warm"
+        ik_at_set = sim.seed_error
+        obs = sim.observations()
+        steps = int(round(goal["hold_s"] / sim.policy_dt))
+        pos_err, rot_err = np.zeros((steps, 2)), np.zeros((steps, 2))
+        pinch, torso = np.zeros((steps, 2, 3)), np.zeros(steps)
+        ankle, ik = np.zeros(steps), np.zeros(steps)
+        k = 0
+        for k in range(steps):
+            obs = sim.step(obs)
+            if not pinned and R.fell(sim):
+                fell = True
+                break
+            tw = sim.targets_w()
+            cur = np.stack([np.r_[sim.d.xpos[w], sim.d.xquat[w]] for w in sim.wrists])
+            pt, pc = pinch_w(tw), pinch_w(cur)
+            pos_err[k] = np.linalg.norm(pt - pc, axis=1)
+            rot_err[k] = [2 * math.acos(min(1.0, abs(qmul(tw[a, 3:], qconj(cur[a, 3:]))[0]))) for a in range(2)]
+            pinch[k] = pc
+            q = sim.d.qpos[sim.qadr]
+            torso[k] = q[TORSO]
+            ankle[k] = np.minimum(q[ankles] - ank_lo, ank_hi - q[ankles]).min()
+            ik[k] = sim.seed_error
+        n = k if fell else steps
+        rec = score_goal(pos_err[:n], rot_err[:n], pinch[:n], torso[:n], ankle[:n], ik[:n], arms, sim.policy_dt, fell,
+                         timeout)
+        rec.update(name=goal["name"], hold_s=goal["hold_s"], solve=solve, ik_at_set_mm=round(1e3 * ik_at_set, 2))
+        records.append(rec)
+    return e, records
+
+
+def summarize(episodes: list[list[dict]]) -> list[dict]:
+    """Per goal over the episodes: how many settled, the median settle time of those, the means of the final errors,
+    jitter and IK error, the worst torso angle and ankle margin, the falls."""
+    rows = []
+    for g in range(len(episodes[0])):
+        recs = [ep[g] for ep in episodes]
+        run = [r for r in recs if r.get("steps", 0) > 0]
+        settled = [r["settle_s"] for r in run if r.get("settle_s") is not None]
+        mean = lambda k: round(float(np.mean([r[k] for r in run if r.get(k) is not None])), 2) if run else None  # noqa: E731
+        rows.append({
+            "goal": recs[0]["name"], "hold_s": recs[0].get("hold_s"), "episodes": len(recs), "scored": len(run),
+            **{k: v for c in REACH_CRITERIA for k, v in (
+                (f"reached_{c}", sum(bool(r.get(f"reached_{c}")) for r in recs)),
+                (f"t_{c}_s_median", (lambda ts: round(float(np.median(ts)), 2) if ts else None)(
+                    [r[f"t_{c}_s"] for r in run if r.get(f"t_{c}_s") is not None])))},
+            "settled": len(settled), "settle_s_median": round(float(np.median(settled)), 2) if settled else None,
+            "final_mm": mean("final_mm"), "final_deg": mean("final_deg"), "jitter_mm": mean("jitter_mm"),
+            "ik_mm": mean("ik_mm"),
+            "torso_max_deg": round(max(r["torso_max_deg"] for r in run), 2) if run else None,
+            "torso_pp_deg": round(max(r["torso_pp_deg"] for r in run), 2) if run else None,
+            "ankle_margin_deg": round(min(r["ankle_margin_deg"] for r in run), 2) if run else None,
+            "falls": sum(bool(r.get("fell")) and not r.get("skipped") for r in recs),
+            "skipped": sum(bool(r.get("skipped")) for r in recs)})
+    return rows
+
+
+def table(rows: list[dict]) -> str:
+    head = ("| goal | hold s | reached 15mm/0.1 | t (med) s | reached 30mm/0.15 | t (med) s | settled 2cm/0.1 |"
+            " settle s (med) | final mm | final deg | jitter mm | IK mm | max torso deg | torso p-p deg |"
+            " min ankle-roll margin deg | falls |")
+    lines = [head, "|" + "|".join(["---"] * (head.count("|") - 1)) + "|"]
+    f = lambda v: "-" if v is None else f"{v:g}" if isinstance(v, (int, float)) else str(v)  # noqa: E731
+    for r in rows:
+        lines.append("| " + " | ".join([r["goal"], f(r["hold_s"]), f"{r['reached_deploy']}/{r['episodes']}",
+                                        f(r["t_deploy_s_median"]), f"{r['reached_posture']}/{r['episodes']}",
+                                        f(r["t_posture_s_median"]), f"{r['settled']}/{r['scored']}",
+                                        f(r["settle_s_median"]), f(r["final_mm"]), f(r["final_deg"]),
+                                        f(r["jitter_mm"]), f(r["ik_mm"]), f(r["torso_max_deg"]),
+                                        f(r["torso_pp_deg"]), f(r["ankle_margin_deg"]),
+                                        f"{r['falls']}" + (f" (+{r['skipped']} after a fall)" if r["skipped"] else "")])
+                     + " |")
+    return "\n".join(lines)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--checkpoint", required=True)
+    p.add_argument("--goals", default="synthetic", help="synthetic, or a skill_goals.npz (module doc).")
+    p.add_argument("--mode", default="pinned,free", help="pinned, free, or both (comma-separated).")
+    p.add_argument("--residual", default="on,0", help="on (the arms policy), 0 (the base controller alone), or both.")
+    p.add_argument("--episodes", type=int, default=8)
+    p.add_argument("--jitter", type=float, default=0.03, help="Synthetic: m the object and place spot move by.")
+    p.add_argument("--arms", default="both", choices=list(ARMS), help="The arms scored (GoalJudge: every targeted).")
+    p.add_argument("--seed_solve", default="pool", choices=["pool", "warm"],
+                   help="How a new goal's joint solution starts (module doc): pool (lmg_deploy's) or warm.")
+    p.add_argument("--no_lead", action="store_true", help="Without GOLEM's postures (LEAD) first.")
+    p.add_argument("--timeout", type=float, default=SKILL_TIMEOUT_S, help="s: the skill's timeout for reached_*.")
+    p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"],
+                   help="The MJCF's joint dynamics (robocasa, as GOLEM's sim) or the training plant's (isaac).")
+    p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
+    p.add_argument("--out")
+    a = p.parse_args()
+
+    from evals.mujoco.policy import combined_settings, export_for
+    checkpoint = os.path.abspath(a.checkpoint)
+    run_dir = runs.run_dir_of(checkpoint)
+    export = export_for(checkpoint, outputs.eval_dir(runs.name(run_dir), "mujoco", "exports"))
+    settings = combined_settings(export, export)
+    arms = ARMS[a.arms]
+    tag = "" if a.goals == "synthetic" else "_" + Path(a.goals).stem
+    base = a.out or str(outputs.base(runs.name(run_dir), "mujoco", "arms", "skill_replay", runs.step_of(checkpoint),
+                                     tag + ("" if a.plant == "robocasa" else f"_{a.plant}")
+                                     + ("" if a.seed_solve == "pool" else f"_{a.seed_solve}")))
+    modes, residuals = a.mode.split(","), a.residual.split(",")
+    res = {"checkpoint": checkpoint, "export": str(export), "goals": a.goals, "plant": a.plant, "episodes": a.episodes,
+           "arms_scored": [("left", "right")[i] for i in arms], "seed": a.seed, "jitter_m": a.jitter,
+           "lead": None if a.no_lead else [n for n, _ in LEAD], "timeout_s": a.timeout, "seed_solve": a.seed_solve,
+           "reach_criteria": {c: {"pos_m": m, "rot_rad": r, "settle_s": REACH_SETTLE_S}
+                              for c, (m, r) in REACH_CRITERIA.items()},
+           "settle_band": {"pos_m": SETTLE_POS_M, "rot_rad": SETTLE_ROT_RAD}, "results": {}}
+    md = [f"# Skill replay: {runs.name(run_dir)} step {runs.step_of(checkpoint)}", "",
+          f"Goals {a.goals}, plant {a.plant}, seed solve {a.seed_solve}, {a.episodes} episodes each, scored arm(s) {res['arms_scored']} on the grasp frame;"
+          f" reached: GoalJudge, within the tolerance for {REACH_SETTLE_S:g} s inside the {a.timeout:g} s timeout"
+          f" (t: the median time to it over the whole hold, reached or late); settle band {100 * SETTLE_POS_M:g} cm / {SETTLE_ROT_RAD:g} rad on the pinch point; ankle margin to GOLEM's e-stop"
+          " range (export target_limits).", ""]
+    for mode in modes:
+        for residual in residuals:
+            specs = [(e, settings, str(export), mode, residual, a.plant, a.goals, arms, a.seed, a.jitter,
+                      not a.no_lead, a.timeout, a.seed_solve)
+                     for e in range(a.episodes)]
+            print(f"[evals] skill replay: {mode}, residual {residual}, {a.episodes} episodes", flush=True)
+            with Pool(min(a.workers, a.episodes)) as pool:
+                episodes = [r for _, r in sorted(pool.map(job, specs), key=lambda x: x[0])]
+            rows = summarize(episodes)
+            key = f"{mode}_residual_{residual}"
+            res["results"][key] = {"per_goal": rows, "episodes": episodes}
+            md += [f"## {mode}, residual {residual}" + (" (the base controller alone)" if residual == "0" else ""), "",
+                   table(rows), ""]
+            print("\n".join(md[-3:]), flush=True)
+    os.makedirs(os.path.dirname(base), exist_ok=True)
+    json.dump(res, open(base + ".json", "w"), indent=1)
+    open(base + ".md", "w").write("\n".join(md) + "\n")
+    print(f"[evals] wrote {base}.json / .md")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -10,7 +10,8 @@ evals/
   common/    no simulator: the metric code, the scorecard format, the command programs, run discovery, plots
   isaac/     get_video.py, reward_share_sweep.py, env.py; legs/ and arms/: get_scorecard.py, get_plot.py
              (arms/ also get_height_plot.py)
-  mujoco/    get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py (arms/ also get_crouch.py); sim.py (the
+  mujoco/    get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py (arms/ also get_crouch.py,
+             get_skill_replay.py); sim.py (the
              policy loop in MuJoCo); almi.py (the ALMI baseline's legs in the same scorecards)
   deploy/    gate.py + gate.yaml; golem/ (the run in GOLEM's sim); parity.py, stress_mujoco.py,
              test_sportmode_metrics.py
@@ -128,6 +129,23 @@ pair's drop is that one. Scored on the pelvis height over each goal's last secon
   wrists' end error.
 
 Writes `crouch_<N>.{json,md}` in `logs/evals/<run>/mujoco/arms/`, every goal's record in the json (`per_goal`).
+
+## The skill replay
+
+```bash
+CL_ASSETS_DIR=... python -m evals.mujoco.arms.get_skill_replay --checkpoint <ckpt> [--goals synthetic|<skill_goals.npz>]
+    [--mode pinned,free] [--residual on,0] [--episodes 8] [--plant robocasa|isaac] [--seed_solve pool|warm]
+```
+
+A cheap acceptance test of a grasp/place policy without GOLEM's sim: a sequence of skill-like wrist goals held one
+after another from one reset (GOLEM's prep, staging_right, staging_left and golem_skills' H12_LMG_PREP from
+`arms/skill_postures.yaml`, then a left-arm pick and place at a 0.85 m table, 6-45 s each), pinned and free-standing,
+with the arms policy and with its residual 0 (the base controller alone: the policy's error apart from the IK's).
+Each goal's solve is seeded as lmg_deploy seeds it (the goal pool's nearest row). Per goal, on the grasp frames:
+reached as lmg_deploy's GoalJudge judges it (15 mm / 0.1 rad held 0.5 s, within the 6 s skill timeout; and at the
+skills' 30 mm / 0.15 rad) and the time to it, the 2 cm / 0.1 rad settle time, the final error, the hand jitter, the
+solve's own error, the largest |torso_joint| and its swing, the smallest ankle-roll margin to GOLEM's e-stop range,
+and falls. Writes `skill_replay_<N>.{json,md}` in `logs/evals/<run>/mujoco/arms/`.
 
 ## The paper's evaluations
 
