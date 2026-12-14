@@ -61,6 +61,7 @@ class SkillsCommandsCfg(MarlCommandsCfg):
                 setattr(skills, key, getattr(paper, key))
         skills.segment_prob = 0.0  # the skills' moves are their task phases' segments
         skills.reach_random_starts = 3  # Skills-v0's pool (the paper task's since: 12)
+        skills.warm_start_torso_hold = False  # Skills-v0's warm start: the torso free (the paper task's since: held)
         self.arm_targets = skills
 
 
