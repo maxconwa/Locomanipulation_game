@@ -50,6 +50,8 @@ if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv, ManagerBasedRLEnv
 
 __all__ = [
+    "arm_near_goal_residual_aged",
+    "stance_pitch_exp",
     "SkillTargetsCommand",
     "SkillTargetsCommandCfg",
     "arm_settle_exp",
@@ -786,6 +788,31 @@ def stance_height_exp(env: ManagerBasedRLEnv, height: float, std: float, arm_com
     free = ~(arm.needs_legs & arm.arm_mode)
     still = standing_command(env, env.command_manager.get_command(command_name))
     return torch.exp(-((h - height) / std).square()) * (free & still).float()
+
+
+def stance_pitch_exp(env: ManagerBasedRLEnv, std: float, arm_command_name: str,
+                     command_name: str = "base_velocity") -> torch.Tensor:
+    """exp(-(pitch / std)^2) on the pelvis's pitch (rad, from its projected gravity) while standing is commanded and
+    the arm goal needs no crouch (needs_legs): stance_height_exp's gate. The deploy gate's prepose stance sat pitched
+    4.5-11.7 deg; this holds the standing pelvis level in pitch. 0 otherwise."""
+    data = env.scene["robot"].data
+    g = data.projected_gravity_b
+    pitch = torch.atan2(g[:, 0], -g[:, 2])
+    arm = env.command_manager.get_term(arm_command_name)
+    free = ~(arm.needs_legs & arm.arm_mode)
+    still = standing_command(env, env.command_manager.get_command(command_name))
+    return torch.exp(-(pitch / std).square()) * (free & still).float()
+
+
+def arm_near_goal_residual_aged(env: ManagerBasedRLEnv, command_name: str, action_name: str, pos_tol: float,
+                                rot_tol: float, ramp_s: float, max_scale: float) -> torch.Tensor:
+    """arm_near_goal_residual_l2 times min(goal_age / ramp_s, max_scale): the residual near the goal charged more
+    the longer the goal has been held (SkillTargetsCommand.goal_age, s since the command last changed). Early in a
+    goal the residual may still close the approach; through a hold it should leak away, so the wrists stop drifting
+    out of tolerance (the skill replay: holds 56% with the residual against 64% at residual 0)."""
+    term = env.command_manager.get_term(command_name)
+    scale = (term.goal_age / ramp_s).clamp(max=max_scale)
+    return arm_near_goal_residual_l2(env, command_name, action_name, pos_tol, rot_tol) * scale
 
 
 def arm_settle_early(env: ManagerBasedRLEnv, command_name: str, pos_tol: float, rot_tol: float,
