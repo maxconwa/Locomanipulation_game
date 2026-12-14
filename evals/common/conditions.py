@@ -59,6 +59,24 @@ def reward_share(text: str) -> dict:
     return {"legs": parts[0], "arms": parts[1]}
 
 
+def drive_condition(drive: str) -> dict:
+    """The conditions entry of --drive: {"drive": "on"} with GOLEM's hip-roll drive model (evals/mujoco/drive.py),
+    nothing with rigid joints (so a rigid result's conditions are as before the option)."""
+    return {"drive": "on"} if drive == "on" else {}
+
+
+def drive_suffix(drive: str) -> str:
+    """The file-name suffix of --drive: _drive with the hip-roll drive model, nothing with rigid joints."""
+    return "_drive" if drive == "on" else ""
+
+
+def add_drive_argument(p):
+    """--drive on|off, the MuJoCo evals' hip-roll drive model (GOLEM's sim's default) or rigid joints."""
+    p.add_argument("--drive", default="off", choices=["on", "off"],
+                   help="on: the robot's hip-roll drive (evals/mujoco/drive.py: a rotor carrying the PD, a gear spring,"
+                        " the encoder on the rotor, the targets 4 ms late; GOLEM's sim's default); off: rigid joints.")
+
+
 def reward_share_suffix(share: dict | None) -> str:
     """The file-name suffix of a pinned reward share: _share<v> when both are equal, else _share<L>-<A> (legs-arms)."""
     if share is None:

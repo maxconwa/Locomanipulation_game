@@ -19,3 +19,5 @@ stress:                      # evals/deploy/stress_mujoco.py
   small60_conditions: [nominal, hw, hang, hang_hw, strength085]  # a small command after a 60 s stand: no falls
   seeds: 8
   pp_seeds: 4                # the pre-pose engage grid: every cell passes its own marks
+  no_estop: true             # no run of the gated cells above crosses GOLEM's position e-stop (ankle roll +-0.262,
+                             # hip roll 0.43 inward; golem_safety robots/h12.yaml), falls included

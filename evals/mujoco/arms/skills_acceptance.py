@@ -11,7 +11,11 @@ on agent_1000032.
     python -m evals.mujoco.arms.skills_acceptance --run <run> --every 50000      # every checkpoint near a multiple
                                                                                   # of 50k steps not yet scored
 
-Appends one row per checkpoint to logs/evals/<run>/mujoco/arms/skills_acceptance.{jsonl,md}. CPU only (MuJoCo);
+--drive on: the replay with the robot's hip-roll drive (evals/mujoco/drive.py; GOLEM's sim's default), into its own
+skills_acceptance_drive.{jsonl,md}; off (default): rigid joints, as the bar was set.
+
+Appends one row per checkpoint to logs/evals/<run>/mujoco/arms/skills_acceptance[_drive].{jsonl,md}; each row records
+the torch version (the networks' rounding moves an 11 s rollout by ~cm between torch 2.4 and 2.7). CPU only (MuJoCo);
 needs get_skill_replay (fix/settle-diag) and a mujoco python (CL_ASSETS_DIR set as for the other MuJoCo evals).
 """
 
@@ -41,7 +45,7 @@ def replay(checkpoint: Path, timing: str, a) -> dict:
     """Run the replay for one timing; {residual: (reached, goals, falls)} from its 'all' row."""
     cmd = [sys.executable, "-m", "evals.mujoco.arms.get_skill_replay", "--checkpoint", str(checkpoint),
            "--goals", a.goals, "--seq", a.seq, "--mode", "free", "--residual", "on,0", "--timing", timing,
-           "--workers", str(a.workers)]
+           "--workers", str(a.workers), "--drive", a.drive]
     print("[acceptance]", " ".join(cmd), flush=True)
     out = subprocess.run(cmd, cwd=a.repo, capture_output=True, text=True)
     if out.returncode != 0:
@@ -60,7 +64,9 @@ def replay(checkpoint: Path, timing: str, a) -> dict:
 
 
 def score(checkpoint: Path, a) -> dict:
-    row = {"checkpoint": str(checkpoint), "step": step_of(checkpoint), "goals": a.goals, "seq": a.seq}
+    import torch
+    row = {"checkpoint": str(checkpoint), "step": step_of(checkpoint), "goals": a.goals, "seq": a.seq, "drive": a.drive,
+           "torch": torch.__version__}
     passed = True
     for timing in ("reactive", "holds"):
         r = replay(checkpoint, timing, a)
@@ -74,15 +80,20 @@ def score(checkpoint: Path, a) -> dict:
     return row
 
 
+def stem(drive: str) -> str:
+    return "skills_acceptance" + ("_drive" if drive == "on" else "")
+
+
 def write(run_dir: Path, row: dict):
     out = REPO / "logs" / "evals" / run_dir.name / "mujoco" / "arms"
     out.mkdir(parents=True, exist_ok=True)
-    with open(out / "skills_acceptance.jsonl", "a") as f:
+    with open(out / f"{stem(row['drive'])}.jsonl", "a") as f:
         f.write(json.dumps(row) + "\n")
-    md = out / "skills_acceptance.md"
+    md = out / f"{stem(row['drive'])}.md"
     if not md.exists():
         md.write_text(
-            "# Skills-v0 acceptance: real skills replay, free-standing, GoalJudge 15 mm / 0.1 rad\n\n"
+            "# Skills-v0 acceptance: real skills replay, free-standing, GoalJudge 15 mm / 0.1 rad"
+            + (", the hip-roll drive model" if row["drive"] == "on" else "") + "\n\n"
             f"Bar: residual on, reactive > {100 * BAR['reactive']:.0f}% and holds > {100 * BAR['holds']:.0f}%. "
             "Residual 0: the base controller alone (the reference).\n\n"
             "| step | reactive on | reactive 0 | holds on | holds 0 | falls (on) | pass |\n|---|---|---|---|---|---|---|\n")
@@ -96,8 +107,8 @@ def write(run_dir: Path, row: dict):
           f" -> {md}", flush=True)
 
 
-def scored_steps(run_dir: Path) -> set[int]:
-    path = REPO / "logs" / "evals" / run_dir.name / "mujoco" / "arms" / "skills_acceptance.jsonl"
+def scored_steps(run_dir: Path, drive: str) -> set[int]:
+    path = REPO / "logs" / "evals" / run_dir.name / "mujoco" / "arms" / f"{stem(drive)}.jsonl"
     if not path.exists():
         return set()
     return {json.loads(line)["step"] for line in open(path) if line.strip()}
@@ -112,6 +123,8 @@ def main():
     p.add_argument("--seq", default="left_only", help="The skill sequence whose runs are replayed.")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--repo", default=str(REPO), help="The checkout whose get_skill_replay runs (default: this one).")
+    p.add_argument("--drive", default="off", choices=["on", "off"],
+                   help="on: the replay with the robot's hip-roll drive model (its own files); off: rigid joints.")
     a = p.parse_args()
     if bool(a.checkpoint) == bool(a.run):
         p.error("give --checkpoint or --run")
@@ -123,7 +136,7 @@ def main():
     ckpts = {step_of(c): c for c in (run_dir / "checkpoints").glob("agent_*.pt")}
     if not ckpts:
         sys.exit(f"no checkpoints in {run_dir}/checkpoints")
-    done = scored_steps(run_dir)
+    done = scored_steps(run_dir, a.drive)
     targets = sorted({min(ckpts, key=lambda s: abs(s - k * a.every))
                       for k in range(1, max(ckpts) // a.every + 1)})
     for step in targets:

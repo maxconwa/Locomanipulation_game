@@ -48,7 +48,8 @@ parser.add_argument("--checkpoint", default=None)
 parser.add_argument("--run", default=None, help="Score this run's checkpoints (--steps), one Isaac process each.")
 parser.add_argument("--steps", default="all", help="With --run: all, last, or a comma list of env steps.")
 parser.add_argument("--arms_checkpoint", default=None, help="Run this arms policy meanwhile (`same`: this checkpoint's).")
-parser.add_argument("--task", default=None, help="Default: the run's task (LocoManip-Marl-Paper-v0 with --arms_checkpoint).")
+parser.add_argument("--task", default=None, help="Default: the run's task (with --arms_checkpoint, LocoManip-Marl-Paper-v0"
+                    " for a run that trained one side only).")
 parser.add_argument("--training_commands", action="store_true",
                     help="Commands drawn from the training distribution instead of the scripted segments.")
 parser.add_argument("--num_envs", type=int, default=C.DEFAULTS[("isaac", "legs")]["num_envs"])
@@ -110,7 +111,7 @@ if coupled:
     arms_ckpt = os.path.abspath(args_cli.checkpoint if args_cli.arms_checkpoint == "same" else args_cli.arms_checkpoint)
 extra = ([] if args_cli.run_motors else list(C.NOMINAL_MOTORS)) + hydra_args
 checkpoint, run_dir, args_cli.task, replayed = replay_run(
-    args_cli.checkpoint, args_cli.task or (E.COUPLED_TASK if coupled else None), extra)
+    args_cli.checkpoint, args_cli.task or (E.coupled_task(args_cli.checkpoint) if coupled else None), extra)
 OUT = args_cli.out or out_base(checkpoint, args_cli)
 
 

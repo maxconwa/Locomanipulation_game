@@ -1,8 +1,9 @@
 """What the Isaac scorecards share: one agent loaded from each of two checkpoints, the check that a checkpoint's agent
 fits the env it is put in, the reward share's pin, and the curriculum state merged from two runs.
 
-The other body's policy (a legs eval given --arms_checkpoint, an arms eval given --legs_checkpoint) runs in
-LocoManip-Marl-Paper-v0: the legs and the arms side by side on a free pelvis. The env (its overrides, IMU model,
+The other body's policy (a legs eval given --arms_checkpoint, an arms eval given --legs_checkpoint) runs in the main
+run's own two-agent task (coupled_task: its params/task.txt, LocoManip-Marl-Paper-v0 for a run that trained one side
+only): the legs and the arms side by side on a free pelvis. The env (its overrides, IMU model,
 domain randomization) is the main policy's run's; the other checkpoint gives only its agent's weights and that
 agent's curriculum entries. Before the weights load, each agent's observation terms in the env are compared with
 the ones its run trained on (params/env.yaml): a different term list or width stops the eval with the difference.
@@ -17,10 +18,20 @@ from pathlib import Path
 import torch
 from locomanipulation_game.tasks.locomanip_marl.run_files import read_run_env
 
-COUPLED_TASK = "LocoManip-Marl-Paper-v0"  # both agents on a free pelvis
+COUPLED_TASK = "LocoManip-Marl-Paper-v0"  # both agents on a free pelvis (a run that trained one side only)
 PINNED_TASK = "LocoManip-ArmsOnly-v0"     # the pelvis pinned, the legs held
+ONE_SIDED_TASKS = ("LocoManip-ArmsOnly-v0", "LocoManip-LegsOnly-v0")
 # the curriculum entries (LocoManipMarlEnv.save_state) that belong to each agent
 AGENT_STATE_KEYS = {"legs": ("base_velocity", "action_accel_started"), "arms": ("arm_goals_enabled", "arm_targets")}
+
+
+def coupled_task(checkpoint: str | Path) -> str:
+    """The task a coupled eval (both agents on a free pelvis) rebuilds for checkpoint's run: the one it trained on
+    (<run>/params/task.txt, e.g. LocoManip-Marl-Skills-v0), or COUPLED_TASK for a run that trained one side only
+    (or records none)."""
+    f = Path(checkpoint).resolve().parents[1] / "params" / "task.txt"
+    recorded = f.read_text().strip() if f.is_file() else None
+    return recorded if recorded and recorded not in ONE_SIDED_TASKS else COUPLED_TASK
 
 
 def read_env_yaml(run_dir: str | Path) -> dict:
