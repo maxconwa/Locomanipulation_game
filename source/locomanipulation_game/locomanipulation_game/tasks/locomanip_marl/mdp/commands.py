@@ -487,7 +487,8 @@ class ArmTargetsCommand(CommandTerm):
     orientation ranges and a 15-DoF solve from the current solution reaches both wrists within reach_check_pos_tol /
     reach_check_rot_tol without self-collision (segment_tries candidates; none: a fresh draw). It keeps the goal's
     crouch (needs_legs, z_offset) and lasts resampling_time_range. With neither arm moving, the resample is a fresh
-    draw. goal_age is the time since the command last changed (a draw or a segment).
+    draw. The rest pose is drawn first (rest_goal_prob of the resamples, never a segment), and segment goals are left
+    out of the goal curriculum's judgement (they start next to a goal already reached; logged apart). goal_age is the time since the command last changed (a draw or a segment).
 
     **Goal heights.** Every non-rest arm goal rides on the stance frame: the pelvis's horizontal position at
     stance_height over the ground, upright, with its x axis along the pelvis's heading. The legs lowering the pelvis
@@ -535,6 +536,9 @@ class ArmTargetsCommand(CommandTerm):
         self.goal_reached = flags()  # this goal, once
         self.goal_age = zeros()  # s since the command last changed (a draw or a segment move)
         self.segment_ok = flags()  # the goal is a drawn arm goal a segment may move (not rest, held, or a reset's)
+        self.segment_goal = flags()  # this goal is a segment move (left out of the goal curriculum's judgement)
+        self._seg_n = torch.zeros(1, device=self.device)  # finished segment goals, and those reached (5 cm / 20 deg)
+        self._seg_hit = torch.zeros(1, device=self.device)
         self.drawn_counts = {"fresh": 0, "segment": 0, "segment_both": 0, "segment_failed": 0}
         self._errors_cache: tuple[torch.Tensor, torch.Tensor] | None = None
         self._errors_step = -1
@@ -806,7 +810,10 @@ class ArmTargetsCommand(CommandTerm):
         self.hold5 = torch.where(within5 & self.arm_mode, self.hold5 + step_dt, torch.zeros_like(self.hold5))
         self.reached5 |= (self.hold5 >= cfg.curriculum_reach_hold_s) & self.arm_mode
         self.walked |= self.arm_mode & ~self.still()
-        counted = ended & ~self.rest_goal
+        seg_ended = ended & self.segment_goal
+        self._seg_n += seg_ended.sum()
+        self._seg_hit += (seg_ended & self.reached5).sum()
+        counted = ended & ~self.rest_goal & ~self.segment_goal  # segments start next to a reached goal: not judged
         if counted.any():
             hit = self.reached5 & counted
             for i, sel in enumerate((counted, counted & self.needs_legs, counted & ~self.needs_legs,
@@ -824,17 +831,23 @@ class ArmTargetsCommand(CommandTerm):
         self.invalidate_errors()
         env_ids = torch.as_tensor(env_ids, device=self.device)
         self.goal_age[env_ids] = 0.0
-        # -- segment moves (class doc): per arm, from the goal held; the others are fresh draws
+        # -- segment moves (class doc): per arm, from the goal held; the others are fresh draws. The rest pose is drawn
+        # first (rest_goal_prob of every arm-goal resample, segments or not), so the rest share stays rest_goal_prob
+        rest_first = None
         if self.cfg.segment_prob > 0.0 and self.goals_drawn:
+            rest_first = torch.rand(len(env_ids), device=self.device) < self.cfg.rest_goal_prob
             arms = torch.rand(len(env_ids), self.num_arms, device=self.device) < self.cfg.segment_prob
-            arms &= self._segment_eligible(env_ids).unsqueeze(1)
+            arms &= (self._segment_eligible(env_ids) & ~rest_first).unsqueeze(1)
             seg = arms.any(dim=1)
             if seg.any():
                 moved = self._segment_moves(env_ids[seg], arms[seg])
-                env_ids = torch.cat([env_ids[~seg], env_ids[seg][~moved]])
+                keep = ~seg
+                keep[seg] = ~moved
+                env_ids, rest_first = env_ids[keep], rest_first[keep]
             if len(env_ids) == 0:
                 return
         self.drawn_counts["fresh"] += len(env_ids)
+        self.segment_goal[env_ids] = False
         n = len(env_ids)
         arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & self.goals_drawn
         self.arm_mode[env_ids] = arm_goal
@@ -859,6 +872,7 @@ class ArmTargetsCommand(CommandTerm):
             self.segment_ok[hold_ids] = False
             self.time_left[hold_ids] = 1.0e6
             env_ids, arm_goal = env_ids[~hung], arm_goal[~hung]
+            rest_first = None if rest_first is None else rest_first[~hung]
 
         # -- no goal: each wrist's rest pose
         rest_ids = env_ids[~arm_goal]
@@ -871,7 +885,8 @@ class ArmTargetsCommand(CommandTerm):
 
         arm_ids = env_ids[arm_goal]
         if len(arm_ids) > 0:
-            for key, value in self._draw_arm_goals(arm_ids).items():
+            rest = None if rest_first is None else rest_first[arm_goal]
+            for key, value in self._draw_arm_goals(arm_ids, rest).items():
                 getattr(self, key)[arm_ids] = value
             self.segment_ok[arm_ids] = ~self.rest_goal[arm_ids]
 
@@ -938,6 +953,7 @@ class ArmTargetsCommand(CommandTerm):
         goal_v = cand[pick, cols].to(self.goal_v.dtype)
         q_check = q.view(k, m, -1)[pick, cols]
         self.drawn_counts["segment"] += len(sel)
+        self.segment_goal[sel] = True
         self.drawn_counts["segment_both"] += int(arms[moved].all(dim=1).sum())
         # the new goals on the stance frame; the crouch (needs_legs, z_offset) the goal's own
         self.goal_v[sel] = goal_v
@@ -970,12 +986,14 @@ class ArmTargetsCommand(CommandTerm):
         q_torso = 0.5 * (q_left[..., 0:1] + q_right[..., 0:1])
         return torch.cat([q_torso, q_left[..., 1:], q_right[..., 1:]], dim=-1)
 
-    def _draw_arm_goals(self, arm_ids: torch.Tensor) -> dict[str, torch.Tensor]:
+    def _draw_arm_goals(self, arm_ids: torch.Tensor, rest: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
         """Arm goals for arm_ids, not yet set: a pool row per arm open at the curriculum's level, placed on the
-        stance frame, the rest pose for the rest goals, and each goal's 15-DoF joint solution."""
+        stance frame, the rest pose for the rest goals (rest; None: drawn with rest_goal_prob), and each goal's 15-DoF
+        joint solution."""
         m = len(arm_ids)
         cfg = self.cfg
-        rest = torch.rand(m, device=self.device) < cfg.rest_goal_prob
+        if rest is None:
+            rest = torch.rand(m, device=self.device) < cfg.rest_goal_prob
         # a pool row per arm among the level's, their torso angles within pair_torso_tol: pair_retries more
         # candidates per env, the first whose arms don't collide with each other and share a pelvis drop the level
         # allows
@@ -1113,7 +1131,11 @@ class ArmTargetsCommand(CommandTerm):
                          "Curriculum/arm_reach_share_standing": share[3] if n[3] > 0 else float("nan"),
                          "Curriculum/arm_reach_share_needs_legs": share[1] if n[1] > 0 else float("nan"),
                          "Curriculum/arm_reach_share_in_reach": share[2],
-                         "Curriculum/arm_needs_legs_goal_share": float(n[1] / n[0])}
+                         "Curriculum/arm_needs_legs_goal_share": float(n[1] / n[0]),
+                         "Curriculum/arm_reach_share_segment": (float(self._seg_hit / self._seg_n) if self._seg_n > 0
+                                                                else float("nan"))}
+        self._seg_n.zero_()
+        self._seg_hit.zero_()
         if cfg.curriculum and not cfg.curriculum_fixed_level and self.goals_enabled:  # level 1 through the warm start
             if share[judged] >= cfg.curriculum_up and self.level < cfg.curriculum_levels:
                 self.level += 1
