@@ -43,6 +43,7 @@ AXIS_RGBA = [np.array(c, np.float32) for c in ([0.95, 0.1, 0.1, 1.0], [0.1, 0.85
 IN_RGBA, OUT_RGBA = np.array([0.1, 0.9, 0.2, 0.25], np.float32), np.array([0.95, 0.15, 0.1, 0.25], np.float32)
 TOL_M, TOL_RAD, JUDGE_S = 0.015, 0.1, 0.5  # lmg_deploy's GoalJudge (GRASP_DEFAULTS)
 AFTER_FALL_S = 1.5
+FFMPEG_THREADS = 2  # the encoders' threads (a video beside training: few cores)
 
 
 def main():
@@ -128,7 +129,8 @@ def main():
     close.type = mujoco.mjtCamera.mjCAMERA_FREE
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    writer = imageio.get_writer(str(out), fps=round(1 / (dt * a.every)), codec="libx264", quality=8, macro_block_size=1)
+    writer = imageio.get_writer(str(out), fps=round(1 / (dt * a.every)), codec="libx264", quality=8, macro_block_size=1,
+                                ffmpeg_params=["-threads", str(FFMPEG_THREADS)])
     obs = sim.observations()
     last_poses, reached_n, fell_t, k = None, 0, None, 0
     print(f"[skill-video] {a.run}: {len(goals)} goals, {a.timing}, drive {a.drive}, plant {a.plant} -> {out}", flush=True)
@@ -197,8 +199,8 @@ def main():
           + (f", fell at {fell_t:.1f} s" if fell_t is not None else ", no fall"), flush=True)
     if shutil.which("ffmpeg"):
         small = out.with_name(out.stem + "_small.mp4")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(out), "-vf", "scale=960:-2", "-crf", "28",
-                        str(small)], check=False)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-threads", str(FFMPEG_THREADS), "-i", str(out), "-vf",
+                        "scale=960:-2", "-crf", "28", "-threads", str(FFMPEG_THREADS), str(small)], check=False)
         print(f"[skill-video] wrote {small}", flush=True)
 
 
