@@ -25,12 +25,24 @@ def episode_limit_reached(env: LocoManipMarlEnv) -> torch.Tensor:
 
 
 def pelvis_contact_or_tilt(env: LocoManipMarlEnv, sensor_cfg: SceneEntityCfg, max_roll: float,
-                           max_pitch: float) -> torch.Tensor:
-    """The fall check: a contact force over 1 N on sensor_cfg's bodies
-    (the pelvis) in this step's last substep, or the pelvis rolled past max_roll or pitched past max_pitch (rad). Not
-    while a pre-pose gantry carries any of the robot's weight (env.support_share; mdp.prepose_reset)."""
+                           max_pitch: float, self_sensor_name: str = "self_contact_pelvis") -> torch.Tensor:
+    """The fall check: a contact force over 1 N on sensor_cfg's bodies (the pelvis) from anything but the robot
+    itself in this step's last substep, or the pelvis rolled past max_roll or pitched past max_pitch (rad). Not
+    while a pre-pose gantry carries any of the robot's weight (env.support_share; mdp.prepose_reset).
+
+    The robot's own links touching the pelvis (a hand or forearm at the hip: GOLEM's look and prep postures) are not
+    a fall: their forces, the pelvis's self-contact sensor's (self_sensor_name, filtered against every other link of
+    the robot: scene_cfg.TerrainSceneCfg), are taken off the net force first. The self-collision penalty prices them.
+    Without that sensor in the scene the net force is judged as is."""
     sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-    contact = torch.any(sensor.data.net_forces_w[:, sensor_cfg.body_ids].norm(dim=-1) > 1.0, dim=1)
+    force = sensor.data.net_forces_w[:, sensor_cfg.body_ids]  # (N, B, 3)
+    self_sensor = env.scene.sensors.get(self_sensor_name)
+    if self_sensor is not None:
+        if force.shape[1] != 1:
+            raise ValueError(f"{self_sensor_name} is one body's self-contacts; sensor_cfg names {force.shape[1]} bodies")
+        # (N, 1, M, 3): the pelvis's forces from each other link; summed, the robot's share of the net force
+        force = force - self_sensor.data.force_matrix_w.sum(dim=2)
+    contact = torch.any(force.norm(dim=-1) > 1.0, dim=1)
     roll, pitch, _ = euler_xyz_from_quat(env.scene["robot"].data.root_quat_w)
     fell = contact | (wrap_to_pi(roll).abs() > max_roll) | (wrap_to_pi(pitch).abs() > max_pitch)
     return fell & ~(env.support_share() > 0.0)
