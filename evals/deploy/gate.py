@@ -3,13 +3,16 @@ writes one report: PASS only if every check ran and passed (a check that could n
 
     python -m evals.deploy.gate --checkpoint <run>/checkpoints/agent_<N>.pt [--skip golem,parity,...] [--only ...]
     python -m evals.deploy.gate --export <export dir> --out <dir>         (no parity: it needs the checkpoint)
+        [--drive on|off]   the stress check with GOLEM's hip-roll drive model (evals/mujoco/drive.py) or rigid joints
 
 Checks (gate.yaml has their thresholds):
   metric_code  test_sportmode_metrics.py: the scorecards' metric code reproduces the sport-mode report (CPU)
   parity       parity.py: lmg_deploy against the training env, step by step; a controller that refuses the export
                fails (Isaac, GPU; --isaac_python)
   stress       stress_mujoco.py: the hardware-perturbation grid (no falls in its zero-fall cells), the 180 s stands,
-               a small command after a 60 s stand (no falls), the pre-pose engage grid (every cell passes) (CPU)
+               a small command after a 60 s stand (no falls), the pre-pose engage grid (every cell passes); with
+               gate.yaml stress.no_estop, no run of those cells crossing GOLEM's position e-stop (ankle roll +-0.262,
+               hip roll 0.43 inward), falls included; --drive on: every job with the robot's hip-roll drive (CPU)
   golem        golem/run.sh: the export under lmg_deploy in GOLEM's RoboCasa sim, THE command program (docker, GPU)
 
 Uses ~/GOLEM as checked out ($GOLEM); the report records its commit. Writes logs/evals/<run>/deploy/gate_<N>/
@@ -106,23 +109,29 @@ def check_stress(a, g, d: Path, export: Path):
     for name, extra in jobs.items():
         out = d / f"stress_{name}"
         code = run([sys.executable, "-m", "evals.deploy.stress_mujoco", "--export", export, "--label", name,
-                    "--out", out, "--workers", a.workers] + extra, d / f"stress_{name}.log")
+                    "--out", out, "--workers", a.workers, "--drive", a.drive] + extra, d / f"stress_{name}.log")
         f = out / "summary.json"
         if not f.is_file():
             missing.append(f"{name} (exit {code}: {tail(d / f'stress_{name}.log', 1)})")
             continue
         summ = json.load(open(f))
         cells, pp = summ.get("cells", {}), summ.get("pp_cells", {})
+        estop = lambda v: {k: v.get(k) for k in ("estop_pct", "estop_margin_ankle_roll", "estop_margin_hip_roll")}  # noqa: E731
         details[name] = {"cells": {k: v.get("fell_pct") for k, v in cells.items()},
-                         "pp": {k: v.get("pass") for k, v in pp.items()}}
+                         "pp": {k: v.get("pass") for k, v in pp.items()},
+                         "estop": {k: estop(v) for k, v in {**cells, **pp}.items()}}
         if name == "grid":
-            for key, v in cells.items():
-                if key.split("/")[0] in s["zero_fall_cells"] and (v.get("fell_pct") or 0) > 0:
-                    problems.append(f"{key} fell {v['fell_pct']:.0f}%")
+            gated = {k: v for k, v in cells.items() if k.split("/")[0] in s["zero_fall_cells"]}
+            problems += [f"{k} fell {v['fell_pct']:.0f}%" for k, v in gated.items() if (v.get("fell_pct") or 0) > 0]
         elif name in ("long", "small60"):
+            gated = cells
             problems += [f"{name} {k} fell {v['fell_pct']:.0f}%" for k, v in cells.items() if (v.get("fell_pct") or 0) > 0]
         else:
+            gated = pp
             problems += [f"engage {k} failed its marks" for k, v in pp.items() if not v.get("pass")]
+        if s.get("no_estop"):
+            problems += [f"{name} {k} e-stop {v['estop_pct']:.0f}%" for k, v in gated.items()
+                         if (v.get("estop_pct") or 0) > 0]
     if missing:
         return NOT_RUN, "did not finish: " + "; ".join(missing), details
     return (FAIL if problems else PASS), ("; ".join(problems[:8]) + (" ..." if len(problems) > 8 else "")
@@ -158,6 +167,8 @@ def main():
     ap.add_argument("--isaac_python", default=isaac_python(),
                     help="The python parity runs in (default: $ISAAC_PYTHON, else conda's env_isaaclab).")
     ap.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
+    ap.add_argument("--drive", default="off", choices=["on", "off"],
+                    help="The stress check with GOLEM's hip-roll drive model (on) or rigid joints (off).")
     ap.add_argument("--imu_calibration_file", default=None,
                     help="The robot's torso-IMU calibration for the GOLEM run (default: GOLEM's"
                          " lmg_deploy/config/imu_calibration.yaml, as the node reads it).")
@@ -200,10 +211,10 @@ def main():
     report = {"verdict": verdict, "checkpoint": a.checkpoint, "export": str(export),
               "time": datetime.datetime.now().isoformat(timespec="seconds"), "code_commit": conditions.commit(),
               "golem": f"{golem_branch} {golem_commit}", "skipped": [c for c in CHECKS if c not in selected],
-              "checks": results, "gate": g}
+              "checks": results, "gate": g, "stress_drive": a.drive}
     json.dump(report, open(d / "report.json", "w"), indent=1, default=str)
     lines = [f"# Deploy gate: {verdict}", "", f"Export `{export}`" + (f", checkpoint `{a.checkpoint}`" if a.checkpoint else ""),
-             f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}.",
+             f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; stress hip-roll drive {a.drive}.",
              "" if not report["skipped"] else f"**Skipped (not judged): {', '.join(report['skipped'])}.**", "",
              "| Check | Result | Detail |", "| --- | --- | --- |"]
     lines += [f"| {k} | {'**' + v['status'] + '**' if v['status'] != PASS else v['status']} | {v['detail']} |"
