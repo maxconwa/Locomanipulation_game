@@ -11,6 +11,8 @@ from isaaclab.managers import SceneEntityCfg
 from isaaclab.sensors import ContactSensor
 from isaaclab.utils.math import quat_apply_inverse, yaw_quat
 
+from ..smoothness import term_actions
+
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
@@ -114,12 +116,12 @@ def ankle_action_rate_l2(
     asset_cfg: SceneEntityCfg,
     action_name: str = "joint_pos",
 ) -> torch.Tensor:
-    """Squared change of the ankles' raw actions since the last step. action_name's term must come first in the
-    action vector (its joints are found by their index in that term)."""
+    """Squared change of the ankles' raw actions since the last step (the sampled ones, or the policy's mean:
+    smoothness.py). action_name's term must come first in the action vector (its joints are found by their index in
+    that term)."""
     asset: Articulation = env.scene[asset_cfg.name]
     term = env.action_manager.get_term(action_name)
     action_order = {n: i for i, n in enumerate(term._joint_names)}
     ids = [action_order[asset.joint_names[i]] for i in asset_cfg.joint_ids]
-    a = env.action_manager.action[:, ids]
-    prev = env.action_manager.prev_action[:, ids]
+    a, prev = term_actions(env, ids)  # the sampled actions, or the policy's mean (smoothness.py)
     return torch.sum(torch.square(prev - a), dim=1)

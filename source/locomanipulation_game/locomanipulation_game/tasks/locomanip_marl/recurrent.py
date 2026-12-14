@@ -350,7 +350,17 @@ class RecurrentMAPPO(MAPPO):
                     self._rnn_states[uid] = self._rnn_next[uid]
         self._current_log_prob = log_prob
         self._current_values = current_values
+        self._send_mean_actions(outputs)
         return actions, outputs
+
+    mean_action_sink = None
+    """The env's set_policy_mean_actions (MarlRunner wires it), or None: each step's deterministic mean actions per
+    agent, sent before the env steps, for the smoothness terms charged on them (the env cfg's
+    smoothness_on_mean_action, smoothness.py)."""
+
+    def _send_mean_actions(self, outputs: dict):
+        if self.mean_action_sink is not None:
+            self.mean_action_sink({uid: outputs[uid]["mean_actions"] for uid in self.possible_agents})
 
     def record_transition(self, *, observations, states, actions, rewards, next_observations, next_states,
                           terminated, truncated, infos, timestep: int, timesteps: int) -> None:
@@ -665,6 +675,7 @@ class MarlRunner(Runner):
         super().__init__(env, cfg, **kwargs)
         self.agent.policy_frozen = getattr(env.unwrapped, "policy_frozen", None)
         self.agent.policy_action_dims = getattr(env.unwrapped, "policy_action_dims", None)
+        self.agent.mean_action_sink = getattr(env.unwrapped, "set_policy_mean_actions", None)
 
     def _generate_models(self, env, cfg: dict):
         if not self._rnn_cfg:
