@@ -16,7 +16,10 @@ parity:                      # evals/deploy/parity.py (Isaac): lmg_deploy agains
 stress:                      # evals/deploy/stress_mujoco.py
   # conditions whose cells must not fall at all (standard grid); hang_contact*: the real engage, on the gantry with the
   # feet on the ground (hang_contact_hw_drive: with the hardware effects and the robot's hip-roll drive)
-  zero_fall_cells: [nominal, hw, hang, hang_hw, hang_contact, hang_contact_hw, hang_contact_hw_drive]
+  zero_fall_cells: [nominal, hw, hang_contact, hang_contact_hw, hang_contact_hw_drive]
+  # run and reported, never gated: engaged 8 cm up in the air, which the robot never is (it is engaged with its feet on
+  # the ground; the alignment session's decision, 12-14)
+  report_only: [hang, hang_hw]
   long_conditions: [nominal, hw, hang, hang_hw, hang_contact_hw_drive]   # 180 s stands, zero command: no falls
   small60_conditions: [nominal, hw, hang, hang_hw, hang_contact_hw_drive, strength085]  # a small command after a 60 s stand: no falls
   seeds: 8

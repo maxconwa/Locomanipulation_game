@@ -9,7 +9,8 @@ Checks (gate.yaml has their thresholds):
   metric_code  test_sportmode_metrics.py: the scorecards' metric code reproduces the sport-mode report (CPU)
   parity       parity.py: lmg_deploy against the training env, step by step; a controller that refuses the export
                fails (Isaac, GPU; --isaac_python)
-  stress       stress_mujoco.py: the hardware-perturbation grid (no falls in its zero-fall cells), the 180 s stands,
+  stress       stress_mujoco.py: the hardware-perturbation grid (no falls in its zero-fall cells; gate.yaml's
+               report_only conditions run and reported, never gated), the 180 s stands,
                a small command after a 60 s stand (no falls), the pre-pose engage grid (every cell passes); with
                gate.yaml stress.no_estop, no run of those cells crossing GOLEM's position e-stop (ankle roll +-0.262,
                hip roll 0.43 inward) from its first foot contact on, falls included; --drive on: every job with the
@@ -125,9 +126,9 @@ def check_stress(a, g, d: Path, export: Path):
         if name == "grid":
             gated = {k: v for k, v in cells.items() if k.split("/")[0] in s["zero_fall_cells"]}
             problems += [f"{k} fell {v['fell_pct']:.0f}%" for k, v in gated.items() if (v.get("fell_pct") or 0) > 0]
-        elif name in ("long", "small60"):
-            gated = cells
-            problems += [f"{name} {k} fell {v['fell_pct']:.0f}%" for k, v in cells.items() if (v.get("fell_pct") or 0) > 0]
+        elif name in ("long", "small60"):  # every cell but the report-only conditions'
+            gated = {k: v for k, v in cells.items() if k.split("/")[0] not in s.get("report_only", [])}
+            problems += [f"{name} {k} fell {v['fell_pct']:.0f}%" for k, v in gated.items() if (v.get("fell_pct") or 0) > 0]
         else:
             gated = pp
             problems += [f"engage {k} failed its marks" for k, v in pp.items() if not v.get("pass")]

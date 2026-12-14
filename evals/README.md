@@ -248,7 +248,9 @@ fall step included, counted from the first step a foot is on the ground (the rob
 contact; hang's legs flailing 8 cm up are recorded as `estop_all`, not gated). The cells give the share of runs that
 crossed one (falls or not) and the smallest margins; with `gate.yaml` `stress.no_estop` (on) a crossing in a gated cell
 fails the gate. The real engage is `hang_contact*`: on the gantry with the feet on the ground, the rope carrying 40 % of
-the weight for 4 s, then released (`hang_contact_hw_drive`: with the hardware effects and always the hip-roll drive).
+the weight for 4 s, then released (`hang_contact_hw_drive`: with the hardware effects and always the hip-roll drive);
+these are gated. `hang`/`hang_hw` (engaged 8 cm up in the air, which the robot never is) are run and reported only
+(`gate.yaml` `report_only`).
 
 ## The deploy gate
 
