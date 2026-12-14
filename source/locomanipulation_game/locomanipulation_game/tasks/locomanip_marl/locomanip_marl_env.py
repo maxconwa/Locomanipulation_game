@@ -45,11 +45,13 @@ from .golem_safety import GolemEstopMonitor
 from .imu_filter import GyroLowpass
 from .joint_noise import per_joint
 from .lowstate_imu import LowstateImu
+from .smoothness import MeanActions
 from .locomanip_marl_env_cfg import ARM_COMMAND, LocoManipMarlEnvCfg
 
 
 class LocoManipMarlEnv(DirectMARLEnv):
     cfg: LocoManipMarlEnvCfg
+    mean_actions: MeanActions | None = None  # (cfg.smoothness_on_mean_action; set in __init__)
 
     def __init__(self, cfg: LocoManipMarlEnvCfg, render_mode: str | None = None, **kwargs):
         cfg.sync_derived()
@@ -166,6 +168,14 @@ class LocoManipMarlEnv(DirectMARLEnv):
         # -- the legs' target rate drives the torso IMU's vibration
         self._legs_term = self.action_manager.get_term("joint_pos")
         self._prev_leg_target = self._legs_term._applied.clone()
+
+        # -- the policies' mean actions, for the smoothness terms charged on them (cfg.smoothness_on_mean_action)
+        self.mean_actions: MeanActions | None = None
+        if self.cfg.smoothness_on_mean_action:
+            self.mean_actions = MeanActions(
+                {agent: self.cfg.action_spaces[agent] for agent in self.cfg.possible_agents},
+                self.cfg.smoothness_on_mean_action, self.num_envs, self.cfg.clip_actions, self.device)
+            print(f"[INFO] Action smoothness terms on the policy's mean action: {self.cfg.smoothness_on_mean_action}")
         print(f"[INFO] Torso IMU (/lowstate): {self.cfg.lowstate_imu}; gyro low-pass {self.cfg.gyro_lowpass_hz:g} Hz")
 
     """
@@ -174,6 +184,11 @@ class LocoManipMarlEnv(DirectMARLEnv):
 
     def _pre_physics_step(self, actions: dict[str, torch.Tensor]) -> None:
         self.actions = actions
+        if self.mean_actions is not None:
+            self.mean_actions.step()
+            if self.mean_actions.missed == 1:
+                print("[WARN] smoothness_on_mean_action: a step without the policies' mean actions (the learner sends"
+                      " them: recurrent.RecurrentMAPPO.act); such steps are charged on the sampled action")
         joint_action = torch.cat([actions[agent] for agent in self.cfg.possible_agents], dim=1)
         if not torch.isfinite(joint_action).all():
             # a NaN joint target hangs the PhysX solver
@@ -321,6 +336,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
         log = {}
         log.update(self.observation_manager.reset(env_ids))
         log.update(self.action_manager.reset(env_ids))
+        if self.mean_actions is not None:
+            self.mean_actions.reset(env_ids)
         self._prev_leg_target[env_ids] = self._legs_term._applied[env_ids]  # the measured pose, the first rate's base
         if self._target_history:
             low, high = self.cfg.action_delay_range
@@ -355,6 +372,12 @@ class LocoManipMarlEnv(DirectMARLEnv):
         if body in self.cfg.reward_share_ramp_agents:
             lam *= self._arm_command.goal_ramp
         return lam
+
+    def set_policy_mean_actions(self, means: dict[str, torch.Tensor]):
+        """The policies' deterministic mean actions for the coming step, per agent (the learner calls it before each
+        step: recurrent.RecurrentMAPPO.act); kept only when cfg.smoothness_on_mean_action names an agent."""
+        if self.mean_actions is not None:
+            self.mean_actions.set(means)
 
     def policy_frozen(self, agent: str) -> bool:
         """The learner leaves this agent's actor as it is for now: while training, the agents in

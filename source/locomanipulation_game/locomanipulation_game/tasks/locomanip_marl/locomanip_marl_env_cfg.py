@@ -676,6 +676,12 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     # its full weight from the start it costs more than a first step earns.
     action_accel_ramp_steps: int = 20000
     """Env steps from the ramp's start to action_accel's full weight (0: at once)."""
+    smoothness_on_mean_action: list[str] = []
+    """Agents whose action-smoothness terms (action_rate, action_accel, ankle_action_rate, the arms' near-goal action
+    rate) are charged on the policy's deterministic mean action instead of the sampled one (smoothness.py: on the
+    sampled action the exploration noise dominates them, 2 s^2 and 6 s^2 per dimension for the rate and the second
+    difference). The learner hands the env each step's means (recurrent.RecurrentMAPPO.act); a step without them is
+    charged on the sampled action. []: every agent on the sampled action."""
     policy_output_init_scale: dict[str, float] = {"arms": ARMS_OUTPUT_INIT_SCALE}
     """Per agent, its fresh actor's last layer at initialisation: the weights times this and the bias zeroed, so the
     actions start near 0 (scripts/skrl/train.py). Agents not listed keep skrl's initialisation."""

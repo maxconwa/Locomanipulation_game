@@ -16,6 +16,7 @@ from isaaclab.sensors import ContactSensor
 from isaaclab.utils.math import quat_apply_inverse, yaw_quat
 
 from ..golem_safety import GOLEM_LIMITS
+from ..smoothness import SecondDifference, rate_l2, term_actions
 from ..terrain import ground_height
 from .legs_rewards import STANCE_THRESHOLD, leg_phase, standing_command
 
@@ -24,16 +25,9 @@ if TYPE_CHECKING:
 
 
 def action_term_rate_l2(env: ManagerBasedRLEnv, action_name: str) -> torch.Tensor:
-    """action_rate_l2 restricted to one action term's slice of the action vector."""
-    manager = env.action_manager
-    start = 0
-    for name, dim in zip(manager.active_terms, manager.action_term_dim):
-        if name == action_name:
-            break
-        start += dim
-    a = manager.action[:, start : start + dim]
-    prev = manager.prev_action[:, start : start + dim]
-    return torch.sum(torch.square(a - prev), dim=1)
+    """action_rate_l2 restricted to one action term's slice of the action vector: the sampled actions, or the policy's
+    mean for an agent in the env cfg's smoothness_on_mean_action (smoothness.py)."""
+    return rate_l2(env, _action_term_slice(env, action_name))
 
 
 def _action_term_slice(env: ManagerBasedRLEnv, action_name: str) -> slice:
@@ -50,28 +44,20 @@ def _action_term_slice(env: ManagerBasedRLEnv, action_name: str) -> slice:
 class action_term_accel_l2(ManagerTermBase):
     """The second difference of one action term's raw actions, |a_t - 2 a_t-1 + a_t-2|^2 summed: a reversal of the
     action costs, a steady change does not. Zero for the first two steps of an episode (their history is the reset's).
-    The same slice as action_term_rate_l2. Times env.action_accel_scale where the env has one (the ramp in
-    LocoManipMarlEnv: 0 until the robot walks)."""
+    The same slice and actions as action_term_rate_l2 (the sampled ones, or the policy's mean: smoothness.py). Times
+    env.action_accel_scale where the env has one (the ramp in LocoManipMarlEnv: 0 until the robot walks)."""
 
     def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
         super().__init__(cfg, env)
         self._slice = _action_term_slice(env, cfg.params["action_name"])
-        dim = self._slice.stop - self._slice.start
-        self._prev = torch.zeros(env.num_envs, dim, device=env.device)
-        self._prev2 = torch.zeros(env.num_envs, dim, device=env.device)
-        self._seen = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)  # steps since the reset, up to 2
+        self._accel = SecondDifference(env.num_envs, self._slice.stop - self._slice.start, env.device)
 
     def reset(self, env_ids=None):
-        self._seen[slice(None) if env_ids is None else env_ids] = 0
+        self._accel.reset(env_ids)
 
     def __call__(self, env: ManagerBasedRLEnv, action_name: str) -> torch.Tensor:
-        a = env.action_manager.action[:, self._slice]
-        accel = torch.sum(torch.square(a - 2.0 * self._prev + self._prev2), dim=1)
-        accel = torch.where(self._seen >= 2, accel, torch.zeros_like(accel))
-        self._prev2[:] = self._prev
-        self._prev[:] = a
-        self._seen[:] = (self._seen + 1).clamp(max=2)
-        return accel * getattr(env, "action_accel_scale", 1.0)
+        a, _ = term_actions(env, self._slice)
+        return self._accel(a) * getattr(env, "action_accel_scale", 1.0)
 
 
 def ang_vel_xy_standing_l2(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:

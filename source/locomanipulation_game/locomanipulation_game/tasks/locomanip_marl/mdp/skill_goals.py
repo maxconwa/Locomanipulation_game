@@ -44,6 +44,7 @@ from .commands import ArmTargetsCommand, ArmTargetsCommandCfg, _add_weighted_mea
 from ..terrain import ground_height
 from .legs_rewards import standing_command
 from .rewards import _action_term_slice
+from ..smoothness import rate_l2
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv, ManagerBasedRLEnv
@@ -731,10 +732,9 @@ def arm_near_goal_velocity_l2(env: ManagerBasedRLEnv, command_name: str, pos_tol
 
 def arm_near_goal_action_rate_l2(env: ManagerBasedRLEnv, command_name: str, action_name: str, pos_tol: float,
                                  rot_tol: float) -> torch.Tensor:
-    """The arms' raw action (the residual) rate, squared and summed, while both wrists are within pos_tol / rot_tol."""
-    sl = _action_term_slice(env, action_name)
-    manager = env.action_manager
-    rate = (manager.action[:, sl] - manager.prev_action[:, sl]).square().sum(dim=1)
+    """The arms' raw action (the residual) rate, squared and summed, while both wrists are within pos_tol / rot_tol: the
+    sampled actions, or the policy's mean (smoothness.py)."""
+    rate = rate_l2(env, _action_term_slice(env, action_name))
     return rate * _near_goal(env, command_name, pos_tol, rot_tol).all(dim=1).float()
 
 
