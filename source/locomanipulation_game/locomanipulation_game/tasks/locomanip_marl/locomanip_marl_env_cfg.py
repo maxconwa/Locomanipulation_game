@@ -67,6 +67,7 @@ from locomanipulation_game.assets.h1_2 import (
 
 from . import mdp
 from .golem_safety import GOLEM_TARGET_CLIP, GolemEstopCfg, position_envelope
+from .hip_roll_drive import HipRollDriveCfg, with_hip_roll_drive, without_hip_roll_drive
 from .joint_noise import ENCODER_OFFSET_RAD, JOINT_POS_NOISE, joint_vel_noise
 from .lowstate_imu import LowstateImuCfg
 from .scene_cfg import SELF_CONTACT_LINK_NAMES, SELF_CONTACT_SENSOR_NAMES, TerrainSceneCfg
@@ -706,6 +707,10 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     encoder_offset_rad: dict[str, float] | None = ENCODER_OFFSET_RAD
     """rad: each named joint's encoder offset, uniform +- per reset (joint name pattern -> range; joint_noise.py): the
     actors' joint_pos reads angle + offset and the joint settles at target - offset. None: none."""
+    hip_roll_drive: HipRollDriveCfg = HipRollDriveCfg()
+    """The hip rolls' series elasticity (hip_roll_drive.py), when enabled: the PD on a rotor sprung to the link, the
+    encoders reading the rotor, each env's spring, damper or a rigid joint drawn at startup. Off by default (rigid hip
+    rolls); on from the command line with env.hip_roll_drive.enabled=true."""
     gait_period: float = 0.7
     """s per full stride of the gait clock (mdp.leg_phase); the gait-cycle means of the tracking terms, sport_gait
     and the velocity command's metrics span one."""
@@ -715,14 +720,21 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
 
     def sync_derived(self):
         """What follows from other fields, for their values after the command line's overrides (__post_init__ runs
-        before them, so train.py and the env call this again): the physics-rate settings, the goal bonus per second
-        and the joint targets' limits. An override of a field written here is lost: train.py refuses the run."""
+        before them, so train.py and the env call this again): the physics-rate settings, the goal bonus per second,
+        the joint targets' limits and the hip rolls' actuator group. An override of a field written here is lost:
+        train.py refuses the run."""
         self.sync_physics_rate()
         self.rewards.arms.goal_reached.weight = self.goal_bonus / (self.decimation * self.sim.dt)
         # every joint target inside GOLEM's position e-stop range (written to the cfg so params/env.yaml records it)
         envelope = {name: list(bounds) for name, bounds in position_envelope(self.golem_estop).items()}
         self.actions.joint_pos.joint_limits = envelope
         self.actions.arm_pos.joint_limits = envelope
+        # the hip rolls in their own series-elastic actuator group (written to the cfg so params/env.yaml records it)
+        robot = self.scene.robot
+        if self.hip_roll_drive.enabled:
+            robot.actuators = with_hip_roll_drive(robot.actuators, self.hip_roll_drive, self.sim.dt)
+        else:  # a variant that enables it, overridden off, gets the legs' group back
+            robot.actuators = without_hip_roll_drive(robot.actuators)
 
     def sync_physics_rate(self):
         """The sensor periods and render interval for sim.dt and decimation."""

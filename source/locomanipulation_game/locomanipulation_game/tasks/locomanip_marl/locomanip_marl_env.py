@@ -42,6 +42,7 @@ from isaaclab.managers import (
 from isaaclab.utils.math import quat_apply_inverse
 
 from .golem_safety import GolemEstopMonitor
+from .hip_roll_drive import HIP_ROLL_GROUP, reported_joint_state
 from .imu_filter import GyroLowpass
 from .joint_noise import per_joint
 from .lowstate_imu import LowstateImu
@@ -86,6 +87,9 @@ class LocoManipMarlEnv(DirectMARLEnv):
         print("[INFO] Curriculum Manager: ", self.curriculum_manager)
         self._init_reward_share()
         self._robot = self.scene["robot"]
+        # the hip rolls' series drive (cfg.hip_roll_drive; hip_roll_drive.py), whose rotors the encoders read; None:
+        # rigid hip rolls
+        self.hip_roll_drive = self._robot.actuators[HIP_ROLL_GROUP] if self.cfg.hip_roll_drive.enabled else None
         # the joint velocities as /lowstate reports them: the drivers' low-pass on cfg.joint_vel_lowpass_joints, one
         # sample per physics substep with the IMU's (mdp.joint_vel_rel_reported reads it; None: unfiltered)
         self.joint_vel_lowpass, self.joint_vel_lowpass_ids = None, []
@@ -305,6 +309,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
             seconds = torch.empty(len(ids), device=self.device).uniform_(*self.cfg.episode_length_range_s)
             steps = torch.ceil(seconds / self.step_dt)
             self.episode_limit[ids] = steps.clamp(max=self.max_episode_length).long()
+        if self.hip_roll_drive is not None:  # the reset events wrote the joints; the first observation reads the rotors
+            ids = self.hip_roll_drive.joint_indices
+            self.hip_roll_drive.place(env_ids, self._robot.data.joint_pos[env_ids][:, ids],
+                                      self._robot.data.joint_vel[env_ids][:, ids])
         self._refresh_sensors_after_reset(env_ids)
         self.lowstate_imu.reset(env_ids)
         if self.joint_vel_lowpass is not None:
@@ -436,7 +444,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
         data = self.scene["imu"].data
         self.lowstate_imu.sample(data.quat_w, data.ang_vel_b)
         if self.joint_vel_lowpass is not None:  # the drivers' velocity low-pass, sampled with the IMU
-            self.joint_vel_lowpass(self._robot.data.joint_vel[:, self.joint_vel_lowpass_ids])
+            joint_vel = reported_joint_state(self, self._robot.data.joint_pos, self._robot.data.joint_vel)[1]
+            self.joint_vel_lowpass(joint_vel[:, self.joint_vel_lowpass_ids])
 
     def support_share(self) -> torch.Tensor:
         """Per env, the share of the robot's weight a pre-pose gantry carries now (mdp.prepose_reset; 0 without it)."""

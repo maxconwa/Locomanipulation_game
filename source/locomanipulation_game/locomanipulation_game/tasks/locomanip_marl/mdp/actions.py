@@ -22,6 +22,8 @@ from isaaclab.utils import configclass
 from isaaclab.utils.math import (compute_pose_error, matrix_from_quat, quat_error_magnitude, quat_inv,
                                  subtract_frame_transforms)
 
+from ..hip_roll_drive import motor_effort_limits
+
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
 
@@ -46,13 +48,13 @@ def position_bounds(asset, joint_ids, joint_names, margin: float, joint_limits: 
 
 
 def torque_bounds(asset, joint_ids, headroom: float) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per joint, the targets whose PD torque at the measured state stays within headroom x the effort limit:
-    [q + (-h tau + kd qd) / kp, q + (h tau + kd qd) / kp], with the configured gains (explicit actuators zero the
-    sim's)."""
+    """Per joint, the targets whose PD torque at the measured state stays within headroom x the motor's effort limit
+    (hip_roll_drive.motor_effort_limits): [q + (-h tau + kd qd) / kp, q + (h tau + kd qd) / kp], with the configured
+    gains (explicit actuators zero the sim's)."""
     data = asset.data
     q, qd = data.joint_pos[:, joint_ids], data.joint_vel[:, joint_ids]
     kp, kd = data.default_joint_stiffness[:, joint_ids], data.default_joint_damping[:, joint_ids]
-    tau = headroom * data.joint_effort_limits[:, joint_ids]
+    tau = headroom * motor_effort_limits(asset)[:, joint_ids]
     return q + (kd * qd - tau) / kp, q + (kd * qd + tau) / kp
 
 

@@ -10,6 +10,7 @@ from isaaclab.assets import Articulation
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils.math import compute_pose_error, quat_unique, subtract_frame_transforms
 
+from ..hip_roll_drive import reported_joint_state
 from ..terrain import ground_height
 
 if TYPE_CHECKING:
@@ -50,19 +51,22 @@ def pelvis_height_above_ground(env: ManagerBasedRLEnv) -> torch.Tensor:
 
 
 def joint_pos_rel_measured(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
-    """joint_pos_rel as the encoders report it: plus each env's encoder offset (LocoManipMarlEnv.encoder_offset, the
-    robot's joint order; none on an env that draws none)."""
+    """joint_pos_rel as the encoders report it: the hip rolls' rotors with the series drive (hip_roll_drive.py), plus
+    each env's encoder offset (LocoManipMarlEnv.encoder_offset, the robot's joint order; none on an env that draws
+    none)."""
     asset: Articulation = env.scene[asset_cfg.name]
-    rel = asset.data.joint_pos[:, asset_cfg.joint_ids] - asset.data.default_joint_pos[:, asset_cfg.joint_ids]
+    q = reported_joint_state(env, asset.data.joint_pos, asset.data.joint_vel)[0]
+    rel = q[:, asset_cfg.joint_ids] - asset.data.default_joint_pos[:, asset_cfg.joint_ids]
     offset = getattr(env, "encoder_offset", None)
     return rel if offset is None else rel + offset[:, asset_cfg.joint_ids]
 
 
 def joint_vel_rel_reported(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
     """joint_vel_rel as /lowstate reports it: the joints the env low-passes (LocoManipMarlEnv.joint_vel_lowpass, the
-    motor drivers' filter) at the filter's output, the rest as they are."""
+    motor drivers' filter, which samples the hip rolls' rotors with the series drive) at the filter's output, the rest
+    as the encoders read them (hip_roll_drive.reported_joint_state)."""
     asset: Articulation = env.scene[asset_cfg.name]
-    dq = asset.data.joint_vel
+    dq = reported_joint_state(env, asset.data.joint_pos, asset.data.joint_vel)[1]
     lowpass = getattr(env, "joint_vel_lowpass", None)
     if lowpass is not None:
         dq = dq.clone()
