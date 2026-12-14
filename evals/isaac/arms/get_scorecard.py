@@ -12,7 +12,8 @@ goals), held GOAL_S.
 Pinned (no --legs_checkpoint): LocoManip-ArmsOnly-v0, the pelvis pinned and the legs at their default pose; no goal
 curriculum.
 
-Coupled (--legs_checkpoint, `same`: this checkpoint's own legs): LocoManip-Marl-Paper-v0, the pelvis free and the legs
+Coupled (--legs_checkpoint, `same`: this checkpoint's own legs): the run's own task (params/task.txt, e.g.
+LocoManip-Marl-Skills-v0; LocoManip-Marl-Paper-v0 for a run that trained one side only), the pelvis free and the legs
 policy running. Two phases of --goals goals each, each from a reset:
   standing  the paper's workspace evaluation: zero velocity command, the goals riding on the stance frame, the goal
             curriculum pinned at --level (10: the whole pool, the box opened 0.3 m down, so about half need the legs
@@ -148,7 +149,7 @@ legs_ckpt = None
 if coupled:
     legs_ckpt = os.path.abspath(args_cli.checkpoint if args_cli.legs_checkpoint == "same" else args_cli.legs_checkpoint)
 checkpoint, run_dir, task, replayed = replay_run(
-    args_cli.checkpoint, E.COUPLED_TASK if coupled else E.PINNED_TASK, hydra_args)
+    args_cli.checkpoint, E.coupled_task(args_cli.checkpoint) if coupled else E.PINNED_TASK, hydra_args)
 
 
 def pick(outputs_, agent):

@@ -69,7 +69,7 @@ ARMS = args_cli.arms is not None
 legs_ckpt = os.path.abspath(args_cli.legs) if LEGS else None
 arms_ckpt = (legs_ckpt if args_cli.arms == "same" else os.path.abspath(args_cli.arms)) if ARMS else None
 main_ckpt = legs_ckpt or arms_ckpt
-task = E.COUPLED_TASK if (LEGS and ARMS) else (None if LEGS else E.PINNED_TASK)
+task = E.coupled_task(main_ckpt) if (LEGS and ARMS) else (None if LEGS else E.PINNED_TASK)
 extra = list(C.NOMINAL_MOTORS) + hydra_args
 checkpoint, run_dir, task, replayed = replay_run(main_ckpt, task, extra)
 if LEGS and ARMS:

@@ -225,6 +225,28 @@ its approach axis (`--upright`), the elbows-out IK branch and an outward push in
 (`--elbows_out`, m), goals redrawn until reachable with both elbows `--min_elbow` out; `--upright 0 --elbows_out 0`
 draws training's goals as they are. Writes `video_<N>[_natural].mp4` and `video_<N>[_natural]_small.mp4`.
 
+## The hip-roll drive model (`--drive on`)
+
+GOLEM's RoboCasa sim models the robot's hip rolls as series-elastic drives by default (`golem_robocasa/h12_drive.py`);
+the MuJoCo evals take the same model with `--drive on` (default `off`: rigid joints, as before). In
+`mujoco/drive.py` (fit and parameters in `mujoco/drive20.json`): each hip roll a rotor (J 0.08) carrying the motor's
+PD, a gear spring (k 2000) and damper (c 10; isaac plant 16) to the link, the encoder on the rotor (what the policy
+and the PD read), 10 rotor substeps per physics step, the spring's torque unclamped (the clamp is on the rotor's PD);
+and every joint target 4 ms late. The real robot's hip roll follows its 20 Hz targets ~10x more than a rigid joint
+(the ring Coop150k showed on the robot and never in the rigid sim). It matches 4090 LMG's reference subclass exactly
+(the same episode step by step, and its Skills200k 105,600 coast numbers).
+
+Taken by `mujoco/{legs,arms}/get_scorecard.py`, `mujoco/arms/get_skill_replay.py` and `skills_acceptance.py`
+(`_drive` in the file names, `drive: on` in the conditions; a rigid result's are unchanged), `deploy/stress_mujoco.py`
+(every condition; the targets keep the condition's own delay, 4 ms nominal) and the gate (`--drive on`, passed to
+every stress job and recorded). The networks' rounding differs between torch versions (2.4 vs 2.7 moves an 11 s
+rollout by ~2 cm), so compare numbers from the same python; `skills_acceptance` records its torch version.
+
+Every stress job also records GOLEM's position e-stop margins (`golem_safety/robots/h12.yaml`) on the angles the robot
+reports: ankle roll within +-0.262, hip roll above -0.43 (left) / below 0.43 (right), every step until the end or the
+fall step included. The cells give the share of runs that crossed one (falls or not) and the smallest margins; with
+`gate.yaml` `stress.no_estop` (on) a crossing in a gated cell fails the gate.
+
 ## The deploy gate
 
 ```bash
