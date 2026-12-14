@@ -60,6 +60,7 @@ class SkillsCommandsCfg(MarlCommandsCfg):
             if key != "class_type":
                 setattr(skills, key, getattr(paper, key))
         skills.segment_prob = 0.0  # the skills' moves are their task phases' segments
+        skills.reach_random_starts = 3  # Skills-v0's pool (the paper task's since: 12)
         self.arm_targets = skills
 
 
@@ -100,6 +101,7 @@ class SkillsLegsRewardsCfg(LegsRewardsCfg):
         "left_cfg": _side("left"), "right_cfg": _side("right"), "mirror": _MIRROR, "roll_weight": 4.0,
         "command_name": "base_velocity"})
     stance_pitch = None  # the paper task's since (Skills2's), not Skills-v0's
+    heading_hold = None  # the paper task's since, not Skills-v0's or Skills2's
 
 
 @configclass

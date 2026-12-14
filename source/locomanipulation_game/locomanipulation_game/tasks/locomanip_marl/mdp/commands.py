@@ -32,6 +32,7 @@ from isaaclab.utils.math import (
 from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
 
 from ..terrain import ground_height
+from .heading_hold import heading_error, heading_hold_active
 from .arm_kinematics import ArmKinematics, draw_torso_pairs, matrix_from_quat, rotation_error, sort_by_torso
 from .legs_rewards import standing_command
 from .warm_start_ramp import goal_ramp as _goal_ramp, torso_bounds
@@ -102,6 +103,11 @@ class ModalVelocityCommand(UniformVelocityCommand):
     **Pose target.** With pose_target, every stand carries a virtual target for the pelvis's horizontal pose (x, y,
     yaw in world): the pelvis's pose at the command's first step, advanced every step by the low-passed command
     integrated in the target's own heading. pose_target_error() gives the pelvis's distance and yaw error to it.
+
+    **Heading hold.** Every command, walks too, carries that target (reset to the pelvis's pose at the command's first
+    step); its yaw is the integral of the low-passed commanded yaw rate. heading_hold_error() gives the pelvis's
+    heading less it on walks of pure translation (the sampled command at least heading_hold_min_speed in xy, at most
+    heading_hold_max_wz in yaw), for mdp.heading_hold_exp: a straight walk keeps its heading.
     """
 
     cfg: ModalVelocityCommandCfg
@@ -146,7 +152,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.pose_start = torch.zeros(self.num_envs, 3, device=self.device)
         self._pose_fresh = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
         self._pose_sums = {key: zeros() for key in ("stand_n", "stand_pos", "stand_yaw",
-                                                     "walkstop_n", "walkstop_travel")}
+                                                     "walkstop_n", "walkstop_travel", "heading_n", "heading_yaw")}
 
     @property
     def command(self) -> torch.Tensor:
@@ -220,6 +226,16 @@ class ModalVelocityCommand(UniformVelocityCommand):
         active = (self.mode == 1) & ~self._pose_fresh if self.cfg.pose_target else torch.zeros_like(self._pose_fresh)
         return dist, yaw.abs(), active
 
+    def heading_hold_error(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Per env the pelvis's heading less the pose target's (rad, wrapped) and whether the heading hold applies
+        (the class doc: a walk of pure translation, past its first step)."""
+        if not self.cfg.pose_target:
+            raise ValueError("heading_hold_error needs pose_target (the integrated target heading)")
+        error = heading_error(self.pelvis_pose()[:, 2], self.pose_target[:, 2])
+        active = heading_hold_active(self.vel_command_b, self.mode == 0, self._pose_fresh,
+                                     self.cfg.heading_hold_max_wz, self.cfg.heading_hold_min_speed)
+        return error, active
+
     def _judge_pose_targets(self, ids: torch.Tensor):
         """At the timer's end of the commands of ids: a stand's drift and a stand-after-walk's travel."""
         if not self.cfg.pose_target or len(ids) == 0:
@@ -285,6 +301,9 @@ class ModalVelocityCommand(UniformVelocityCommand):
             self.vel_command_filtered += self._filter_alpha * (self.vel_command_b - self.vel_command_filtered)
         if self.cfg.pose_target:
             self._advance_pose_target()
+            error, active = self.heading_hold_error()
+            self._pose_sums["heading_n"] += active.float()
+            self._pose_sums["heading_yaw"] += error.abs() * active.float()
 
     def _advance_pose_target(self):
         """Start the fresh pose targets at the pelvis's pose; advance every target by one step of the low-passed
@@ -394,7 +413,8 @@ class ModalVelocityCommand(UniformVelocityCommand):
         extras["stops_after_walk"] = float(self.stops_after_walk)  # since the start (stop_after_walk_prob)
         if self.cfg.pose_target:
             sums = self._pose_sums
-            for key, n in (("stand_pos", "stand_n"), ("stand_yaw", "stand_n"), ("walkstop_travel", "walkstop_n")):
+            for key, n in (("stand_pos", "stand_n"), ("stand_yaw", "stand_n"), ("walkstop_travel", "walkstop_n"),
+                           ("heading_yaw", "heading_n")):
                 _add_weighted_mean(extras, f"pose_{key}", sums[key][ids], sums[n][ids])
             for total in sums.values():
                 total[ids] = 0.0
@@ -453,6 +473,10 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     """s: left out after a resample or reset."""
     pose_target: bool = True
     """The integrated horizontal pose target of stand commands (mdp.pose_target_exp / pose_target_linear)."""
+    heading_hold_max_wz: float = 0.05
+    heading_hold_min_speed: float = 0.1
+    """rad/s, m/s: the heading hold applies on walks whose sampled command turns at most and moves at least these
+    (heading_hold_error, mdp.heading_hold_exp)."""
 
 
 class ArmTargetsCommand(CommandTerm):

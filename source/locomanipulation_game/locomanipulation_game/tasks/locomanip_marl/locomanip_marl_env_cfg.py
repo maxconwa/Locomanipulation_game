@@ -226,6 +226,9 @@ class MarlCommandsCfg:
         joint_range_margin=ARM_JOINT_RANGE_MARGIN,
         solve_limit_overrides=ARM_SOLVE_LIMIT_OVERRIDES,
         segment_prob=ARM_SEGMENT_PROB,
+        # the pool's reach test from the rest pose and 12 random starts (ArmTargetsCommandCfg's 3 found staging_left
+        # from 5 of 64 random starts: the pool under-sampled the hard-to-solve postures the skills hold)
+        reach_random_starts=12,
     )
     reward_share = mdp.RewardShareCommandCfg()
 
@@ -382,6 +385,10 @@ class LegsRewardsCfg:
     # ... and a slope outside it, 5 deg counted as 4 cm, capped at 30 cm and 0.5 rad
     pose_target_linear = RewTerm(func=mdp.pose_target_linear, weight=-2.0, params={
         "command_name": "base_velocity", "pos_cap": 0.3, "yaw_cap": 0.5, "yaw_scale": 0.04 / math.radians(5.0)})
+    # walks of pure translation (|wz| commanded <= 0.05 rad/s): the heading on the integral of the low-passed commanded
+    # yaw rate since the command's start, a kernel of 0.1 rad (straight walks drifted 0.10-0.21 rad per 3 s, which
+    # misses the stances block stacking needs)
+    heading_hold = RewTerm(func=mdp.heading_hold_exp, weight=1.5, params={"command_name": "base_velocity", "std": 0.1})
     # --- gait
     # each swing foot at a 6 cm sine lift over the gait clock's swing
     feet_swing_height_tracking = RewTerm(func=mdp.feet_swing_height_tracking_exp, weight=8.0, params={

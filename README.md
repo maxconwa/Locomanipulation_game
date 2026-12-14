@@ -25,7 +25,8 @@ package.
   level moves on the share of all goals, standing or walking, that are reached at 5 cm / 20 deg (both wrists, held
   0.25 s), judged every 2000 goals: up one level at 0.8 or more, down one under 0.4. The goals' joint solutions stay
   0.03 rad inside the joint limits, with per-joint bounds that keep golem_upper_ik's prep and staging postures
-  reachable (the box holds them and every goal GOLEM's skills sent in its sim); a goal's two pool rows have torso
+  reachable (the box holds them and every goal GOLEM's skills sent in its sim; the pool's reach test tries the rest
+  pose and 12 random starts); a goal's two pool rows have torso
   angles within 0.2 rad, and its solution is the best of three starts (its pool rows', the last solution, the default
   angles). At a resample from a drawn goal each arm independently, with probability 0.25, moves its goal by a short
   segment instead (pinch point up to 10 cm, wrist up to 0.35 rad; kept when reachable at the goal's own crouch,
@@ -44,6 +45,9 @@ package.
   standing reach, the pelvis is paid for the stance height (2 cm kernel) and level pitch (0.05 rad), and charged for
   roll and unmirrored legs; the ankle rolls are kept off their e-stop. Their smoothness terms (action rate,
   acceleration, ankle rate) are charged on the policy's mean action, not the sampled one.
+  On walks of pure translation (|wz| commanded <= 0.05 rad/s) a kernel of 0.1 rad pays the heading held on the
+  integral of the low-passed commanded yaw rate since the command's start (`heading_hold`), so straight walks don't
+  drift in yaw.
 - **Reward sharing.** `r_i = max(own terms, 0) + lambda_i max(the other's task terms, 0) + fall and e-stop costs`,
   lambda_i ~ U[0, 1] per episode, observed; a two-head critic per agent (`recurrent.py`). The arms' task terms are
   per-wrist position kernels (25, 10, 5, 2, 0.5 and 0.2 cm), two rotation kernels, a capped linear position term and

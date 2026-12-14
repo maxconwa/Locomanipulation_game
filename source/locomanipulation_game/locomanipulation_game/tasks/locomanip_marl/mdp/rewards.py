@@ -17,6 +17,7 @@ from isaaclab.utils.math import quat_apply_inverse, yaw_quat
 
 from ..golem_safety import GOLEM_LIMITS
 from ..smoothness import SecondDifference, rate_l2, term_actions
+from .heading_hold import heading_hold_kernel
 from ..terrain import ground_height
 from .legs_rewards import STANCE_THRESHOLD, leg_phase, standing_command
 
@@ -458,6 +459,14 @@ def pose_target_exp(env: ManagerBasedRLEnv, command_name: str, pos_std: float, y
     velocity command's pose target, while it applies (a stand or short-move command), 0 otherwise."""
     dist, yaw, active = env.command_manager.get_term(command_name).pose_target_error()
     return torch.exp(-(dist / pos_std).square() - (yaw / yaw_std).square()) * active.float()
+
+
+def heading_hold_exp(env: ManagerBasedRLEnv, command_name: str, std: float) -> torch.Tensor:
+    """exp(-(dyaw / std)^2) of the pelvis's heading less the velocity command's target heading (the integral of the
+    low-passed commanded yaw rate since the command's first step), on walks of pure translation; 0 otherwise
+    (ModalVelocityCommand.heading_hold_error): a straight walk keeps its heading instead of drifting."""
+    error, active = env.command_manager.get_term(command_name).heading_hold_error()
+    return heading_hold_kernel(error, active, std)
 
 
 def pose_target_linear(env: ManagerBasedRLEnv, command_name: str, pos_cap: float, yaw_cap: float,
