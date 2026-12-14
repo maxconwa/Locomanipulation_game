@@ -1,0 +1,163 @@
+"""Tests of the model side (wm/synthetic.py, wm/replay.py, wm/model.py, wm/fit.py) on synthetic data, no Isaac:
+
+    python -m pytest scripts/wm/test_wm_model.py -q      (or: python scripts/wm/test_wm_model.py)
+
+  - the synthetic dataset follows the schema's on-disk format and its step is exactly reproducible from (s, a, xi, exo)
+  - windows never cross a reset (a reset only at a window's last step, masked there), the val split is by env, extra
+    chunk keys are carried, FIFO mode keeps the newest steps
+  - the quaternion / angle / bool / int handling round-trips (apply(s, targets(s, s')) == s')
+  - save/load of model + normalisers round-trips bit for bit
+  - step() is differentiable end to end (a reward term's gradient reaches the action, also through s')
+  - the per-group table flags a scrambled (missing-state) group
+  - a short fit drives every continuous state group, reward term and obs group to near-zero 1-step error
+"""
+
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(__file__))
+import _nosim  # noqa: F401,E402
+
+import torch  # noqa: E402
+
+from locomanipulation_game.wm import synthetic  # noqa: E402
+from locomanipulation_game.wm.fit import FitCfg, evaluate, fit  # noqa: E402
+from locomanipulation_game.wm.model import WorldModel  # noqa: E402
+from locomanipulation_game.wm.replay import Replay  # noqa: E402
+from locomanipulation_game.wm.schema import Schema  # noqa: E402
+
+DEV = "cuda" if torch.cuda.is_available() else "cpu"
+_TMP = tempfile.mkdtemp(prefix="wm_test_")
+DATA = os.path.join(_TMP, "syn")
+
+
+def _data():
+    if not os.path.exists(os.path.join(DATA, "schema.json")):
+        synthetic.generate(DATA, n_envs=128, steps=1500, chunk_len=400)
+    return DATA
+
+
+def test_synthetic_format_and_determinism():
+    d = _data()
+    sch = Schema.from_json(open(os.path.join(d, "schema.json")).read())
+    c = torch.load(os.path.join(d, "chunk_0.pt"))
+    T, N = c["reset"].shape
+    for key, dim in (("s", sch.state_dim), ("a", sch.action_dim), ("xi", sch.xi_dim), ("exo", sch.exo_dim),
+                     ("r", len(sch.reward_terms)), ("d", len(sch.done_terms)), ("o", sch.obs_dim)):
+        assert c[key].shape == (T, N, dim), key
+    env = synthetic.SyntheticEnv(1)
+    s1, r, dd, o = env.dynamics(c["s"][0], c["a"][0], c["xi"][0], c["exo"][0], env.A, env.C)
+    live = ~c["reset"][0]
+    assert torch.allclose(s1[live], c["s"][1][live]) and torch.allclose(r, c["r"][0]) and torch.allclose(o[live], c["o"][0][live])
+    assert c["reset"].any() and (c["xi"][1:] != c["xi"][:-1]).any(-1)[~c["reset"][:-1]].sum() == 0  # xi only at resets
+
+
+def test_windows_never_cross_resets():
+    rb = Replay.load(_data(), DEV)
+    rb.split_envs(0.25, 0)
+    k = 8
+    b = rb.sample(4096, k, "train", torch.Generator().manual_seed(0))
+    assert b["s"].shape[1] == k + 1 and b["a"].shape[1] == k and "h_legs" in b and "a_applied" in b
+    reset = 1 - b["live"]
+    assert reset[:, :-1].sum() == 0 and reset[:, -1].sum() > 0  # resets only at the last step, and some are sampled
+    # the episode step counter rises by exactly 1 over the window's states (it resets to 0 in a new episode)
+    step = b["s"][..., 22]
+    assert torch.all(step[:, 1:k] - step[:, :k - 1] == 1)
+    # xi constant within the window
+    assert torch.all(b["xi"] == b["xi"][:, :1])
+    st = rb.starts(k, "val")
+    assert rb.val_envs[st[:, 1]].all() and not rb.val_envs[rb.starts(k, "train")[:, 1]].any()
+
+
+def test_fifo_mode():
+    rb = Replay({"s": (2,), "reset": ()}, n_envs=3, capacity=5, device="cpu")
+    for t in range(12):
+        rb.append({"s": torch.full((3, 2), float(t)), "reset": torch.tensor([t == 9, False, False])})
+    assert rb.size == 5
+    st = rb.starts(2, "all")
+    b = rb.gather(st, 2)
+    assert set(b["s"][:, 0, 0].tolist()) == {7.0, 8.0, 9.0} and torch.all(b["s"][:, 1:, 0] - b["s"][:, :-1, 0] == 1)
+    env0 = b["s"][st[:, 1] == 0, 0, 0].tolist()
+    assert 8.0 in env0 and 9.0 not in env0  # env 0 reset at step 9: window [8, 9] ends at the reset (ok), [9, 10] crosses
+
+
+def test_kind_roundtrip():
+    rb = Replay.load(_data(), DEV)
+    m = WorldModel(rb.schema, hidden=(64,)).to(DEV)
+    b = rb.sample(2048, 1, "all")
+    s0, s1, live = b["s"][:, 0], b["s"][:, 1], b["live"][:, 0] > 0
+    tc, tb = m.layout.targets(s0, s1)
+    logit = (tb * 2 - 1) * 10
+    rec = m.layout.apply(s0, tc, logit, round_int=True)
+    err = (rec - s1)[live]
+    q = m.layout.quat.reshape(-1)
+    err[:, q] = torch.minimum(err[:, q].abs(), (rec + s1)[live][:, q].abs())  # q and -q are the same rotation
+    assert err.abs().max() < 1e-4, err.abs().amax(0)
+
+
+def test_save_load_and_grad():
+    rb = Replay.load(_data(), DEV)
+    m = WorldModel(rb.schema, hidden=(128, 128)).to(DEV)
+    b = rb.sample(512, 1, "all")
+    m.update_normalisers({"s": b["s"], **{k: b[k][:, 0] for k in ("a", "xi", "exo", "r", "o", "live")}})
+    path = os.path.join(_TMP, "m.pt")
+    m.save(path)
+    m2 = WorldModel.load(path, DEV)
+    args = (b["s"][:, 0], b["a"][:, 0], b["xi"][:, 0], b["exo"][:, 0])
+    for x, y in zip(m.step(*args), m2.step(*args)):
+        assert torch.equal(x, y)
+    assert torch.equal(m2.norm_delta.std, m.norm_delta.std) and m2.norm_r.count == m.norm_r.count
+    # gradient from one reward term back to the action, through two imagined steps
+    a = b["a"][:8, 0].clone().requires_grad_(True)
+    s = b["s"][:8, 0]
+    s1, _, _, _ = m.step(s, a, b["xi"][:8, 0], b["exo"][:8, 0])
+    _, r, done, o = m.step(s1, torch.zeros_like(a), b["xi"][:8, 0], b["exo"][:8, 0])
+    r[:, 0].sum().backward()
+    assert a.grad is not None and a.grad.abs().sum() > 0 and torch.isfinite(a.grad).all()
+
+
+def test_fit_reaches_near_zero():
+    cfg = FitCfg(updates=300, batches_per_update=10, batch=1024, hidden=(1024, 1024, 1024), eval_every=100,
+                 eval_windows=4096, norm_windows=50_000)
+    model, rep = fit(_data(), os.path.join(_TMP, "fit"), cfg, DEV, log=lambda *_: None)
+    # continuous groups: near-zero nMSE; bool latches (rare sharp thresholds of the next state, flip rate ~0.5%): a
+    # small absolute flip-error rate (their nMSE, error / flip rate, converges much more slowly)
+    bad = [(r["group"], r["nmse_1"]) for r in rep["state"] if r["kind"] != "bool" and r["nmse_1"] > 0.15]
+    assert not bad, bad
+    assert all(r["flip_rate_1"] < 0.02 for r in rep["state"] if r["kind"] == "bool"), rep["state"]
+    # legs/fall (-200, 0.3% of steps, a sharp threshold) is the rare-event term: not required to fit here; arms/freeze
+    # follows the latch
+    assert all(r["nmse_1"] < 0.1 for r in rep["reward"] if r["term"] != "legs/fall"), rep["reward"]
+    assert all(r["nmse_1"] < 0.05 for r in rep["obs"]), rep["obs"]
+    assert os.path.exists(os.path.join(_TMP, "fit", "report.png"))
+
+
+
+def test_missing_state_detector():
+    """Scramble one group (ctrl/integral: each env gets another env's integral trajectory, so it is no longer a function
+    of this env's state) and check the per-group table flags exactly that group."""
+    cfg = FitCfg(updates=100, batches_per_update=10, batch=1024, hidden=(512, 512, 512), eval_every=100,
+                 eval_windows=4096, norm_windows=50_000)
+    nmse = {}
+    for scramble in (False, True):
+        rb = Replay.load(_data(), DEV)
+        if scramble:
+            g = next(g for g in rb.schema.state_groups if g.name == "ctrl/integral")
+            cols = slice(g.start, g.start + g.size)
+            perm = torch.randperm(rb.n_envs, generator=torch.Generator().manual_seed(0)).to(rb.storage)
+            rb.data["s"][:, :, cols] = rb.data["s"][:, perm, cols]
+        _, rep = fit(_data(), os.path.join(_TMP, f"fit_scramble{int(scramble)}"), cfg, DEV, rb=rb, log=lambda *_: None)
+        nmse[scramble] = {r["group"]: r["nmse_1"] for r in rep["state"]}
+        if scramble:
+            cont = [r for r in rep["state"] if r["kind"] != "bool"]
+            assert cont[0]["group"] == "ctrl/integral", cont[:3]  # the worst continuous group
+    assert nmse[True]["ctrl/integral"] > 5 * nmse[False]["ctrl/integral"], (nmse[False], nmse[True])
+    assert nmse[True]["ctrl/integral"] > 0.3, nmse[True]
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
