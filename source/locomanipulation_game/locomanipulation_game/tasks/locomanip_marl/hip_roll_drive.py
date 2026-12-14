@@ -1,0 +1,209 @@
+"""The real H1-2's hip-roll series elasticity, as GOLEM's RoboCasa sim models it (golem_robocasa/h12_drive.py).
+
+On the robot a hip roll follows a 20 Hz target about 0.10-0.13 at about -90 deg, where a rigid joint under the same PD
+follows it 5-20x less: the gearbox between the motor and the link is a spring. The model, per hip roll:
+
+    J th'' = tau_pd - k (th - q) - c (th' - q'),    tau_pd = clip(kp (q_cmd - th) + kd (dq_cmd - th') + tau, effort)
+
+a rotor th of inertia J on which the motor's PD acts, coupled to the link q by a gear spring k and damper c; the link
+gets the spring torque, and the encoder (the policy's joint_pos and joint_vel, /lowstate) reads the rotor. The rotor
+is integrated in SUBSTEPS steps per physics step with the link held, as the GOLEM sim and the evals' MuJoCo drive do.
+GOLEM's fit: J 0.08 kg m^2, k 2000 N m/rad, c 10 N m s/rad. The command delay and the drivers' velocity low-pass are
+the env's own (action_delay_range, joint_vel_lowpass_hz) and are not repeated here.
+
+LocoManipMarlEnvCfg.hip_roll_drive (a HipRollDriveCfg; off by default, rigid hip rolls), when enabled, moves the hip
+rolls from the legs' actuator group into their own SeriesElasticActuatorCfg group (with_hip_roll_drive), which draws
+each env's k and c, or a rigid joint, at startup.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import MISSING
+
+import torch
+
+from isaaclab.actuators import IdealPDActuator, IdealPDActuatorCfg
+from isaaclab.utils import configclass
+from isaaclab.utils.types import ArticulationActions
+
+HIP_ROLL_JOINTS = ["left_hip_roll_joint", "right_hip_roll_joint"]
+HIP_ROLL_GROUP = "hip_roll"
+"""The actuator group's name in the robot's actuators."""
+SUBSTEPS = 10
+"""Rotor integration steps per physics step (the spring never enters PhysX's integrator)."""
+SPRING_EFFORT_LIMIT_SIM = 1.0e4
+"""N m: PhysX's clamp on the hip rolls' applied torque, wide so the spring torque reaches the link unclamped; the
+motor's own limit (effort_limit) clips the rotor's PD."""
+
+
+class SeriesElasticActuator(IdealPDActuator):
+    """The motor's PD on a rotor coupled to the link by a spring and damper; the link gets the spring torque.
+
+    Per env and joint the gear stiffness and damping are drawn at construction from the cfg's ranges, and with the
+    cfg's rigid_prob an env's joints are rigid: the PD on the link, as IdealPDActuator. computed_effort and
+    applied_effort (data.applied_torque) are the PD's torque, what the robot reports as tau_est; the torque written to
+    the sim is the spring's. A subclass of IdealPDActuator, so mdp.randomize_actuator_scales scales its kp, kd and
+    effort limit."""
+
+    cfg: SeriesElasticActuatorCfg
+
+    def __init__(self, cfg: SeriesElasticActuatorCfg, *args, **kwargs):
+        """Draw each env's spring, damper and rigid flag; the rotors are placed at the first compute or place()."""
+        super().__init__(cfg, *args, **kwargs)
+        shape, dev = (self._num_envs, self.num_joints), self._device
+        u = lambda low, high: low + (high - low) * torch.rand(shape, device=dev)  # noqa: E731
+        self.spring_k = u(*cfg.stiffness_range)    # N m/rad
+        self.spring_c = u(*cfg.damping_range)      # N m s/rad
+        self.rotor_inertia = float(cfg.rotor_inertia)  # kg m^2
+        self.rigid = torch.rand(self._num_envs, device=dev) < cfg.rigid_prob
+        self.rotor_pos = torch.zeros(shape, device=dev)   # rad
+        self.rotor_vel = torch.zeros(shape, device=dev)   # rad/s
+        self.placed = torch.zeros(self._num_envs, dtype=torch.bool, device=dev)
+        n_rigid = int(self.rigid.sum())
+        print(f"[INFO] Hip-roll series drive: J {self.rotor_inertia:g}, k U{tuple(cfg.stiffness_range)}, "
+              f"c U{tuple(cfg.damping_range)}, {SUBSTEPS} rotor steps per {cfg.physics_dt:g} s; "
+              f"{n_rigid}/{self._num_envs} envs rigid")
+
+    def reset(self, env_ids: Sequence[int]):
+        """Unplace the rotors of env_ids: place() (the env's reset) or the next compute puts them on their links."""
+        self.placed[env_ids] = False
+
+    def place(self, env_ids, joint_pos: torch.Tensor, joint_vel: torch.Tensor):
+        """Put the rotors of env_ids on their links (joint_pos, joint_vel: those envs' rows of this group's joints),
+        the springs unloaded."""
+        self.rotor_pos[env_ids] = joint_pos
+        self.rotor_vel[env_ids] = joint_vel
+        self.placed[env_ids] = True
+
+    def reported(self, joint_pos: torch.Tensor, joint_vel: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """What the encoders read of this group's joints (num_envs, joints): the rotors where placed and not rigid,
+        the links otherwise."""
+        rotor = (self.placed & ~self.rigid).unsqueeze(1)
+        return torch.where(rotor, self.rotor_pos, joint_pos), torch.where(rotor, self.rotor_vel, joint_vel)
+
+    def compute(self, control_action: ArticulationActions, joint_pos: torch.Tensor,
+                joint_vel: torch.Tensor) -> ArticulationActions:
+        """Advance the rotors one physics step with the links held at (joint_pos, joint_vel); return the mean spring
+        torque as the joint effort (the PD on the link in rigid envs)."""
+        unplaced = ~self.placed
+        if unplaced.any():
+            self.place(unplaced, joint_pos[unplaced], joint_vel[unplaced])
+        q_cmd, dq_cmd = control_action.joint_positions, control_action.joint_velocities
+        tau_ff = control_action.joint_efforts
+        limit = self.effort_limit
+        h = self.cfg.physics_dt / SUBSTEPS
+        th, thd = self.rotor_pos, self.rotor_vel
+        spring = torch.zeros_like(joint_pos)
+        pd = torch.zeros_like(joint_pos)
+        for _ in range(SUBSTEPS):
+            pd = torch.clamp(self.stiffness * (q_cmd - th) + self.damping * (dq_cmd - thd) + tau_ff, -limit, limit)
+            s = self.spring_k * (th - joint_pos) + self.spring_c * (thd - joint_vel)
+            thd = thd + h * (pd - s) / self.rotor_inertia
+            th = th + h * thd
+            spring = spring + s
+        spring = spring / SUBSTEPS
+        rigid = self.rigid.unsqueeze(1)
+        link_pd = torch.clamp(self.stiffness * (q_cmd - joint_pos) + self.damping * (dq_cmd - joint_vel) + tau_ff,
+                              -limit, limit)
+        # rigid envs keep their rotors on the links, so a reading of them is the link's
+        self.rotor_pos = torch.where(rigid, joint_pos, th)
+        self.rotor_vel = torch.where(rigid, joint_vel, thd)
+        self.computed_effort = torch.where(rigid, link_pd, pd)
+        self.applied_effort = self.computed_effort
+        control_action.joint_efforts = torch.where(rigid, link_pd, spring)
+        control_action.joint_positions = None
+        control_action.joint_velocities = None
+        return control_action
+
+
+@configclass
+class SeriesElasticActuatorCfg(IdealPDActuatorCfg):
+    """SeriesElasticActuator's cfg: IdealPDActuatorCfg's motor (its effort_limit clips the rotor's PD) plus the
+    rotor and gear."""
+
+    class_type: type = SeriesElasticActuator
+
+    rotor_inertia: float = MISSING
+    """kg m^2: the rotor's inertia, on which the PD acts."""
+    stiffness_range: tuple[float, float] = MISSING
+    """N m/rad: the gear spring, drawn per env and joint at startup."""
+    damping_range: tuple[float, float] = MISSING
+    """N m s/rad: the gear damper, drawn per env and joint at startup."""
+    rigid_prob: float = 0.0
+    """Each env's chance of rigid joints (the PD on the link), drawn at startup."""
+    physics_dt: float = MISSING
+    """s: the physics step the rotors advance by at each compute (the env cfg's sim.dt)."""
+
+
+@configclass
+class HipRollDriveCfg:
+    """LocoManipMarlEnvCfg.hip_roll_drive: the hip rolls' series elasticity. Defaults: GOLEM's fit (J 0.08, k 2000,
+    c 10) inside the ranges, and 20% of the envs rigid so the policy holds up on either."""
+
+    enabled: bool = False
+    """On: the hip rolls series-elastic. Off: rigid, the legs' actuator group unchanged."""
+
+    rotor_inertia: float = 0.08
+    """kg m^2."""
+    stiffness_range: tuple[float, float] = (1500.0, 2600.0)
+    """N m/rad, per env and joint."""
+    damping_range: tuple[float, float] = (5.0, 15.0)
+    """N m s/rad, per env and joint."""
+    rigid_prob: float = 0.2
+    """Each env's chance of rigid hip rolls."""
+
+
+def _for_joints(value, joints: list[str]):
+    """An actuator parameter (a number, None or a {name pattern: value} dict) narrowed to joints: a dict becomes
+    {joint: the value of the first pattern it matches}, since Isaac Lab refuses a pattern that matches none."""
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for joint in joints:
+        hits = [v for pattern, v in value.items() if re.fullmatch(pattern, joint)]
+        if not hits:
+            raise ValueError(f"hip_roll_drive: no entry of {value} matches {joint}")
+        out[joint] = hits[0]
+    return out
+
+
+def with_hip_roll_drive(actuators: dict, drive: HipRollDriveCfg, physics_dt: float, legs_group: str = "legs") -> dict:
+    """A copy of actuators with the hip rolls moved from legs_group (an IdealPDActuatorCfg naming its joints) into
+    their own SeriesElasticActuatorCfg group, HIP_ROLL_GROUP, with legs_group's gains, limits and armature. A copy
+    that already has the group gets its drive and physics_dt rewritten."""
+    actuators = dict(actuators)
+    if HIP_ROLL_GROUP in actuators:
+        actuators[HIP_ROLL_GROUP] = actuators[HIP_ROLL_GROUP].replace(
+            rotor_inertia=drive.rotor_inertia, stiffness_range=tuple(drive.stiffness_range),
+            damping_range=tuple(drive.damping_range), rigid_prob=drive.rigid_prob, physics_dt=physics_dt)
+        return actuators
+    legs = actuators[legs_group]
+    missing = [j for j in HIP_ROLL_JOINTS if j not in legs.joint_names_expr]
+    if missing:
+        raise ValueError(f"hip_roll_drive: {missing} are not named in the {legs_group!r} actuator group "
+                         f"({legs.joint_names_expr})")
+    legs_joints = [j for j in legs.joint_names_expr if j not in HIP_ROLL_JOINTS]
+    actuators[legs_group] = legs.replace(joint_names_expr=legs_joints)
+    own = lambda value: _for_joints(value, HIP_ROLL_JOINTS)  # noqa: E731
+    actuators[HIP_ROLL_GROUP] = SeriesElasticActuatorCfg(
+        joint_names_expr=list(HIP_ROLL_JOINTS), effort_limit=own(legs.effort_limit),
+        effort_limit_sim=SPRING_EFFORT_LIMIT_SIM, velocity_limit=own(legs.velocity_limit),
+        velocity_limit_sim=own(legs.velocity_limit_sim), stiffness=own(legs.stiffness), damping=own(legs.damping),
+        armature=own(legs.armature), rotor_inertia=drive.rotor_inertia, stiffness_range=tuple(drive.stiffness_range),
+        damping_range=tuple(drive.damping_range), rigid_prob=drive.rigid_prob, physics_dt=physics_dt)
+    return actuators
+
+
+def reported_joint_state(env, joint_pos: torch.Tensor, joint_vel: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """(joint_pos, joint_vel) over every robot joint as the encoders read them: the hip rolls' rotors in place of the
+    links when the env has the drive (env.hip_roll_drive, None without it), the inputs unchanged otherwise."""
+    drive = getattr(env, "hip_roll_drive", None)
+    if drive is None:
+        return joint_pos, joint_vel
+    ids = drive.joint_indices
+    q, dq = drive.reported(joint_pos[:, ids], joint_vel[:, ids])
+    joint_pos, joint_vel = joint_pos.clone(), joint_vel.clone()
+    joint_pos[:, ids], joint_vel[:, ids] = q, dq
+    return joint_pos, joint_vel

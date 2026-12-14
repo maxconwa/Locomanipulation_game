@@ -116,8 +116,9 @@ the arms' std bounds, initial std and entropy bonus carry over per action dimens
       `mdp/payload.py`: the hands' payload and contact pushes.
     - `recurrent.py`: the LSTM actors and recurrent MAPPO with the two-head critics (and the warm start's frozen
       actor); `golem_safety.py`: GOLEM's e-stops; `lowstate_imu.py`, `joint_noise.py`, `imu_filter.py`: the sensor
-      models and the policy's gyro low-pass; `terrain.py`: the ground's height under the robot; `run_files.py`: a
-      run's saved state, task and overrides.
+      models and the policy's gyro low-pass; `hip_roll_drive.py`: the hip rolls' series-elastic drive (GOLEM sim's
+      model; off by default, `env.hip_roll_drive.enabled=true`); `terrain.py`: the ground's height under the robot;
+      `run_files.py`: a run's saved state, task and overrides.
 - `scripts/skrl/`: `train.py`, `play.py`, `export_marl.py`. `scripts/train_candidate.sh`: train, score, export and
   check seeds. `scripts/fit_sport_gait.py`: builds the gait reference from its source recordings.
   `scripts/list_envs.py`: the registered tasks.
