@@ -468,8 +468,8 @@ class SkillTargetsCommand(ArmTargetsCommand):
             # defaults (as in Skills-v0 and the paper task). Changing them needs solve_best (here, in
             # ArmTargetsCommand._draw_arm_goals, sim.py and lmg_deploy) to take them too.
             starts = torch.stack([start_q, self.seed_q[ids], self._default_arm_q.expand_as(start_q)]).to(self._kin.dtype)
-            seed, _ = self._kin.solve_best(self.believed_b[ids].to(self._kin.dtype), starts, self._solve_low,
-                                           self._solve_high, iters=self.cfg.draw_solve_iters,
+            seed, _ = self._kin.solve_best(self.believed_b[ids].to(self._kin.dtype), starts, *self._step_bounds(),
+                                           iters=self.cfg.draw_solve_iters,
                                            damping=self.cfg.solve_damping, rot_weight=self.cfg.solve_rot_weight)
             self.seed_q[ids] = seed.to(self.seed_q.dtype)
         else:

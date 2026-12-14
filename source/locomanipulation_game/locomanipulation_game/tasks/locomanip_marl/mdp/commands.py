@@ -34,6 +34,7 @@ from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
 from ..terrain import ground_height
 from .arm_kinematics import ArmKinematics, draw_torso_pairs, matrix_from_quat, rotation_error, sort_by_torso
 from .legs_rewards import standing_command
+from .warm_start_ramp import goal_ramp as _goal_ramp, torso_bounds
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -936,7 +937,8 @@ class ArmTargetsCommand(CommandTerm):
         raised = cand.clone()
         raised[..., 2] += drop.view(1, m, 1)
         flat = raised.reshape(k * m, self.num_arms, 7)
-        q = kin.solve(flat, self.seed_q[ids].to(dt).repeat(k, 1), self._solve_low, self._solve_high,
+        low, high = self._step_bounds()
+        q = kin.solve(flat, self.seed_q[ids].to(dt).repeat(k, 1), low, high,
                       iters=cfg.draw_solve_iters, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight)
         p, R = kin._arm_links(q)
         pos_err = (p[:, :, 6] - flat[..., :3]).norm(dim=-1)
@@ -963,7 +965,7 @@ class ArmTargetsCommand(CommandTerm):
         # the joint solution as a draw's (draw_from_last): from the check's solution, the last one and the default
         if cfg.draw_from_last:
             starts = torch.stack([q_check, self.seed_q[sel].to(dt), self._default_arm_q.to(dt).expand_as(q_check)])
-            seed, _ = kin.solve_best(self.believed_b[sel].to(dt), starts, self._solve_low, self._solve_high,
+            seed, _ = kin.solve_best(self.believed_b[sel].to(dt), starts, low, high,
                                      iters=cfg.draw_solve_iters, damping=cfg.solve_damping,
                                      rot_weight=cfg.solve_rot_weight)
             self.seed_q[sel] = seed.to(self.seed_q.dtype)
@@ -1029,7 +1031,7 @@ class ArmTargetsCommand(CommandTerm):
         if cfg.draw_from_last:  # also from the last solution and the default angles; the best (ArmKinematics.solve_best)
             default = self._default_arm_q.expand_as(start_q)
             starts = torch.stack([start_q, self.seed_q[arm_ids], default]).to(self._kin.dtype)
-            seed, _ = self._kin.solve_best(believed.to(self._kin.dtype), starts, self._solve_low, self._solve_high,
+            seed, _ = self._kin.solve_best(believed.to(self._kin.dtype), starts, *self._step_bounds(),
                                            iters=cfg.draw_solve_iters, damping=cfg.solve_damping,
                                            rot_weight=cfg.solve_rot_weight)
             seed = seed.to(self.seed_q.dtype)
@@ -1064,12 +1066,25 @@ class ArmTargetsCommand(CommandTerm):
 
     def _solve(self, command_b: torch.Tensor, start_q: torch.Tensor, iters: int) -> torch.Tensor:
         """(n, 15): iters coupled damped-least-squares iterations from start_q toward command_b, inside the joint
-        limits."""
+        limits (_step_bounds)."""
         cfg, kin = self.cfg, self._kin
-        q = kin.solve(command_b.to(kin.dtype), start_q.to(kin.dtype), self._solve_low, self._solve_high, iters=iters,
+        q = kin.solve(command_b.to(kin.dtype), start_q.to(kin.dtype), *self._step_bounds(), iters=iters,
                       damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight, torso_weight=cfg.solve_torso_weight,
                       torso_center_gain=cfg.solve_torso_center_gain)
         return q.to(self.seed_q.dtype)
+
+    def _step_bounds(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """(15,), (15,): the joint bounds of every solve of a drawn goal, a segment move or a step (not the pools',
+        built once at the start with the full ranges): the solve limits, the torso's range scaled about its default
+        angle by torso_range_scale (0: held at its default)."""
+        return torso_bounds(self._solve_low, self._solve_high, self._default_arm_q[0], self.torso_range_scale)
+
+    @property
+    def torso_range_scale(self) -> float:
+        """The share of the torso's range the arms' base controller may use now (_step_bounds; the arm action's
+        pose-error integral on the torso alike): goal_ramp with cfg.warm_start_torso_hold (0 through the warm start,
+        then 0 -> 1 over arm_goal_ramp_steps; 1 outside training and after a resume past the ramp), else 1."""
+        return self.goal_ramp if self.cfg.warm_start_torso_hold else 1.0
 
     @property
     def goals_drawn(self) -> bool:
@@ -1092,11 +1107,8 @@ class ArmTargetsCommand(CommandTerm):
         """0 through the warm start (goals_enabled False), then 0 -> 1 linearly over cfg.arm_goal_ramp_steps env steps
         (1 at once outside training, resumed, or with no ramp): the ramp of the arms' residual and of the legs' share
         of the arms' reward, and without cfg.warm_start_goals of the arm-goal share."""
-        if not self.goals_enabled:
-            return 0.0
-        if self.goals_enabled_at is None or self.cfg.arm_goal_ramp_steps <= 0:
-            return 1.0
-        return min(1.0, (self._env.common_step_counter - self.goals_enabled_at) / self.cfg.arm_goal_ramp_steps)
+        return _goal_ramp(self.goals_enabled, self.goals_enabled_at, self._env.common_step_counter,
+                          self.cfg.arm_goal_ramp_steps)
 
     def _update_command(self):
         """The release of held envs (wait_for_release); every arm goal re-expressed from the stance frame into the
@@ -1204,6 +1216,12 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     warm_start_goals: bool = True
     """Arm goals from the first step, through the env's warm start too: the arms follow them on their base controller
     alone (the residual's gain is goal_ramp: 0 until the warm start ends), at the goal curriculum's first level."""
+    warm_start_torso_hold: bool = True
+    """Through the env's warm start the base controller holds the torso at its default angle (the arms reach the goals
+    alone); after it the torso's range widens to the full one over arm_goal_ramp_steps (torso_range_scale). The legs
+    learn to walk under the arms' motion without the torso's yaw swings between goals (up to ~2 rad), which slowed
+    every tracking metric and the warm-start gate several-fold (15-DoF runs: the gate at 245k or never, vs ~45k).
+    Training only: the full range outside training and after a resume past the ramp."""
     arm_goal_ramp_start: float = 0.1
     arm_goal_ramp_steps: int = 20000
     """Policy steps (200 s at 100 Hz): after the warm start the arms' residual ramps from 0 to its full gain over

@@ -279,6 +279,9 @@ class IKPostureArmAction(_BoundedTargets):
             to_root = matrix_from_quat(quat_inv(root_quat))
             jacobians = robot.root_physx_view.get_jacobians()
             self._update_integral(term.believed_b, arrived, jacobians, to_root, root_pos, root_quat)
+            if self._torso_col is not None:  # the torso's integral within the range it may use now
+                limit = cfg.integral_clamp * getattr(term, "torso_range_scale", 1.0)
+                self._integral[:, self._torso_col].clamp_(-limit, limit)
         self._apply_bounds(self._ik_q + self._gravity_offset(term, self._ik_q) + self._integral
                            + self._residual * (self._scale * gain))
         self._update_freeze(term, arrived, root_pos, root_quat)
