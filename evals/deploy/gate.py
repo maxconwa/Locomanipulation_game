@@ -12,7 +12,8 @@ Checks (gate.yaml has their thresholds):
   stress       stress_mujoco.py: the hardware-perturbation grid (no falls in its zero-fall cells), the 180 s stands,
                a small command after a 60 s stand (no falls), the pre-pose engage grid (every cell passes); with
                gate.yaml stress.no_estop, no run of those cells crossing GOLEM's position e-stop (ankle roll +-0.262,
-               hip roll 0.43 inward), falls included; --drive on: every job with the robot's hip-roll drive (CPU)
+               hip roll 0.43 inward) from its first foot contact on, falls included; --drive on: every job with the
+               robot's hip-roll drive (the hang_contact_hw_drive cells, the real engage, always have it) (CPU)
   golem        golem/run.sh: the export under lmg_deploy in GOLEM's RoboCasa sim, THE command program (docker, GPU)
 
 Uses ~/GOLEM as checked out ($GOLEM); the report records its commit. Writes logs/evals/<run>/deploy/gate_<N>/
@@ -116,7 +117,8 @@ def check_stress(a, g, d: Path, export: Path):
             continue
         summ = json.load(open(f))
         cells, pp = summ.get("cells", {}), summ.get("pp_cells", {})
-        estop = lambda v: {k: v.get(k) for k in ("estop_pct", "estop_margin_ankle_roll", "estop_margin_hip_roll")}  # noqa: E731
+        estop = lambda v: {k: v.get(k) for k in ("estop_pct", "estop_margin_ankle_roll", "estop_margin_hip_roll",  # noqa: E731
+                                                 "estop_all_pct", "estop_margin_ankle_roll_all", "estop_margin_hip_roll_all")}
         details[name] = {"cells": {k: v.get("fell_pct") for k, v in cells.items()},
                          "pp": {k: v.get("pass") for k, v in pp.items()},
                          "estop": {k: estop(v) for k, v in {**cells, **pp}.items()}}

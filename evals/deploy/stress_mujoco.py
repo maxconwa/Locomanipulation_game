@@ -12,6 +12,8 @@ run trained with) and adds the perturbations (CONDITIONS):
                  own (joint_vel_lowpass, what its run trained with), if any
   delay_ms       the joint targets this late; torso_kg: added to the torso; enc: encoder offsets on the legs (rad)
   hang_s         held on the gantry (feet 8 cm up) this long, then lowered onto the feet over LOWER_S
+  contact_hang_s the real engage (hang_contact*): engaged on the gantry with the feet on the ground, the rope carrying
+                 `rope` of the weight (and its soft horizontal tether) this long, then released
   prepose        the engage from lmg_deploy's pre-pose (pp_* conditions; GOLEM's marl_deploy_node._prepose and
                  controller.reset): on the gantry, lowered onto the
                  feet with a rope carrying `rope` of the weight, the pre-pose easing to the start pose, then the
@@ -35,8 +37,10 @@ run trained with) and adds the perturbations (CONDITIONS):
 Per job (one condition, profile, plant and seed) one robot for --seconds; jobs run in parallel processes. Every job
 also records GOLEM's position e-stop margins (golem_safety robots/h12.yaml) on the angles the robot reports (the
 encoders: the rotors with the drive, the offsets included), every step until the end or the fall step included:
-ankle roll within +-0.262, hip roll above -0.43 (left) / below 0.43 (right); a cell's estop % counts its runs that
-crossed one, falls or not. --video COND
+ankle roll within +-0.262, hip roll above -0.43 (left) / below 0.43 (right). Only from the first step a foot is on
+the ground (CONTACT_N) on: the robot is engaged with its feet in contact, so the legs flailing in the air (hang's 8 cm
+lift) are recorded (estop_all) but not counted. A cell's estop % counts its runs that crossed one from contact on,
+falls or not. --video COND
 renders one job of COND (seed 0) to an mp4 instead.
 
     python -m evals.deploy.stress_mujoco --export <policies/name> --label <name> [--seeds 8] [--plants robocasa,isaac]
@@ -92,6 +96,12 @@ CONDITIONS = {
     # engaged hanging from the gantry (feet HANG_LIFT up) for hang_s, then lowered onto the feet over LOWER_S and let go
     "hang": {"hang_s": 4.0},
     "hang_hw": dict(_HW, hang_s=4.0),
+    # the real engage (Max, 12-14: "we engage the robot with it on the gantry in contact with the ground"): on the feet
+    # from the start, the rope carrying `rope` of the weight for contact_hang_s, then released; the _drive one always
+    # with the hip-roll drive (the robot's), whatever --drive says
+    "hang_contact": {"contact_hang_s": 4.0},
+    "hang_contact_hw": dict(_HW, contact_hang_s=4.0),
+    "hang_contact_hw_drive": dict(_HW, contact_hang_s=4.0, drive=True),
     # the actors' LSTM state zeroed every 10 s (both, the legs' only, the arms' only): does the policy go wrong when
     # its state has run long?
     "lstm_reset": {"lstm_reset_s": 10.0},
@@ -113,11 +123,12 @@ for _start in ("settled", "bag"):
 # latency unmeasured): 4 ms nominal, 20 in the hardware bundle (_HW)
 NOMINAL = {"strength": 1.0, "gain": 1.0, "dq_lowpass_hz": 0.0, "delay_ms": 4.0, "torso_kg": 0.0, "enc": 0.0,
            "hang_s": 0.0, "lstm_reset_s": 0.0, "lstm_reset_which": "both", "prepose": "", "rope": 0.4,
-           "release": False, "imu_pitch": None, "vib_k": 0.0, "drive": False}
+           "release": False, "imu_pitch": None, "vib_k": 0.0, "drive": False, "contact_hang_s": 0.0}
 HANG_LIFT, LOWER_S = 0.08, 1.0
 ANKLE_IDX = [ALL_NAMES.index(n) for n in ("left_ankle_pitch_joint", "right_ankle_pitch_joint")]
 KNEE_IDX = [ALL_NAMES.index(n) for n in ("left_knee_joint", "right_knee_joint")]
 FALL_TILT, FALL_HEIGHT = 0.8, 0.55
+CONTACT_N = 5.0  # N: a foot counts as on the ground (evals.mujoco.runner.CONTACT_N)
 # GOLEM's position e-stop (golem_safety robots/h12.yaml) on the joints the stance nears: [low, high] rad
 ESTOP_LIMITS = {"left_ankle_roll_joint": (-0.261799, 0.261799), "right_ankle_roll_joint": (-0.261799, 0.261799),
                 "left_hip_roll_joint": (-0.43, 3.14), "right_hip_roll_joint": (-3.14, 0.43)}
@@ -126,21 +137,32 @@ ESTOP_GROUPS = {"ankle_roll": ["left_ankle_roll_joint", "right_ankle_roll_joint"
 
 
 class EstopMargins:
-    """The smallest distance of each e-stop group's reported angles to GOLEM's limits over a run (rad; < 0: tripped)."""
+    """The smallest distance of each e-stop group's reported angles to GOLEM's limits (rad; < 0: tripped): counted from
+    the first step a foot is on the ground on (estop_margin_*, estop), and over the whole run, the airborne part too
+    (estop_margin_*_all, estop_all)."""
 
     def __init__(self):
         self.idx = {g: [ALL_NAMES.index(n) for n in names] for g, names in ESTOP_GROUPS.items()}
         self.lo = {g: np.array([ESTOP_LIMITS[n][0] for n in names]) for g, names in ESTOP_GROUPS.items()}
         self.hi = {g: np.array([ESTOP_LIMITS[n][1] for n in names]) for g, names in ESTOP_GROUPS.items()}
         self.min = {g: math.inf for g in ESTOP_GROUPS}
+        self.min_all = {g: math.inf for g in ESTOP_GROUPS}
+        self.touched = False
 
-    def update(self, q: np.ndarray):
+    def update(self, q: np.ndarray, foot_forces: np.ndarray):
+        self.touched |= bool((foot_forces > CONTACT_N).any())
         for g, i in self.idx.items():
-            self.min[g] = min(self.min[g], float(np.minimum(q[i] - self.lo[g], self.hi[g] - q[i]).min()))
+            m = float(np.minimum(q[i] - self.lo[g], self.hi[g] - q[i]).min())
+            self.min_all[g] = min(self.min_all[g], m)
+            if self.touched:
+                self.min[g] = min(self.min[g], m)
 
     def record(self) -> dict:
-        out = {f"estop_margin_{g}": v for g, v in self.min.items()}
+        fin = lambda v: v if math.isfinite(v) else None  # noqa: E731  (never on the ground: nothing counted)
+        out = {f"estop_margin_{g}": fin(v) for g, v in self.min.items()}
+        out.update({f"estop_margin_{g}_all": v for g, v in self.min_all.items()})
         out["estop"] = any(v < 0 for v in self.min.values())
+        out["estop_all"] = any(v < 0 for v in self.min_all.values())
         return out
 FLOOR_MARGIN, FLOOR_HOLD_S = 0.1, 0.5
 STAND_WINDOW = (2.0, 10.0)
@@ -334,7 +356,8 @@ def run_prepose_job(job, video: str | None = None):
     """One pre-pose engage (module docstring, prepose): the sequence, the engage, PP_AFTER_S of policy."""
     torch.set_num_threads(1)
     export, deploy, cond, profile, plant, seed, seconds, drive = job
-    f = dict(NOMINAL, **CONDITIONS[cond], drive=drive)
+    f = dict(NOMINAL, **CONDITIONS[cond])
+    f["drive"] = bool(drive or f["drive"])
     actors = {a: Recurrent(torch.jit.load(os.path.join(export, f"{a}.pt"), map_location="cpu").eval())
               for a in ("legs", "arms")}
     rng = np.random.default_rng(seed)
@@ -396,7 +419,7 @@ def run_prepose_job(job, video: str | None = None):
                 sim.physics_step()
             jump = np.abs(sim.applied - prev)
             q = sim.measured_q()
-            estop.update(sim.motor_q())
+            estop.update(sim.motor_q(), sim.foot_forces())
             tilt = sim.tilt()
             rec.append({"t": t - PP_ENGAGE_S, "engaged": engaged, "jump_legs": jump[:12].copy(), "jump_arms": jump[13:].copy(),
                         "tau_share": float(np.max(np.abs(sim.last_tau[:12]) / sim.effort[:12])),
@@ -457,7 +480,8 @@ def run_prepose_job(job, video: str | None = None):
 def run_job(job):
     torch.set_num_threads(1)
     export, deploy, cond, profile, plant, seed, seconds, drive = job
-    f = dict(NOMINAL, **CONDITIONS[cond], drive=drive)
+    f = dict(NOMINAL, **CONDITIONS[cond])
+    f["drive"] = bool(drive or f["drive"])
     if f["prepose"]:
         return run_prepose_job(job)
     actors = {a: Recurrent(torch.jit.load(os.path.join(export, f"{a}.pt"), map_location="cpu").eval())
@@ -475,11 +499,14 @@ def run_job(job):
     lower = sim.lower[ANKLE_IDX]
     rec = {k: [] for k in ("target", "dq", "q_knee", "tau_knee", "fz", "roll", "z", "tilt", "lstm")}
     estop = EstopMargins()
-    t0 = f["hang_s"] + LOWER_S if f["hang_s"] > 0 else 0.0  # on its feet from here
+    # on its feet from here (the contact hang: free of the rope from here)
+    t0 = f["hang_s"] + LOWER_S if f["hang_s"] > 0 else f["contact_hang_s"]
     fell_at = steps
     with torch.no_grad():
         for k in range(steps):
             sim.vel_cmd = command(k * DT - t0, profile)
+            if f["contact_hang_s"] > 0:  # the gantry's rope on the pelvis until released
+                sim.rope_share = f["rope"] if k * DT < f["contact_hang_s"] else 0.0
             period = int(round(f["lstm_reset_s"] / DT)) if f["lstm_reset_s"] > 0 else 0
             if period and k > 0 and k % period == 0:
                 for a in ("legs", "arms"):
@@ -496,7 +523,7 @@ def run_job(job):
             rec["z"].append(d.qpos[2])
             rec["tilt"].append(sim.tilt())
             rec["lstm"].append(actors["legs"].state_norm())
-            estop.update(sim.motor_q())  # before the fall check: a run that falls counts its last step too
+            estop.update(sim.motor_q(), rec["fz"][-1])  # before the fall check: a run that falls counts its last step
             if rec["tilt"][-1] > FALL_TILT or rec["z"][-1] < FALL_HEIGHT:
                 fell_at = k
                 break
@@ -578,9 +605,12 @@ def main():
     def estop_cell(rs):
         """A cell's e-stop record: the share of runs that crossed GOLEM's position e-stop (falls included) and the
         smallest margin per group (rad) over its runs."""
+        def worst(k):
+            vals = [r[k] for r in rs if r.get(k) is not None]
+            return float(min(vals)) if vals else None
         return {"estop_pct": 100 * float(np.mean([r["estop"] for r in rs])) if rs else None,
-                **{f"estop_margin_{g}": float(min(r[f"estop_margin_{g}"] for r in rs)) if rs else None
-                   for g in ESTOP_GROUPS}}
+                "estop_all_pct": 100 * float(np.mean([r["estop_all"] for r in rs])) if rs else None,
+                **{f"estop_margin_{g}{sfx}": worst(f"estop_margin_{g}{sfx}") for g in ESTOP_GROUPS for sfx in ("", "_all")}}
     with Pool(args.workers) as pool:
         results = []
         for i, r in enumerate(pool.imap_unordered(run_job, jobs)):
@@ -649,7 +679,8 @@ def main():
     md = [f"# MuJoCo stress test: {args.label}", "", f"`{os.path.abspath(args.export)}`, {args.seeds} seeds per cell,"
           f" {args.seconds:g} s, CL_Assets h1_2_magpie.xml at 500 Hz, hip-roll drive {args.drive}. E-stop: the runs that"
           " crossed GOLEM's position e-stop (ankle roll +-0.262, hip roll -0.43 left / 0.43 right) on the reported"
-          " angles, falls included, and the smallest margins (rad).", "",
+          " angles from the first foot contact on, falls included, and the smallest margins (rad); in brackets the"
+          " whole run's, the airborne part too.", "",
           "| cell | fell % | fall t s | ankle floor % | worst dq rms | f Hz | knee q L/R | knee tau L/R | left load |"
           " imbalance | ankle tgt L/R | roll deg | LSTM |c| 5 s / end | last 2 s ankle tgt | e-stop % |"
           " margin ankle / hip roll |", "|" + "---|" * 16]
@@ -659,7 +690,9 @@ def main():
                   f" {fmt(r['knee_tau'], '{:.0f}')} | {fmt(r['left_share'])} | {fmt(r['imbalance'])} |"
                   f" {fmt(r['ankle_target'])} | {fmt(r['roll_deg'], '{:.1f}')} |"
                   f" {r['lstm_c_5s']:.3f} / {r['lstm_c_end']:.3f} | {fmt(r['last_ankle_target'])} |"
-                  f" {r['estop_pct']:.0f} | {r['estop_margin_ankle_roll']:.3f} / {r['estop_margin_hip_roll']:.3f} |")
+                  f" {r['estop_pct']:.0f} ({r['estop_all_pct']:.0f}) | {fmt(r['estop_margin_ankle_roll'], '{:.3f}')} /"
+                  f" {fmt(r['estop_margin_hip_roll'], '{:.3f}')} ({r['estop_margin_ankle_roll_all']:.3f} /"
+                  f" {r['estop_margin_hip_roll_all']:.3f}) |")
     if pp_cells:
         md += ["", f"Pre-pose engage (zero command; the first 0.5 s after the engage, the stance from 2 s on). Pass: no"
                f" fall, mean leg target jump <= {PP_MAX_MEAN_JUMP} rad (worst seed) in 0-0.5 s and in 0.5-1 s, leg torque"
@@ -680,7 +713,8 @@ def main():
                       f" {fmt(r['at_limit'], '{:.1%}')} | {fmt(r['pre_knee_off'])} | {fmt(r['wrist_err_mm'], '{:.0f}')} |"
                       f" {fmt(r['arm_max_jump'])} | {fmt(r['max_tilt_deg'], '{:.1f}')} |"
                       f" {fmt(r.get('stance_pitch_deg'), '{:+.1f}')} ({fmt(r.get('stance_pitch_range'), '{:+.1f}')}) |"
-                      f" {r['estop_pct']:.0f} | {r['estop_margin_ankle_roll']:.3f} / {r['estop_margin_hip_roll']:.3f} |")
+                      f" {r['estop_pct']:.0f} ({r['estop_all_pct']:.0f}) | {fmt(r['estop_margin_ankle_roll'], '{:.3f}')} /"
+                      f" {fmt(r['estop_margin_hip_roll'], '{:.3f}')} |")
     (out / "summary.md").write_text("\n".join(md) + "\n")
     print("\n".join(md), flush=True)
     print(f"[stress-mj] wrote {out}", flush=True)

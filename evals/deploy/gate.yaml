@@ -14,10 +14,13 @@ parity:                      # evals/deploy/parity.py (Isaac): lmg_deploy agains
   tolerance: 2.0e-3          # every comparison's worst difference (its own default)
 
 stress:                      # evals/deploy/stress_mujoco.py
-  zero_fall_cells: [nominal, hw, hang, hang_hw]   # conditions whose cells must not fall at all (standard grid)
-  long_conditions: [nominal, hw, hang, hang_hw]   # 180 s stands, zero command: no falls
-  small60_conditions: [nominal, hw, hang, hang_hw, strength085]  # a small command after a 60 s stand: no falls
+  # conditions whose cells must not fall at all (standard grid); hang_contact*: the real engage, on the gantry with the
+  # feet on the ground (hang_contact_hw_drive: with the hardware effects and the robot's hip-roll drive)
+  zero_fall_cells: [nominal, hw, hang, hang_hw, hang_contact, hang_contact_hw, hang_contact_hw_drive]
+  long_conditions: [nominal, hw, hang, hang_hw, hang_contact_hw_drive]   # 180 s stands, zero command: no falls
+  small60_conditions: [nominal, hw, hang, hang_hw, hang_contact_hw_drive, strength085]  # a small command after a 60 s stand: no falls
   seeds: 8
   pp_seeds: 4                # the pre-pose engage grid: every cell passes its own marks
   no_estop: true             # no run of the gated cells above crosses GOLEM's position e-stop (ankle roll +-0.262,
-                             # hip roll 0.43 inward; golem_safety robots/h12.yaml), falls included
+                             # hip roll 0.43 inward; golem_safety robots/h12.yaml) from its first foot contact on
+                             # (the airborne part of hang's 8 cm lift is recorded, not gated), falls included

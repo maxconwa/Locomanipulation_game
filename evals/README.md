@@ -244,8 +244,11 @@ rollout by ~2 cm), so compare numbers from the same python; `skills_acceptance` 
 
 Every stress job also records GOLEM's position e-stop margins (`golem_safety/robots/h12.yaml`) on the angles the robot
 reports: ankle roll within +-0.262, hip roll above -0.43 (left) / below 0.43 (right), every step until the end or the
-fall step included. The cells give the share of runs that crossed one (falls or not) and the smallest margins; with
-`gate.yaml` `stress.no_estop` (on) a crossing in a gated cell fails the gate.
+fall step included, counted from the first step a foot is on the ground (the robot is engaged with its feet in
+contact; hang's legs flailing 8 cm up are recorded as `estop_all`, not gated). The cells give the share of runs that
+crossed one (falls or not) and the smallest margins; with `gate.yaml` `stress.no_estop` (on) a crossing in a gated cell
+fails the gate. The real engage is `hang_contact*`: on the gantry with the feet on the ground, the rope carrying 40 % of
+the weight for 4 s, then released (`hang_contact_hw_drive`: with the hardware effects and always the hip-roll drive).
 
 ## The deploy gate
 
