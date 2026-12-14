@@ -1,7 +1,7 @@
 """The whole body as one agent: LocoManip-WholeBody-v0, the paper's monolithic baseline pi_wb.
 
-The paper task (locomanip_marl_env_cfg.py) with one agent, "whole", for all 26 joints:
-- its actions are the legs' 12 then the arms' 14, interpreted as the two agents' (the legs' joint targets about the
+The paper task (locomanip_marl_env_cfg.py) with one agent, "whole", for all 27 joints:
+- its actions are the legs' 12 then the arms' 15, interpreted as the two agents' (the legs' joint targets about the
   standing pose, the arms' residual on their base controller);
 - its observations are both agents' combined: the shared vector once, the legs' gait phase, both bodies' last
   actions, the wrists' poses and their errors to the goals; no lambdas;
@@ -11,10 +11,10 @@ The paper task (locomanip_marl_env_cfg.py) with one agent, "whole", for all 26 j
   (env cfg.warm_start_ramp_bodies). The run with the arms' reward in the sum from the first step never passed the
   gate (paper_results/200k_whole_body_final);
 - through the warm start its policy is updated on its 12 leg action dimensions alone: the log-probability (the
-  rollout's and the update's ratio, clipped surrogate and KL) is summed over them, and the 14 arm dimensions, which
+  rollout's and the update's ratio, clipped surrogate and KL) is summed over them, and the 15 arm dimensions, which
   have no gain until the gate, are sampled and sent to the env but get no gradient, as the two-agent arms' frozen
   actor's (env cfg.warm_start_policy_action_dims). From the first rollout after the warm start's end it is updated
-  on all 26;
+  on all 27;
 - its critic sees the paper task's env state less the lambdas, one value head (no reward share).
 Commands, curriculum (warm start included: the arm goals on the base controller alone until the legs follow their
 commands), episodes,
@@ -84,6 +84,8 @@ class WholeBodyEnvCfg(LocoManipMarlEnvCfg):
         self.warm_start_ramp_bodies = ["arms"]  # the legs' reward alone until the gate
         # and the policy updated on the legs' action dimensions alone until the gate
         self.warm_start_policy_action_dims = {"whole": [[1, LEG_DIMS], [0, ARM_DIMS]]}
+        # the smoothness terms on the policy's mean action, as the two-agent legs' (one agent: the arms' too)
+        self.smoothness_on_mean_action = ["whole"]
         # no reward share: both bodies' rewards are their own terms
         share = self.commands.reward_share
         share.lambda_legs_range = (0.0, 0.0)

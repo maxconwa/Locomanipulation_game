@@ -27,6 +27,7 @@ from isaaclab.utils import configclass
 from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
 
 from . import mdp
+from .hip_roll_drive import HipRollDriveCfg
 from .locomanip_marl_env_cfg import (
     ARM_COMMAND,
     ARMS_ACTION,
@@ -58,6 +59,7 @@ class SkillsCommandsCfg(MarlCommandsCfg):
         for key in paper.to_dict():
             if key != "class_type":
                 setattr(skills, key, getattr(paper, key))
+        skills.segment_prob = 0.0  # the skills' moves are their task phases' segments
         self.arm_targets = skills
 
 
@@ -80,6 +82,7 @@ class SkillsArmsRewardsCfg(ArmsRewardsCfg):
         **_NEAR, "action_name": ARMS_ACTION})
     near_goal_torso = RewTerm(func=mdp.torso_near_goal_velocity_l2, weight=-1.0, params={
         **_NEAR, "asset_cfg": SceneEntityCfg("robot", joint_names=["torso_joint"])})
+    near_goal_residual_aged = None  # the paper task's since (Skills2's), not Skills-v0's
 
 
 @configclass
@@ -96,6 +99,7 @@ class SkillsLegsRewardsCfg(LegsRewardsCfg):
     stance_symmetry = RewTerm(func=mdp.stance_symmetry_l2, weight=-5.0, params={
         "left_cfg": _side("left"), "right_cfg": _side("right"), "mirror": _MIRROR, "roll_weight": 4.0,
         "command_name": "base_velocity"})
+    stance_pitch = None  # the paper task's since (Skills2's), not Skills-v0's
 
 
 @configclass
@@ -108,6 +112,9 @@ class SkillsRewardsCfg(MarlRewardsCfg):
 class SkillsEnvCfg(LocoManipMarlEnvCfg):
     commands: SkillsCommandsCfg = SkillsCommandsCfg()
     rewards: SkillsRewardsCfg = SkillsRewardsCfg()
+    # the paper task's since (Skills2's), not Skills-v0's: rigid hip rolls, smoothness on the sampled action
+    hip_roll_drive: HipRollDriveCfg = HipRollDriveCfg()
+    smoothness_on_mean_action: list[str] = []
 
     def __post_init__(self):
         super().__post_init__()

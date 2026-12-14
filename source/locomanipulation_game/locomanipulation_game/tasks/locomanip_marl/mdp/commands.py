@@ -23,6 +23,7 @@ from isaaclab.utils import configclass
 from isaaclab.utils.math import (
     combine_frame_transforms,
     quat_error_magnitude,
+    quat_mul,
     quat_unique,
     subtract_frame_transforms,
     yaw_quat,
@@ -31,7 +32,7 @@ from isaaclab.utils.math import (
 from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
 
 from ..terrain import ground_height
-from .arm_kinematics import ArmKinematics, draw_torso_pairs, sort_by_torso
+from .arm_kinematics import ArmKinematics, draw_torso_pairs, matrix_from_quat, rotation_error, sort_by_torso
 from .legs_rewards import standing_command
 
 if TYPE_CHECKING:
@@ -478,6 +479,16 @@ class ArmTargetsCommand(CommandTerm):
     other or the two share no drop the level allows. The pair's smallest common drop is the crouch it needs (needs_legs, z_offset = minus it). With
     rest_goal_prob, that share of arm goals is the rest pose.
 
+    **Segment moves.** At a resample of an env holding a drawn arm goal (not the rest pose, not the first draw of an
+    episode), each arm independently with segment_prob moves its goal by a short segment instead: the pinch point by up
+    to segment_max_dist in a uniform direction and the wrist turned by up to segment_max_angle about a uniform axis
+    (stance frame), as GOLEM's skills send their moves (80% of their real commands are such one-arm moves). The other
+    arm keeps its goal exactly. The pair is kept when, at the goal's own pelvis drop, it lies in the pinch box and
+    orientation ranges and a 15-DoF solve from the current solution reaches both wrists within reach_check_pos_tol /
+    reach_check_rot_tol without self-collision (segment_tries candidates; none: a fresh draw). It keeps the goal's
+    crouch (needs_legs, z_offset) and lasts resampling_time_range. With neither arm moving, the resample is a fresh
+    draw. goal_age is the time since the command last changed (a draw or a segment).
+
     **Goal heights.** Every non-rest arm goal rides on the stance frame: the pelvis's horizontal position at
     stance_height over the ground, upright, with its x axis along the pelvis's heading. The legs lowering the pelvis
     bring a low goal within reach, and the pelvis's roll and pitch do not move it. Rest poses ride on the pelvis
@@ -522,6 +533,9 @@ class ArmTargetsCommand(CommandTerm):
         self.hold_time = zeros()
         self.just_reached = flags()
         self.goal_reached = flags()  # this goal, once
+        self.goal_age = zeros()  # s since the command last changed (a draw or a segment move)
+        self.segment_ok = flags()  # the goal is a drawn arm goal a segment may move (not rest, held, or a reset's)
+        self.drawn_counts = {"fresh": 0, "segment": 0, "segment_both": 0, "segment_failed": 0}
         self._errors_cache: tuple[torch.Tensor, torch.Tensor] | None = None
         self._errors_step = -1
         # -- the goal curriculum
@@ -671,6 +685,9 @@ class ArmTargetsCommand(CommandTerm):
                        self._legs_n, self._legs_height, self._best_err_sum, self._best_err_n, self._crouch_n,
                        self._crouch_height, self._crouch_target, self._stand_n, self._stand_height):
             buffer[ids] = 0.0
+        total = max(self.drawn_counts["fresh"] + self.drawn_counts["segment"], 1)
+        extras["drawn_segment_share"] = self.drawn_counts["segment"] / total
+        self.segment_ok[ids] = False  # an episode's first goal is a fresh draw
         self.invalidate_errors()
         extras.update(super().reset(env_ids))
         return extras
@@ -801,10 +818,23 @@ class ArmTargetsCommand(CommandTerm):
         self.goal_best_error = torch.where(self.arm_mode, best, self.goal_best_error)
         self._best_err_sum += torch.where(ended, self.goal_best_error.clamp(max=10.0), 0.0)
         self._best_err_n += ended.float()
+        self.goal_age += step_dt
 
     def _resample_command(self, env_ids: Sequence[int]):
         self.invalidate_errors()
         env_ids = torch.as_tensor(env_ids, device=self.device)
+        self.goal_age[env_ids] = 0.0
+        # -- segment moves (class doc): per arm, from the goal held; the others are fresh draws
+        if self.cfg.segment_prob > 0.0 and self.goals_drawn:
+            arms = torch.rand(len(env_ids), self.num_arms, device=self.device) < self.cfg.segment_prob
+            arms &= self._segment_eligible(env_ids).unsqueeze(1)
+            seg = arms.any(dim=1)
+            if seg.any():
+                moved = self._segment_moves(env_ids[seg], arms[seg])
+                env_ids = torch.cat([env_ids[~seg], env_ids[seg][~moved]])
+            if len(env_ids) == 0:
+                return
+        self.drawn_counts["fresh"] += len(env_ids)
         n = len(env_ids)
         arm_goal = (torch.rand(n, device=self.device) < self.arm_goal_prob) & self.goals_drawn
         self.arm_mode[env_ids] = arm_goal
@@ -826,6 +856,7 @@ class ArmTargetsCommand(CommandTerm):
             self.believed_b[hold_ids] = self.rest_pose_b
             self.goal_v[hold_ids] = self.rest_pose_b
             self.seed_q[hold_ids] = self._default_arm_q
+            self.segment_ok[hold_ids] = False
             self.time_left[hold_ids] = 1.0e6
             env_ids, arm_goal = env_ids[~hung], arm_goal[~hung]
 
@@ -835,12 +866,103 @@ class ArmTargetsCommand(CommandTerm):
             self.believed_b[rest_ids] = self.rest_pose_b
             self.goal_v[rest_ids] = self.rest_pose_b
             self.seed_q[rest_ids] = self._default_arm_q
+            self.segment_ok[rest_ids] = False
             self.time_left[rest_ids] = torch.empty(len(rest_ids), device=self.device).uniform_(*self.cfg.rest_time_range)
 
         arm_ids = env_ids[arm_goal]
         if len(arm_ids) > 0:
             for key, value in self._draw_arm_goals(arm_ids).items():
                 getattr(self, key)[arm_ids] = value
+            self.segment_ok[arm_ids] = ~self.rest_goal[arm_ids]
+
+    def _segment_eligible(self, env_ids: torch.Tensor) -> torch.Tensor:
+        """(len(env_ids),): the envs whose goal a segment may move (the class doc)."""
+        return self.segment_ok[env_ids] & self.arm_mode[env_ids] & ~self.rest_goal[env_ids] & ~self.held[env_ids]
+
+    def _segment_moves(self, ids: torch.Tensor, arms: torch.Tensor) -> torch.Tensor:
+        """Move the goals of ids by a segment on the arms in arms (m, num_arms) (the class doc); (m,) True where
+        moved. The others are left as they were, for a fresh draw."""
+        cfg, kin, dev = self.cfg, self._kin, self.device
+        m, k, dt = len(ids), cfg.segment_tries, kin.dtype
+        cur = self.goal_v[ids].to(dt)  # (m, arms, 7) stance frame
+        drop = (-self.z_offset[ids]).to(dt)
+        # k candidates per env: the pinch point moved, the wrist turned about it
+        rot = matrix_from_quat(cur[..., 3:]).expand(k, -1, -1, -1, -1)
+        offset = torch.stack([kin.grasp_offset[a] for a in range(self.num_arms)]).to(dt)  # (arms, 3)
+        pinch = cur[..., :3] + (rot @ offset.unsqueeze(-1)).squeeze(-1)  # (k, m, arms, 3)
+        step = torch.nn.functional.normalize(torch.randn(k, m, self.num_arms, 3, device=dev, dtype=dt), dim=-1)
+        pinch = pinch + step * cfg.segment_max_dist * torch.rand(k, m, self.num_arms, 1, device=dev, dtype=dt)
+        axis = torch.nn.functional.normalize(torch.randn(k, m, self.num_arms, 3, device=dev, dtype=dt), dim=-1)
+        half = 0.5 * cfg.segment_max_angle * torch.rand(k, m, self.num_arms, 1, device=dev, dtype=dt)
+        dq = torch.cat([torch.cos(half), axis * torch.sin(half)], dim=-1)
+        quat = quat_unique(quat_mul(dq.reshape(-1, 4), cur[..., 3:].expand(k, -1, -1, -1).reshape(-1, 4)))
+        quat = quat.view(k, m, self.num_arms, 4)
+        rot_new = matrix_from_quat(quat)
+        wrist = pinch - (rot_new @ offset.unsqueeze(-1)).squeeze(-1)
+        cand = torch.where(arms.view(1, m, -1, 1), torch.cat([wrist, quat], dim=-1), cur.expand(k, -1, -1, -1))
+        # in the box (y mirrored for the right arm, z down to the goal's own drop) and the orientation ranges
+        sign = torch.tensor([1.0, -1.0], device=dev, dtype=dt)[: self.num_arms]
+        x, y, z = pinch[..., 0], pinch[..., 1] * sign, pinch[..., 2]
+        a = rot_new[..., :, 0]  # the approach axis
+        pitch = torch.rad2deg(torch.asin((-a[..., 2]).clamp(-1.0, 1.0)))
+        heading = torch.rad2deg(torch.atan2(a[..., 1], a[..., 0])).abs()
+        inside = ((x >= cfg.unified_pinch_x[0]) & (x <= cfg.unified_pinch_x[1]) & (y >= cfg.unified_pinch_y[0])
+                  & (y <= cfg.unified_pinch_y[1]) & (z >= cfg.unified_pinch_z[0] - drop.view(1, m, 1) - 1e-6)
+                  & (z <= cfg.unified_pinch_z[1]) & (pitch >= cfg.unified_pitch_deg[0])
+                  & (pitch <= cfg.unified_pitch_deg[1]) & (heading <= cfg.unified_heading_deg))
+        if cfg.unified_roll_deg < 180.0:
+            up = torch.tensor([0.0, 0.0, 1.0], device=dev, dtype=dt).expand_as(a)
+            y0 = torch.nn.functional.normalize(torch.cross(up, a, dim=-1), dim=-1)
+            roll = torch.atan2((rot_new[..., :, 1] * torch.cross(a, y0, dim=-1)).sum(-1),
+                               (rot_new[..., :, 1] * y0).sum(-1))
+            inside &= torch.rad2deg(roll).abs() <= cfg.unified_roll_deg
+        inside = (inside | ~arms.unsqueeze(0)).all(dim=-1)  # (k, m)
+        # reached at the goal's drop (the pelvis lowered by it, upright) from the current solution
+        raised = cand.clone()
+        raised[..., 2] += drop.view(1, m, 1)
+        flat = raised.reshape(k * m, self.num_arms, 7)
+        q = kin.solve(flat, self.seed_q[ids].to(dt).repeat(k, 1), self._solve_low, self._solve_high,
+                      iters=cfg.draw_solve_iters, damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight)
+        p, R = kin._arm_links(q)
+        pos_err = (p[:, :, 6] - flat[..., :3]).norm(dim=-1)
+        rot_err = rotation_error(matrix_from_quat(flat[..., 3:]), R[:, :, 6]).norm(dim=-1)
+        ok = (pos_err < cfg.reach_check_pos_tol) & (rot_err < cfg.reach_check_rot_tol)
+        good = inside & (ok.all(dim=1) & ~kin.collides(q)).view(k, m)
+        moved = good.any(dim=0)
+        self.drawn_counts["segment_failed"] += int((~moved).sum())
+        if not moved.any():
+            return moved
+        pick = good.float().argmax(dim=0)[moved]
+        sel = ids[moved]
+        cols = torch.nonzero(moved).flatten()
+        goal_v = cand[pick, cols].to(self.goal_v.dtype)
+        q_check = q.view(k, m, -1)[pick, cols]
+        self.drawn_counts["segment"] += len(sel)
+        self.drawn_counts["segment_both"] += int(arms[moved].all(dim=1).sum())
+        # the new goals on the stance frame; the crouch (needs_legs, z_offset) the goal's own
+        self.goal_v[sel] = goal_v
+        root_pos, root_quat = self.robot.data.root_pos_w[sel], self.robot.data.root_quat_w[sel]
+        world = _apply(self._stance_frame(sel), yaw_quat(root_quat), goal_v)
+        self.believed_b[sel] = _relative(root_pos, root_quat, world)
+        # the joint solution as a draw's (draw_from_last): from the check's solution, the last one and the default
+        if cfg.draw_from_last:
+            starts = torch.stack([q_check, self.seed_q[sel].to(dt), self._default_arm_q.to(dt).expand_as(q_check)])
+            seed, _ = kin.solve_best(self.believed_b[sel].to(dt), starts, self._solve_low, self._solve_high,
+                                     iters=cfg.draw_solve_iters, damping=cfg.solve_damping,
+                                     rot_weight=cfg.solve_rot_weight)
+            self.seed_q[sel] = seed.to(self.seed_q.dtype)
+        else:
+            self.seed_q[sel] = self._solve(self.believed_b[sel], q_check, cfg.draw_solve_iters)
+        self.time_left[sel] = torch.empty(len(sel), device=dev).uniform_(*cfg.resampling_time_range)
+        self.goal_best_error[sel] = float("inf")
+        self.goal_reached[sel] = False
+        self.hold_time[sel] = 0.0
+        self.hold5[sel] = 0.0
+        self.reached5[sel] = False
+        self.walked[sel] = False
+        self.seed_error[sel] = 0.0
+        self.invalidate_errors()
+        return moved
 
     def _combine_pool_q(self, q_left: torch.Tensor, q_right: torch.Tensor) -> torch.Tensor:
         """Combine left and right 15-DoF pool joint rows (..., 8) into (..., 15): the torso at the rows' mean, which
@@ -1068,6 +1190,14 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """s: how long a rest pose that is not an arm goal lasts."""
     rest_goal_prob: float = 0.1
     """Share of arm goals that are each wrist's rest pose (the default joint angles)."""
+    segment_prob: float = 0.0
+    """Per arm, the probability that a resample from a drawn arm goal moves that arm's goal by a short segment (the
+    class doc's segment moves); 0: every resample a fresh draw."""
+    segment_max_dist: float = 0.10
+    segment_max_angle: float = 0.35
+    """m, rad: a segment move's largest pinch-point step and wrist turn (golem_skills' servo segments)."""
+    segment_tries: int = 8
+    """Candidate segments per env; none kept: a fresh draw."""
     reach_pos_tol: float = 0.002
     reach_rot_tol: float = math.radians(5.0)
     reach_hold_s: float = 1.0

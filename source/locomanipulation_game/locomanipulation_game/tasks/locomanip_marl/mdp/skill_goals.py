@@ -111,7 +111,6 @@ class SkillTargetsCommand(ArmTargetsCommand):
         self.seg_k = torch.ones(n, dtype=torch.long, device=dev)
         self.seg_rows = [torch.zeros(n, 8, device=dev, dtype=self.seed_q.dtype) for _ in range(self.num_arms)]
         self.seg_hold = torch.zeros(n, device=dev)
-        self.goal_age = torch.zeros(n, device=dev)  # s since the command last changed (a draw, a phase, a segment)
         self.drawn_kinds = {key: 0 for key in ("paper", "posture", "task", "task_both", "task_world", "long_hold",
                                                "phase_steps")}
         zeros = lambda: torch.zeros(n, device=dev)  # noqa: E731
@@ -360,8 +359,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
         return extras
 
     def _update_metrics(self):
-        super()._update_metrics()
-        self.goal_age += self._env.step_dt
+        super()._update_metrics()  # goal_age too: s since the command last changed (a draw, a phase, a segment)
         cfg = self.cfg
         pos_error, rot_error = self.errors()
         goal = (self.arm_mode & ~self.rest_goal).float()
@@ -425,6 +423,10 @@ class SkillTargetsCommand(ArmTargetsCommand):
             self._draw_postures(posture)
         if len(task) > 0:
             self._draw_tasks(task)
+
+    def _segment_eligible(self, env_ids: torch.Tensor) -> torch.Tensor:
+        """None: the skills' own segments are the task phases' (_next_segment), not the paper task's segment moves."""
+        return torch.zeros(len(env_ids), dtype=torch.bool, device=self.device)
 
     def _maybe_long_hold(self, ids: torch.Tensor):
         long = torch.rand(len(ids), device=self.device) < self.cfg.long_hold_prob
@@ -807,7 +809,7 @@ def stance_pitch_exp(env: ManagerBasedRLEnv, std: float, arm_command_name: str,
 def arm_near_goal_residual_aged(env: ManagerBasedRLEnv, command_name: str, action_name: str, pos_tol: float,
                                 rot_tol: float, ramp_s: float, max_scale: float) -> torch.Tensor:
     """arm_near_goal_residual_l2 times min(goal_age / ramp_s, max_scale): the residual near the goal charged more
-    the longer the goal has been held (SkillTargetsCommand.goal_age, s since the command last changed). Early in a
+    the longer the goal has been held (the arm command's goal_age, s since the command last changed). Early in a
     goal the residual may still close the approach; through a hold it should leak away, so the wrists stop drifting
     out of tolerance (the skill replay: holds 56% with the residual against 64% at residual 0)."""
     term = env.command_manager.get_term(command_name)
@@ -818,7 +820,7 @@ def arm_near_goal_residual_aged(env: ManagerBasedRLEnv, command_name: str, actio
 def arm_settle_early(env: ManagerBasedRLEnv, command_name: str, pos_tol: float, rot_tol: float,
                      tau: float) -> torch.Tensor:
     """exp(-age / tau) while both wrists are within pos_tol (m) / rot_tol (rad) of an arm goal (not the rest pose),
-    age the s since the command last changed (SkillTargetsCommand.goal_age: a draw, a task phase, a segment); 0
+    age the s since the command last changed (the arm command's goal_age: a draw, a task phase, a segment); 0
     otherwise. Summed over a goal it pays tau x exp(-t_enter / tau): entering the tolerance sooner pays more, so the
     residual is paid to close the settle tail (the gravity offset the integral closes in ~2 s) faster."""
     term = env.command_manager.get_term(command_name)

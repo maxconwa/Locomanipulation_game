@@ -40,13 +40,13 @@ models:
 # Read by scripts/skrl/train.py. Log std bounds per run of action dimensions [low, high, count], in action order: the
 # two agents' (legs std 0.05 .. 0.6; arms 0.05 .. 1.0, whose floor the env cfg's policy_log_std_bounds lowers to 0.03).
 log_std_bounds:
-  whole: [[-3.0, -0.51, 12], [-3.0, 0.0, 14]]
+  whole: [[-3.0, -0.51, 12], [-3.0, 0.0, 15]]
 # Critic trained on raw returns, as the two agents'.
 no_value_preprocessor: [whole]
 # Read by scripts/skrl/train.py: the entropy bonus counts these runs of action dimensions [include, count], in action
 # order. The two-agent legs had entropy 0.01 and the arms 0.
 entropy_action_dims:
-  whole: [[1, 12], [0, 14]]
+  whole: [[1, 12], [0, 15]]
 
 memory:
   class: RandomMemory

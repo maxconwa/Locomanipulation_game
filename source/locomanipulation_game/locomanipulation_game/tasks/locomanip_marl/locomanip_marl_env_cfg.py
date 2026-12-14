@@ -3,7 +3,11 @@
 The lower-body agent drives the 12 leg joints to follow a velocity command (vx, vy, yaw rate) and keep the robot
 upright; the upper-body agent drives the 15 upper-body joints (torso_joint + both 7-DoF arms) to track a wrist pose per
 arm. The velocity command uses the paper's modal distribution (4-8 s), and the arm goals use the paper's rejection-
-sampling pool on the stance frame over the expanded pose and orientation workspace. Each agent has its own command, on
+sampling pool on the stance frame over the expanded pose and orientation workspace (its joint solutions within 0.03
+rad of the limits and the per-joint bounds that keep GOLEM's prep and staging postures reachable), with a share of
+resamples moving one or both arms' goals by a short segment (<= 10 cm, 0.35 rad), the other arm keeping its goal, as
+GOLEM's skills send them. The policies see the goals in the pelvis frame only; the stance frame is the bookkeeping
+that keeps a goal on the same point. Each agent has its own command, on
 its own timer (mdp/commands.py), its own observations and its own reward; the two share the robot, a fall, and a share
 of each other's task reward:
 
@@ -11,7 +15,9 @@ of each other's task reward:
 
 with lambda_legs and lambda_arms drawn per episode and observed (mdp.RewardShareCommand), and a two-head critic per
 agent (recurrent.RewardShareMAPPO). The legs see the wrist goals, their only direct cue to a goal's height; their
-reward has no pelvis-height term, so they may crouch or rise for a goal.
+reward holds the stance (pelvis height, level, legs mirrored) only while standing for a goal that needs no crouch, so
+they may crouch for a goal. The arms' reward pays settling inside GOLEM's goal tolerance soon and still, and charges the
+residual near the goal (the base controller alone is the more accurate there).
 
 Training starts with the arms following their goals on the base controller alone (no residual, the goal curriculum's
 first level, the arms' actor not updated: warm_start_frozen_policies) until the legs follow their commands
@@ -21,8 +27,9 @@ reward and the legs' action_accel penalty ramp in, and the goal curriculum start
 The robot side copies Unitree's sport mode where it can (assets/h1_2.py): its PD gains with matched action scales, its
 stance, its 0.5 s command low-pass and 0.70 s stride. The policy runs at 100 Hz over 500 Hz physics with an explicit
 PD and 0-20 ms of action delay. Joint targets are clipped inside GOLEM's position e-stop range and bounded by PD
-torque; GOLEM's e-stops are checked and charged (golem_safety.py). Domain randomization: friction and torso mass (per
-env), motor gains and strength, the torso IMU's bias, lag and noise (lowstate_imu.py), the joint encoders' offsets and
+torque; GOLEM's e-stops are checked and charged (golem_safety.py). Domain randomization: friction, torso mass and arm
+link masses (per env), the hip rolls' series-elastic drive (hip_roll_drive.py: spring and damper per env, 20% rigid),
+motor gains and strength, the torso IMU's bias, lag and noise (lowstate_imu.py), the joint encoders' offsets and
 noise (joint_noise.py), all per reset; a third of the resets from the robot's pre-pose, standing or hung from a
 gantry (mdp/prepose.py). Flat ground, no pushes. Episodes have drawn lengths (uniform, 90-300 s).
 
@@ -61,6 +68,7 @@ from locomanipulation_game.assets.h1_2 import (
     LOWER_LINK_NAMES,
     PELVIS_LINK_NAME,
     STANCE_KNEE_DISTANCE,
+    STANCE_PELVIS_HEIGHT,
     TORSO_LINK_NAME,
     UPPER_JOINT_NAMES,
 )
@@ -155,6 +163,27 @@ ARM_TRACKING_TERMS = [f"{side}_ee_{kind}" for side in ("left", "right") for kind
 ARMS_INITIAL_STD = 0.1
 ARMS_MIN_STD = 0.03
 ARMS_OUTPUT_INIT_SCALE = 0.01
+# lmg_deploy's GoalJudge: each grasp frame within 15 mm / 0.1 rad, held 0.5 s (the arms' settle terms)
+SETTLE_POS, SETTLE_ROT = 0.015, 0.1
+# near a goal: where the arms' stillness terms apply
+NEAR_POS, NEAR_ROT = 0.03, 0.3
+_NEAR = {"command_name": ARM_COMMAND, "pos_tol": NEAR_POS, "rot_tol": NEAR_ROT}
+_LEG_PAIRS = ["hip_yaw", "hip_pitch", "hip_roll", "knee", "ankle_pitch", "ankle_roll"]
+_MIRROR = (-1.0, 1.0, -1.0, 1.0, 1.0, -1.0)  # q_left = mirror x q_right in a symmetric stance
+# The arm goals' joint solutions (the pool's and every solve's): 0.03 rad inside the soft limits, and per joint the
+# bounds that keep golem_upper_ik's named postures inside (0.05 rad pad), within the arm targets' limits (GOLEM's
+# e-stop envelope) less 0.03: home's shoulder roll 0 (bound 0.02 at the margin), prep's elbows -0.70 (-0.714); staging's
+# wrist yaw 1.263 lies beyond the target limit 1.169, so its bound stops at 1.139 and the solve reaches staging with the
+# other joints. At the paper's first 0.1 margin prep's elbows sat 0.06 rad outside it and the solve swung the torso
+# ~18 deg to reach prep; at 0.03 prep, staging and LMG prep are reached with the torso at 0
+ARM_JOINT_RANGE_MARGIN = 0.03
+ARM_SOLVE_LIMIT_OVERRIDES = {
+    "left_shoulder_roll_joint": (-0.05, 3.191), "right_shoulder_roll_joint": (-3.191, 0.05),
+    "left_elbow_joint": (-0.75, 2.944), "right_elbow_joint": (-0.75, 2.944),
+    "left_wrist_yaw_joint": (-1.139, 1.139), "right_wrist_yaw_joint": (-1.139, 1.139)}
+# per arm, the share of arm-goal resamples that move that arm's goal by a short segment (<= 10 cm, 0.35 rad) instead of
+# a fresh draw (mdp.ArmTargetsCommand); either arm moving: 44% of the resamples from a drawn goal
+ARM_SEGMENT_PROB = 0.25
 
 
 @configclass
@@ -194,6 +223,9 @@ class MarlCommandsCfg:
         unified_pitch_deg=(-45.0, 89.0),
         unified_heading_deg=90.0,
         unified_roll_deg=180.0,
+        joint_range_margin=ARM_JOINT_RANGE_MARGIN,
+        solve_limit_overrides=ARM_SOLVE_LIMIT_OVERRIDES,
+        segment_prob=ARM_SEGMENT_PROB,
     )
     reward_share = mdp.RewardShareCommandCfg()
 
@@ -320,6 +352,10 @@ _FEET = SceneEntityCfg("robot", body_names=FOOT_LINK_NAMES, preserve_order=True)
 _LEGS = SceneEntityCfg("robot", joint_names=LOWER_JOINT_NAMES)
 
 
+def _side(side: str) -> SceneEntityCfg:
+    return SceneEntityCfg("robot", joint_names=[f"{side}_{j}_joint" for j in _LEG_PAIRS], preserve_order=True)
+
+
 def _golem(joint_names: list[str], quantity: str, weight: float, margin: float = 0.0,
            joint_margins: dict[str, float] | None = None) -> RewTerm:
     """mdp.golem_limits on joint_names (the agent's own joints)."""
@@ -330,9 +366,9 @@ def _golem(joint_names: list[str], quantity: str, weight: float, margin: float =
 
 @configclass
 class LegsRewardsCfg:
-    """The lower body's reward. Weights are per second (the manager multiplies by dt). No pelvis-height term: the
-    legs are free to crouch or rise for an arm goal. Terms marked standing pay only while the velocity command is
-    under the stand/walk gate (zero_cmd_eps)."""
+    """The lower body's reward. Weights are per second (the manager multiplies by dt). The stance terms (height,
+    pitch) pay only for goals that need no crouch: the legs are free to crouch for an arm goal. Terms marked standing
+    pay only while the velocity command is under the stand/walk gate (zero_cmd_eps)."""
 
     # --- task: the command against the pelvis velocity's gait-cycle mean, kernels narrowed by the command's curriculum
     track_lin_vel_xy = RewTerm(func=mdp.track_velocity_cycle_exp, weight=2.0,
@@ -428,6 +464,23 @@ class LegsRewardsCfg:
         "quantity": "position", "margin": 0.10, "command_name": "base_velocity"})
     golem_velocity = _golem(LOWER_JOINT_NAMES, "velocity", -10.0, GOLEM_RATE_MARGIN)
     golem_torque = _golem(LOWER_JOINT_NAMES, "torque", -10.0, GOLEM_RATE_MARGIN)
+    # --- the stance the arms work from
+    # the ankle rolls off their e-stop (+-0.26 rad): from 0.12 rad inside it, 1 at it, each
+    ankle_roll_margin = RewTerm(func=mdp.joint_near_limit_sq, weight=-5.0, params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=[".*_ankle_roll_joint"]), "limit": 0.2618, "margin": 0.12})
+    # standing, goals within the standing reach: the pelvis at the stance height the goals are drawn for (GOLEM's
+    # replay: 2.5 cm low free-standing, which puts prep out of reach and swings the torso)
+    stance_height = RewTerm(func=mdp.stance_height_exp, weight=2.0, params={
+        "height": STANCE_PELVIS_HEIGHT, "std": 0.02, "arm_command_name": ARM_COMMAND,
+        "command_name": "base_velocity"})
+    # standing: the legs mirrored and the pelvis level in roll (GOLEM's sim: knees 0.87 / 0.76, roll -4.3 deg)
+    stance_symmetry = RewTerm(func=mdp.stance_symmetry_l2, weight=-5.0, params={
+        "left_cfg": _side("left"), "right_cfg": _side("right"), "mirror": _MIRROR, "roll_weight": 4.0,
+        "command_name": "base_velocity"})
+    # standing, goals within the standing reach: the pelvis level in pitch (std 0.05 rad: 3 deg off pays 0.70; the
+    # deploy gate's prepose stance sat 4.5-11.7 deg pitched)
+    stance_pitch = RewTerm(func=mdp.stance_pitch_exp, weight=2.0, params={
+        "std": 0.05, "arm_command_name": ARM_COMMAND, "command_name": "base_velocity"})
 
 
 def _tracking(func, arm: int, weight: float = 1.0, **params) -> RewTerm:
@@ -486,6 +539,29 @@ class ArmsRewardsCfg:
     golem_position = _golem(UPPER_JOINT_NAMES, "position", -20.0, GOLEM_POSITION_MARGIN)
     golem_velocity = _golem(UPPER_JOINT_NAMES, "velocity", -10.0, GOLEM_RATE_MARGIN)
     golem_torque = _golem(UPPER_JOINT_NAMES, "torque", -10.0, GOLEM_RATE_MARGIN)
+    # --- settling on a goal
+    # both wrists inside lmg_deploy's GoalJudge, together: position and rotation in one kernel
+    settle = RewTerm(func=mdp.arm_settle_exp, weight=2.0, params={
+        "command_name": ARM_COMMAND, "pos_std": SETTLE_POS, "rot_std": SETTLE_ROT})
+    # inside GoalJudge's tolerance soon after the command changes: exp(-age / 1 s), so entering at 0.5 s pays 0.61 s
+    # of it, at 2 s 0.14 s (GOLEM's replay: the trajectory arrives in 0.14-0.28 s, the hand trails 0.4-3 s behind)
+    settle_early = RewTerm(func=mdp.arm_settle_early, weight=8.0, params={
+        "command_name": ARM_COMMAND, "pos_tol": SETTLE_POS, "rot_tol": SETTLE_ROT, "tau": 1.0})
+    # near the goal, still: the wrists' speed in the goal's frame ((m/s)^2: 5 cm/s costs 0.05/s), the residual's
+    # rate and the torso's speed (the wobble GOLEM's sim showed: 9.5 mm RMS, the torso swinging 0.3-0.5 rad)
+    near_goal_velocity = RewTerm(func=mdp.arm_near_goal_velocity_l2, weight=-20.0, params=_NEAR)
+    near_goal_action_rate = RewTerm(func=mdp.arm_near_goal_action_rate_l2, weight=-0.5, params={
+        **_NEAR, "action_name": ARMS_ACTION})
+    # ... and the residual itself: on the goal the base controller alone is the more accurate
+    near_goal_residual = RewTerm(func=mdp.arm_near_goal_residual_l2, weight=-1.0, params={
+        **_NEAR, "action_name": ARMS_ACTION})
+    near_goal_torso = RewTerm(func=mdp.torso_near_goal_velocity_l2, weight=-1.0, params={
+        **_NEAR, "asset_cfg": SceneEntityCfg("robot", joint_names=["torso_joint"])})
+    # ... charged more the longer the goal has been held: goal_age / 1 s, up to 4x (at 1 s the same as
+    # near_goal_residual, which stays; Skills200k's real-skills replay: at the recorded holds the residual reached 56%
+    # against the base controller's 64%, the wrists drifting out of the tolerance through the hold)
+    near_goal_residual_aged = RewTerm(func=mdp.arm_near_goal_residual_aged, weight=-1.0, params={
+        **_NEAR, "action_name": ARMS_ACTION, "ramp_s": 1.0, "max_scale": 4.0})
 
 
 @configclass
@@ -557,6 +633,13 @@ class MarlEventCfg:
         "asset_cfg": SceneEntityCfg("robot", body_names=[LEFT_EE_BODY, RIGHT_EE_BODY], preserve_order=True),
         "command_name": ARM_COMMAND, "rate_per_min": 3.0, "duration_range": (1.0, 3.0), "force_range": (2.0, 15.0),
         "down_prob": 0.8, "down_cone_deg": 30.0, "offset": GRASP_OFFSET})
+    # the arm links' masses scaled 0.8-1.35 per env at startup, while the base controller's gravity offset keeps the
+    # URDF's: in the MuJoCo plant the offset falls 25-35% short of the gravity load (skill replay, integral frozen),
+    # and the real arms' masses are not known better, so the residual learns to close a gravity mismatch of either
+    # sign instead of leaving it to the slow integral
+    arm_link_mass = EventTerm(func=mdp.randomize_rigid_body_mass, mode="startup", params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=r"(left|right)_(shoulder_(pitch|roll|yaw)|elbow|wrist_(roll|pitch|yaw))_link"),
+        "mass_distribution_params": (0.8, 1.35), "operation": "scale"})
 
 
 @configclass
@@ -672,12 +755,14 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     warm_start_sport_every: int = 100
     warm_start_sport_checks: int = 3
     warm_start_deadline_steps: int = 0
+    """0: no deadline, the gate alone (the paper's warm start). A gate that passes late or never is fixed in the gate
+    (its thresholds here, LocoManipMarlEnv._sport_gate, ModalVelocityCommand.sport_metrics), not by a deadline."""
     # The legs' action_accel penalty ramps in once the robot walks: 0 through the warm start, then from the step the
     # warm start ends (the gate above, or its deadline) linearly to its full weight over action_accel_ramp_steps. At
     # its full weight from the start it costs more than a first step earns.
     action_accel_ramp_steps: int = 20000
     """Env steps from the ramp's start to action_accel's full weight (0: at once)."""
-    smoothness_on_mean_action: list[str] = []
+    smoothness_on_mean_action: list[str] = ["legs"]
     """Agents whose action-smoothness terms (action_rate, action_accel, ankle_action_rate, the arms' near-goal action
     rate) are charged on the policy's deterministic mean action instead of the sampled one (smoothness.py: on the
     sampled action the exploration noise dominates them, 2 s^2 and 6 s^2 per dimension for the rate and the second
@@ -713,10 +798,10 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     encoder_offset_rad: dict[str, float] | None = ENCODER_OFFSET_RAD
     """rad: each named joint's encoder offset, uniform +- per reset (joint name pattern -> range; joint_noise.py): the
     actors' joint_pos reads angle + offset and the joint settles at target - offset. None: none."""
-    hip_roll_drive: HipRollDriveCfg = HipRollDriveCfg()
-    """The hip rolls' series elasticity (hip_roll_drive.py), when enabled: the PD on a rotor sprung to the link, the
-    encoders reading the rotor, each env's spring, damper or a rigid joint drawn at startup. Off by default (rigid hip
-    rolls); on from the command line with env.hip_roll_drive.enabled=true."""
+    hip_roll_drive: HipRollDriveCfg = HipRollDriveCfg(enabled=True, damping_range=(5.0, 20.0))
+    """The hip rolls' series elasticity (hip_roll_drive.py, GOLEM sim's drive): the PD on a rotor sprung to the link,
+    the encoders reading the rotor, each env's spring (1500-2600 N m/rad), damper (5-20 N m s/rad) or, in 20% of the
+    envs, a rigid joint drawn at startup. Off from the command line with env.hip_roll_drive.enabled=false."""
     gait_period: float = 0.7
     """s per full stride of the gait clock (mdp.leg_phase); the gait-cycle means of the tracking terms, sport_gait
     and the velocity command's metrics span one."""

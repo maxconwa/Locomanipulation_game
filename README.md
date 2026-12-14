@@ -23,13 +23,27 @@ package.
   A goal so holds its height over the ground, and only the legs lowering the pelvis reach a low one. A curriculum
   of ten levels opens the box's lower bound by up to 0.3 m, to the goals only a crouch reaches, for every goal; the
   level moves on the share of all goals, standing or walking, that are reached at 5 cm / 20 deg (both wrists, held
-  0.25 s), judged every 2000 goals: up one level at 0.8 or more, down one under 0.4.
+  0.25 s), judged every 2000 goals: up one level at 0.8 or more, down one under 0.4. The goals' joint solutions stay
+  0.03 rad inside the joint limits, with per-joint bounds that keep golem_upper_ik's prep and staging postures
+  reachable (the box holds them and every goal GOLEM's skills sent in its sim); a goal's two pool rows have torso
+  angles within 0.2 rad, and its solution is the best of three starts (its pool rows', the last solution, the default
+  angles). At a resample from a drawn goal each arm independently, with probability 0.25, moves its goal by a short
+  segment instead (pinch point up to 10 cm, wrist up to 0.35 rad; kept when reachable at the goal's own crouch,
+  else a fresh draw) while the other arm keeps its goal, as GOLEM's skills move one arm at a time. The policies
+  observe the goals in the pelvis frame only; the stance frame is the bookkeeping that keeps a goal on one point.
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory
-  to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual.
-- **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height or gait-template (sport_gait)
-  term and a light pelvis-tilt cost, and they see the wrist goals. Standing, a band pays for knees within 0.15 rad of
-  the standing pose (`knee_standing`) while the goal is within the standing reach, and pays in full whatever the knee
-  angle while the goal needs the pelvis lowered: the legs stand for the one and are free to crouch for the other.
+  to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual. Besides
+  the tracking terms their reward pays settling inside GOLEM's goal tolerance (15 mm / 0.1 rad: a kernel, and a bonus
+  decaying 1 s from the goal's change, so sooner pays more) and, within 3 cm / 0.3 rad of the goal, charges the
+  wrists' speed, the residual's rate, the torso's speed and the residual itself (more the longer the goal is held,
+  up to 4x).
+- **Legs.** Joint targets about the standing pose. No gait-template (sport_gait) term, a light pelvis-tilt cost, and
+  they see the wrist goals. Standing, a band pays for knees within 0.15 rad of the standing pose (`knee_standing`)
+  while the goal is within the standing reach, and pays in full whatever the knee angle while the goal needs the
+  pelvis lowered: the legs stand for the one and are free to crouch for the other. Standing for a goal within the
+  standing reach, the pelvis is paid for the stance height (2 cm kernel) and level pitch (0.05 rad), and charged for
+  roll and unmirrored legs; the ankle rolls are kept off their e-stop. Their smoothness terms (action rate,
+  acceleration, ankle rate) are charged on the policy's mean action, not the sampled one.
 - **Reward sharing.** `r_i = max(own terms, 0) + lambda_i max(the other's task terms, 0) + fall and e-stop costs`,
   lambda_i ~ U[0, 1] per episode, observed; a two-head critic per agent (`recurrent.py`). The arms' task terms are
   per-wrist position kernels (25, 10, 5, 2, 0.5 and 0.2 cm), two rotation kernels, a capped linear position term and
@@ -39,7 +53,7 @@ package.
   the goal curriculum at its first level) until the legs follow their commands (linear error <= 0.15
   m/s, angular error <= 0.20 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
   arms' residual, the legs' share of the arms' reward and the legs' action-acceleration penalty ramp in over 20k
-  steps and the goal curriculum starts.
+  steps and the goal curriculum starts. No deadline: the gate alone.
   The upper-body actor is not updated through the warm start (its residual has no gain yet; its critic is trained
   throughout) and trains from the gate on.
   The arms move from the first step so that the actors' observation scalers see the wrist goals and the arm
@@ -48,8 +62,9 @@ package.
   `<run>/warm_start_gate.yaml` changes the thresholds without a restart; TensorBoard shows the metrics under
   `Metrics/sport/`.
 - **Simulation.** 4096 envs on flat ground, 500 Hz physics, 100 Hz policies, an explicit PD at the built-in
-  controller's gains, 0-20 ms of action delay, episodes of 90-300 s. Randomized: friction, torso mass, motor gains and
-  strength, encoder offsets, the IMU's bias, lag and noise; a third of the episodes start from the robot's pre-pose,
+  controller's gains, 0-20 ms of action delay, episodes of 90-300 s. The hip rolls are series-elastic (GOLEM sim's
+  drive: spring 1500-2600 N m/rad, damper 5-20 N m s/rad per env, 20% rigid). Randomized: friction, torso mass, the
+  arm links' masses (x0.8-1.35), motor gains and strength, encoder offsets, the IMU's bias, lag and noise; a third of the episodes start from the robot's pre-pose,
   standing or hung from a gantry. GOLEM's e-stops are checked and charged.
 
 `LocoManip-LegsOnly-v0` and `LocoManip-ArmsOnly-v0` are the same task with one agent's side switched off: the legs
@@ -83,20 +98,21 @@ disturbances:
 grasp and pick_place skills send, for deployment rather than the paper: 40% of fresh arm goals the paper pool's, 15%
 golem_upper_ik's named postures (`data/skill_postures.yaml`, with noise), 45% pick-and-place tasks (staging,
 pre-grasp, grasp, lift, carry, pre-place, place, retreat at a 0.82-0.92 m table; one arm working while the other holds
-prep; moves in segments of at most 10 cm / 0.35 rad; mostly world-fixed while the command is slow), the solve's joint
-margin 0.03 rad with per-joint bounds covering the named postures, 40% stands, and settling terms: the arms' tight
-kernel (15 mm, 0.1 rad) and, near the goal, costs on the wrists' speed, the residual and its rate and the torso's
-speed; the legs' stance height, stance symmetry and ankle-roll margin.
+prep; moves in segments of at most 10 cm / 0.35 rad; mostly world-fixed while the command is slow) and 40% stands,
+on rigid hip rolls with the smoothness terms on the sampled action, without the paper task's segment moves, stance
+pitch term and aged residual cost, and with settle_early at 4. `LocoManip-Marl-Skills2-v0` (`skills2_env_cfg.py`)
+adds the series-elastic hip rolls, the stance pitch term, the aged residual cost, settle_early 8, a warm-start
+deadline at 80k steps, lambda_legs in (0, 0.5) and the smoothness terms on the mean action.
 
 `LocoManip-WholeBody-v0` (`whole_body_env_cfg.py`, `agents/skrl_mappo_wholebody_cfg.yaml`) is the paper's monolithic
-baseline: one agent for all 26 joints on the same task, warm start included. It observes both agents' observations
-combined (no lambdas), its 26 actions are interpreted as the legs' then the arms', and its reward is the sum of both
+baseline: one agent for all 27 joints on the same task, warm start included. It observes both agents' observations
+combined (no lambdas), its 27 actions are interpreted as the legs' then the arms', and its reward is the sum of both
 bodies' rewards with both lambdas at 0; through the warm start it is the legs' reward alone, and the arms' reward
 (their terms, fall and e-stop costs) ramps in after the gate with the arms' residual, as the legs' share does for
 the two policies. Through the warm start its policy is updated on its 12 leg action dimensions alone: the
-log-probability (the rollout's, and the update's ratio, clipped surrogate and KL) is summed over them, and the 14 arm
+log-probability (the rollout's, and the update's ratio, clipped surrogate and KL) is summed over them, and the 15 arm
 dimensions, which have no gain until the gate, are sampled but get no gradient, as the two policies' arms actor is
-frozen; from the first rollout after the gate it is updated on all 26 (`warm_start_policy_action_dims`). Its network
+frozen; from the first rollout after the gate it is updated on all 27 (`warm_start_policy_action_dims`). Its network
 is each player's (an LSTM of 64, [256, 128, 64]); the legs' and
 the arms' std bounds, initial std and entropy bonus carry over per action dimension.
 
@@ -117,7 +133,7 @@ the arms' std bounds, initial std and entropy bonus carry over per action dimens
     - `recurrent.py`: the LSTM actors and recurrent MAPPO with the two-head critics (and the warm start's frozen
       actor); `golem_safety.py`: GOLEM's e-stops; `lowstate_imu.py`, `joint_noise.py`, `imu_filter.py`: the sensor
       models and the policy's gyro low-pass; `hip_roll_drive.py`: the hip rolls' series-elastic drive (GOLEM sim's
-      model; off by default, `env.hip_roll_drive.enabled=true`); `terrain.py`: the ground's height under the robot;
+      model; on in the paper task, `env.hip_roll_drive.enabled=false` for rigid hip rolls); `terrain.py`: the ground's height under the robot;
       `run_files.py`: a run's saved state, task and overrides.
 - `scripts/skrl/`: `train.py`, `play.py`, `export_marl.py`. `scripts/train_candidate.sh`: train, score, export and
   check seeds. `scripts/fit_sport_gait.py`: builds the gait reference from its source recordings.
