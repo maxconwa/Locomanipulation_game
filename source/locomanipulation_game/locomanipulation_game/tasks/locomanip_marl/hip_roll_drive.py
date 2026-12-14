@@ -28,6 +28,8 @@ from isaaclab.actuators import IdealPDActuator, IdealPDActuatorCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.types import ArticulationActions
 
+from locomanipulation_game.assets.h1_2 import LOWER_JOINT_NAMES
+
 HIP_ROLL_JOINTS = ["left_hip_roll_joint", "right_hip_roll_joint"]
 HIP_ROLL_GROUP = "hip_roll"
 """The actuator group's name in the robot's actuators."""
@@ -58,6 +60,9 @@ class SeriesElasticActuator(IdealPDActuator):
         self.spring_c = u(*cfg.damping_range)      # N m s/rad
         self.rotor_inertia = float(cfg.rotor_inertia)  # kg m^2
         self.rigid = torch.rand(self._num_envs, device=dev) < cfg.rigid_prob
+        # N m: the motor's limit as configured, before any per-env strength draw (mdp.randomize_actuator_scales); the
+        # sim's own (effort_limit_sim, data.joint_effort_limits) is widened for the spring (motor_effort_limits)
+        self.nominal_effort_limit = self.effort_limit.clone()
         self.rotor_pos = torch.zeros(shape, device=dev)   # rad
         self.rotor_vel = torch.zeros(shape, device=dev)   # rad/s
         self.placed = torch.zeros(self._num_envs, dtype=torch.bool, device=dev)
@@ -194,6 +199,31 @@ def with_hip_roll_drive(actuators: dict, drive: HipRollDriveCfg, physics_dt: flo
         armature=own(legs.armature), rotor_inertia=drive.rotor_inertia, stiffness_range=tuple(drive.stiffness_range),
         damping_range=tuple(drive.damping_range), rigid_prob=drive.rigid_prob, physics_dt=physics_dt)
     return actuators
+
+
+def without_hip_roll_drive(actuators: dict, legs_group: str = "legs") -> dict:
+    """A copy of actuators with HIP_ROLL_GROUP's joints back in legs_group (in LOWER_JOINT_NAMES' order), which keeps
+    its gain tables; actuators without the group are returned as they are."""
+    if HIP_ROLL_GROUP not in actuators:
+        return actuators
+    actuators = dict(actuators)
+    hip = actuators.pop(HIP_ROLL_GROUP)
+    legs = actuators[legs_group]
+    joints = sorted(list(legs.joint_names_expr) + list(hip.joint_names_expr), key=LOWER_JOINT_NAMES.index)
+    actuators[legs_group] = legs.replace(joint_names_expr=joints)
+    return actuators
+
+
+def motor_effort_limits(asset) -> torch.Tensor:
+    """N m per env and robot joint: the motors' nominal torque limits. data.joint_effort_limits, with the hip rolls'
+    motor limit in place of the sim's widened one when the asset has the series drive."""
+    limits = asset.data.joint_effort_limits
+    drive = asset.actuators.get(HIP_ROLL_GROUP)
+    if not isinstance(drive, SeriesElasticActuator):
+        return limits
+    limits = limits.clone()
+    limits[:, drive.joint_indices] = drive.nominal_effort_limit
+    return limits
 
 
 def reported_joint_state(env, joint_pos: torch.Tensor, joint_vel: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

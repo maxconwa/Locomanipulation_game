@@ -67,7 +67,7 @@ from locomanipulation_game.assets.h1_2 import (
 
 from . import mdp
 from .golem_safety import GOLEM_TARGET_CLIP, GolemEstopCfg, position_envelope
-from .hip_roll_drive import HipRollDriveCfg, with_hip_roll_drive
+from .hip_roll_drive import HipRollDriveCfg, with_hip_roll_drive, without_hip_roll_drive
 from .joint_noise import ENCODER_OFFSET_RAD, JOINT_POS_NOISE, joint_vel_noise
 from .lowstate_imu import LowstateImuCfg
 from .scene_cfg import SELF_CONTACT_LINK_NAMES, SELF_CONTACT_SENSOR_NAMES, TerrainSceneCfg
@@ -730,9 +730,11 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
         self.actions.joint_pos.joint_limits = envelope
         self.actions.arm_pos.joint_limits = envelope
         # the hip rolls in their own series-elastic actuator group (written to the cfg so params/env.yaml records it)
+        robot = self.scene.robot
         if self.hip_roll_drive.enabled:
-            robot = self.scene.robot
             robot.actuators = with_hip_roll_drive(robot.actuators, self.hip_roll_drive, self.sim.dt)
+        else:  # a variant that enables it, overridden off, gets the legs' group back
+            robot.actuators = without_hip_roll_drive(robot.actuators)
 
     def sync_physics_rate(self):
         """The sensor periods and render interval for sim.dt and decimation."""
