@@ -145,9 +145,22 @@ def command_edges(settings: dict) -> tuple[float, float, float]:
                  for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_z"))
 
 
-def make_sim(settings, legs_export, arms_export, plant, pinned=False, hold_zero=False, share=None) -> MarlMujoco:
+def drive_params(drive, plant: str) -> dict | None:
+    """The hip-roll drive for MarlMujoco(drive=...): --drive on (True, "on") the plant's fitted one (drive20.json),
+    off (None, False, "off") rigid joints."""
+    from .drive import load_params
+    if drive in (None, False, "off", "0", 0):
+        return None
+    if drive in (True, "on", "1", 1):
+        return load_params(plant)
+    raise ValueError(f"--drive {drive!r}: on or off")
+
+
+def make_sim(settings, legs_export, arms_export, plant, pinned=False, hold_zero=False, share=None,
+             drive=None) -> MarlMujoco:
     """The sim with the exports' actors (None: that body has no policy) and each agent's lambda (share). A whole-body
-    export (whole.pt) drives the bodies it is passed for: as --legs, --arms or both (the same export)."""
+    export (whole.pt) drives the bodies it is passed for: as --legs, --arms or both (the same export). drive: on, the
+    robot's hip-roll drive (drive.py; GOLEM's sim's default), off/None rigid joints."""
     from pathlib import Path
 
     legs_export = Path(legs_export) if legs_export is not None else None
@@ -165,7 +178,7 @@ def make_sim(settings, legs_export, arms_export, plant, pinned=False, hold_zero=
         if arms_export is not None:
             actors["arms"] = actor(arms_export, "arms")
     sim = MarlMujoco(actors, settings, physics=plant, model=pinned_model() if pinned else None, pinned=pinned,
-                     arms_hold_zero=hold_zero, whole_drives=drives)
+                     arms_hold_zero=hold_zero, whole_drives=drives, drive=drive_params(drive, plant))
     sim.set_reward_share(**reward_share(settings, share))
     return sim
 

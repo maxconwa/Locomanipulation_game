@@ -35,11 +35,14 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import collections
+
 import mujoco
 import numpy as np
 import torch
 
 from . import common as C
+from .drive import SeriesDrive
 
 LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint", "left_knee_joint",
              "left_ankle_pitch_joint", "left_ankle_roll_joint", "right_hip_yaw_joint", "right_hip_pitch_joint",
@@ -201,6 +204,7 @@ class GyroLowpass:
 # The robot's motor drivers report the velocity of these joints through a 2nd-order Butterworth low-pass at this cutoff
 # (~12 ms late; the ankles and arms unfiltered): the training env's JOINT_VEL_LOWPASS_HZ / _JOINTS
 # (locomanip_marl_env_cfg.py), which an export records as joint_vel_lowpass. stress_mujoco's hw condition applies it.
+DRIVE_LINK_ARMATURE = 0.01  # kg m^2: a drive joint's link's own armature (GOLEM h12_drive.LINK_ARMATURE)
 ROBOT_JOINT_VEL_LOWPASS = {"cutoff_hz": 21.0, "joints": [".*_hip_(yaw|pitch|roll)_joint", ".*_knee_joint", "torso_joint"]}
 
 
@@ -224,14 +228,17 @@ class MarlMujoco:
 
     def __init__(self, actors: dict, settings: dict, physics: str = "robocasa", assets: Path = C.DEFAULT_ASSETS,
                  model: mujoco.MjModel | None = None, pinned: bool = False, arms_hold_zero: bool = False,
-                 whole_drives: tuple[str, ...] = ("legs", "arms")):
+                 whole_drives: tuple[str, ...] = ("legs", "arms"), drive: dict | None = None):
         # model: the CL_Assets MJCF compiled with changes that leave the robot's joints untouched; default as it is.
         # pinned: the pelvis held still where each reset leaves it, upright (LocoManip-ArmsOnly-v0's fix_root_link), by
         # a weld (with_pelvis_weld; a model passed in needs it, pinned_model).
         # actors without "legs": no legs policy, the legs held at their default pose; without "arms": the arms' residual
         # 0, their base controller alone; arms_hold_zero (a legs eval with no arms policy): every arm joint's target
         # 0 rad, no base controller. actors["whole"] (one actor for both bodies, LocoManip-WholeBody-v0): whole_drives
-        # names the bodies its actions drive; a body it does not is as with no policy for it (its actions 0)
+        # names the bodies its actions drive; a body it does not is as with no policy for it (its actions 0).
+        # drive: the robot's hip-roll drive (drive.py, drive.load_params(physics); the evals' --drive on, GOLEM's sim's
+        # default): each hip roll a rotor carrying the motor's PD, a gear spring to the link, the encoder on the rotor,
+        # and every joint target delay_ms late; None: rigid joints, the PD on the link, the targets at once
         self.pinned, self._pin = pinned, None
         self.arms_hold_zero = arms_hold_zero
         if model is None:
@@ -316,6 +323,16 @@ class MarlMujoco:
             # and the grippers' weight: the MJCF gives them gravcomp 1, Isaac's USD 9 x 0.05 kg per gripper
             m.body_gravcomp[:] = 0.0
         self.physics = physics
+        self.drive = SeriesDrive(ALL_NAMES, drive) if drive else None
+        if self.drive is not None:
+            for i in self.drive.idx:
+                m.dof_armature[self.vadr[i]] = DRIVE_LINK_ARMATURE  # the rotor's inertia is the drive's J now
+                a = self.act_id[i]  # the spring's torque reaches the link unclamped (the clamp is on the rotor's PD)
+                m.actuator_ctrlrange[a] = m.actuator_forcerange[a] = (-1e4, 1e4)
+                m.jnt_actfrcrange[m.actuator_trnid[a, 0]] = (-1e4, 1e4)
+            # the joint targets reach the motors this many physics steps late (a delay line, as GOLEM's sim's)
+            self.drive_delay = int(round(float(drive.get("delay_ms", 0.0)) / 1000 / m.opt.timestep))
+        self._drive_placed, self._drive_line = False, None
         body = lambda n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n)  # noqa: E731
         self.pelvis = body("pelvis")
         self.wrists = [body("left_wrist_yaw_link"), body("right_wrist_yaw_link")]
@@ -344,9 +361,12 @@ class MarlMujoco:
 
     # -- state
     def reset(self, rng: np.random.Generator):
-        """On the ground near the default pose, nearly still, from a fresh episode (start_episode)."""
+        """On the ground near the default pose, nearly still, from a fresh episode (start_episode). With the drive, its
+        rotors are placed where the links are at the next physics step (whatever the caller sets the joints to first),
+        and its delay line starts over."""
         m, d = self.m, self.d
         self.rng = rng
+        self._drive_placed, self._drive_line = False, None
         mujoco.mj_resetData(m, d)
         d.qpos[self.qadr] = self.default + rng.uniform(-0.05, 0.05, len(ALL_NAMES))
         d.qvel[self.vadr] = rng.uniform(-0.1, 0.1, len(ALL_NAMES))
@@ -596,9 +616,23 @@ class MarlMujoco:
             R = R @ (rz @ ry @ rx)
         return self._gyro.copy(), R.T @ np.array([0.0, 0.0, -1.0])
 
+    def reported_q(self) -> np.ndarray:
+        """The joint angles the encoders read: the links', the rotors' on the drive's joints."""
+        q = self.d.qpos[self.qadr].copy()
+        if self._drive_placed:
+            q[self.drive.idx] = self.drive.th
+        return q
+
+    def reported_qd(self) -> np.ndarray:
+        """The joint velocities before the drivers' low-pass: the links', the rotors' on the drive's joints."""
+        qd = self.d.qvel[self.vadr].copy()
+        if self._drive_placed:
+            qd[self.drive.idx] = self.drive.thd
+        return qd
+
     def measured_q(self) -> np.ndarray:
         """The joint angles the policy and the torque bound see (a subclass adds encoder offsets)."""
-        return self.d.qpos[self.qadr].copy()
+        return self.reported_q()
 
     def set_dq_lowpass(self, spec: dict | None):
         """Low-pass the reported velocity of spec["joints"] (name patterns) at spec["cutoff_hz"] (GyroLowpass, sampled
@@ -612,21 +646,53 @@ class MarlMujoco:
     def _sample_dq(self):
         """One physics substep's sample into the velocity low-pass."""
         if self.dq_lowpass is not None:
-            self._dq_filtered = self.dq_lowpass(self.d.qvel[self.vadr][self.dq_lowpass_idx], self.m.opt.timestep)
+            self._dq_filtered = self.dq_lowpass(self.reported_qd()[self.dq_lowpass_idx], self.m.opt.timestep)
 
     def measured_dq(self) -> np.ndarray:
         """The joint velocities the policy sees: the low-passed ones at the filter's output (a subclass adds
         LowState's lag)."""
-        qd = self.d.qvel[self.vadr].copy()
+        qd = self.reported_qd()
         if self.dq_lowpass is not None:
             if self._dq_filtered is None:
                 self._sample_dq()
             qd[self.dq_lowpass_idx] = self._dq_filtered
         return qd
 
+    def pd_gains(self):
+        """The motors' kp, kd, torque limit and encoder offset (a subclass scales them)."""
+        return self.kp, self.kd, self.effort, np.zeros(len(ALL_NAMES))
+
+    def motor_q(self) -> np.ndarray:
+        """The joint angles the motors' own PD acts on (a subclass adds encoder offsets)."""
+        return self.reported_q()
+
     def pd_torque(self, target):
-        q, qd = self.d.qpos[self.qadr], self.d.qvel[self.vadr]
-        return np.clip(self.kp * (target - q) - self.kd * qd, -self.effort, self.effort)
+        """The motors' PD torque on what their encoders read (the rotors on the drive's joints)."""
+        kp, kd, effort, _ = self.pd_gains()
+        return np.clip(kp * (target - self.motor_q()) - kd * self.reported_qd(), -effort, effort)
+
+    def actuate(self, target) -> np.ndarray:
+        """One physics step's joint torques: the PD's; on the drive's joints its springs' (advancing its rotors, placed
+        where the links are at the first step after a reset)."""
+        if self.drive is not None and not self._drive_placed:
+            self.drive.reset(self.d.qpos[self.qadr], self.d.qvel[self.vadr])
+            self._drive_placed = True
+        tau = self.pd_torque(target)
+        if self.drive is not None:
+            kp, kd, effort, enc = self.pd_gains()
+            tau[self.drive.idx] = self.drive.step(target, self.d.qpos[self.qadr], self.d.qvel[self.vadr], kp, kd, effort,
+                                                  enc, self.m.opt.timestep)
+        return tau
+
+    def delayed_target(self) -> np.ndarray:
+        """The joint targets the motors act on this physics step: the drive's delay_ms late, else the current ones."""
+        if self.drive is None or not self.drive_delay:
+            return self.applied
+        if self._drive_line is None:
+            self._drive_line = collections.deque([self.applied.copy()] * (self.drive_delay + 1),
+                                                 maxlen=self.drive_delay + 1)
+        self._drive_line.append(self.applied.copy())
+        return self._drive_line[0]
 
     def _bounded(self, target: np.ndarray, idx: np.ndarray) -> np.ndarray:
         """The joints' targets inside the position bounds, then inside the torque bound: the deploy's, the nominal
@@ -742,12 +808,14 @@ class MarlMujoco:
         return -tau.numpy().reshape(-1) / self.kp[self.up_idx]
 
     def physics_step(self):
+        target = self.applied
         for _ in range(self.substeps):
-            self.d.ctrl[self.act_id] = self.pd_torque(self.applied)
+            target = self.delayed_target()
+            self.d.ctrl[self.act_id] = self.actuate(target)
             mujoco.mj_step(self.m, self.d)  # pinned: the weld holds the pelvis (setting its qpos back too twisted the torso)
             self._gyro = self.gyro_lowpass(self._raw_gyro(), self.m.opt.timestep)
             self._sample_dq()
-        self.last_tau = self.pd_torque(self.applied)
+        self.last_tau = self.pd_torque(target)
 
     # -- the velocity command and the gait clock
     def observed_cmd(self) -> np.ndarray:
