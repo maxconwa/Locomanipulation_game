@@ -32,7 +32,9 @@ HOLD_S = 2.0      # s: the goal's last part, scored as the hold
 END_S = 0.25      # s: the end error's averaging window
 SMOOTH_S = 0.1    # s: the moving average that splits vibration (faster) from wobble (slower)
 REACH_POS = 0.05  # m: the time-to-reach threshold
-REACH_TOLS = {"5cm_20deg": (0.05, 0.35), "5mm_5deg": (0.005, math.radians(5.0)), "1mm_5deg": (0.001, math.radians(5.0))}
+REACH_TOLS = {"5cm_20deg": (0.05, 0.35), "5mm_5deg": (0.005, math.radians(5.0)), "1mm_5deg": (0.001, math.radians(5.0)),
+              "15mm_0p1rad": (0.015, 0.1)}  # 15 mm / 0.1 rad: lmg_deploy's GoalJudge tolerance (held 1 s here, 0.5 s there)
+SETTLE_TOL = (0.015, 0.1)  # m, rad: the settle time's band (both wrists inside it from then to the goal's end)
 REACH_HOLD_S = 1.0
 TARGET_END_MM, TARGET_END_DEG = 4.0, 5.0  # the success criteria
 WALK_LEAD_S = 1.0  # s a walking goal's velocity command is held before the goal is drawn (two command time constants)
@@ -94,6 +96,15 @@ def compute(err: np.ndarray, rot_t: np.ndarray, pos: np.ndarray, qd: np.ndarray,
         inside = ((err < pos_tol) & (rot_t < rot_tol)).all(axis=-1)
         run = np.apply_along_axis(lambda v: np.convolve(v, np.ones(held), mode="valid").max(), 2, inside.astype(float))
         reached_at[name] = (run >= held) & keep
+    # the settle time: from the goal's start until both wrists stay inside SETTLE_TOL to its end (NaN: not settled)
+    inside = ((err < SETTLE_TOL[0]) & (rot_t < SETTLE_TOL[1])).all(axis=-1)
+    settle_t = np.full((N, G), np.nan)
+    for e in range(N):
+        for g in range(G):
+            if inside[e, g, -1]:
+                out = np.nonzero(~inside[e, g])[0]
+                settle_t[e, g] = (out[-1] + 1) * dt if len(out) else 0.0
+    settle_t = settle_t[keep]
     rot_end = rot_t[:, :, -end:].mean(2)[keep]
     per = {k: v[keep] for k, v in per.items()}
     reach_t = reach_t[keep]
@@ -113,7 +124,10 @@ def compute(err: np.ndarray, rot_t: np.ndarray, pos: np.ndarray, qd: np.ndarray,
             "reach_share": mean(np.isfinite(reach_t).astype(float)),
             # every goal's flag at each tolerance (env-major; a goal with a fall: False): the per-goal records
             "per_goal_reached": {name: v.ravel().tolist() for name, v in reached_at.items()},
-            "time_to_reach_median": float(np.nanmedian(reach_t)) if np.isfinite(reach_t).any() else float("nan")}
+            "time_to_reach_median": float(np.nanmedian(reach_t)) if np.isfinite(reach_t).any() else float("nan"),
+            "settle_tol": list(SETTLE_TOL), "settled_share": mean(np.isfinite(settle_t).astype(float)),
+            "time_to_settle_median": float(np.nanmedian(settle_t)) if np.isfinite(settle_t).any() else float("nan"),
+            "time_to_settle_p90": float(np.nanpercentile(settle_t, 90)) if np.isfinite(settle_t).any() else float("nan")}
 
 
 def legs_tracking(cmd: np.ndarray, vel: np.ndarray, fell: np.ndarray, dt: float, gait_period: float) -> dict:

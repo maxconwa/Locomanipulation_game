@@ -342,6 +342,48 @@ def nearest_pool_row(pool, arm: int, goal: np.ndarray, rot_weight: float) -> np.
     return joints[int(np.argmin(d))]
 
 
+def send_goal(sim, goal: dict, pool, rot_weight: float, last_poses):
+    """Send one goal to the sim's arm command as lmg_deploy does (module doc): a pelvis-frame goal (the real skills')
+    kept in the stance frame from now on, an arm not in it keeping its command; the joint solution seeded from the
+    goal pool's nearest rows (pool: a runner.GoalPool) or, pool None, warm from the current one with the multi-start
+    fallback. Returns (the goal with its stance-frame poses, the seeding used, the poses for the next call's
+    last_poses)."""
+    from evals.mujoco.sim import apply, relative, yaw_only
+    current = np.asarray(sim.seed_q, float).copy()
+    if goal.get("frame") == "pelvis":
+        p_, q_ = sim.root()
+        stance = (sim.stance_pos(), yaw_only(q_))
+        poses = sim.goal_v.copy()
+        for a_ in goal["arms"]:
+            poses[a_] = relative(*stance, apply(p_, q_, goal["poses"][a_]))
+        goal = dict(goal, poses=poses)
+    if pool is not None:
+        poses = np.asarray(goal["poses"], float)
+        targeted = (list(goal["arms"]) if "arms" in goal else
+                    [a_ for a_ in range(2) if last_poses is None or not np.allclose(poses[a_], last_poses[a_])])
+        start = current.copy()
+        if targeted:
+            unit = lambda x: np.r_[x[:3], x[3:] / np.linalg.norm(x[3:])]  # noqa: E731
+            rows = [nearest_pool_row(pool, a_, unit(poses[a_]), rot_weight) for a_ in targeted]
+            for a_, row in zip(targeted, rows):
+                start[1 + 7 * a_:8 + 7 * a_] = row[1:]
+            start[0] = float(np.mean([row[0] for row in rows]))
+        sim.set_arm_goal(poses, start)
+        solve = "pool:" + "".join("LR"[a_] for a_ in targeted)
+    else:
+        sim.set_arm_goal(goal["poses"], current)
+        solve = "warm"
+    last_poses = np.asarray(goal["poses"], float)
+    if pool is None and sim.seed_error > IK_FALLBACK_M:
+        warm = (sim.seed_q.copy(), sim.seed_error)
+        sim.set_arm_goal(goal["poses"], None)
+        solve = "multistart"
+        if sim.seed_error > warm[1]:  # keep the better of the two
+            sim.set_arm_goal(goal["poses"], current)
+            solve = "warm"
+    return goal, solve, last_poses
+
+
 def job(spec):
     """One episode: a reset, then every goal of the sequence in turn. Returns its per-goal records."""
     import torch
@@ -366,7 +408,6 @@ def job(spec):
         goals = skill_goals(goals_src, real["runs"][e], real["controller"], offsets, real["all_goals"],
                             real["assumed_quat"])
     goals = (lead_goals() if lead else []) + goals
-    from evals.mujoco.sim import apply, relative, yaw_only
     from evals.mujoco.sim import ALL_NAMES
     ankles = [ALL_NAMES.index(n) for n in ("left_ankle_roll_joint", "right_ankle_roll_joint")]
     lim = settings["target_limits"]
@@ -391,41 +432,8 @@ def job(spec):
             records.append({"name": goal["name"], "group": group, "hold_s": goal["hold_s"], "fell": True, "steps": 0,
                             "skipped": True, **{f"reached_{c}": False for c in REACH_CRITERIA}})
             continue
-        current = np.asarray(sim.seed_q, float).copy()
-        if goal.get("frame") == "pelvis":
-            # lmg_deploy's request_arm_goal: the targeted arms' poses (pelvis frame now) kept in the stance frame;
-            # the others keep their command
-            p_, q_ = sim.root()
-            stance = (sim.stance_pos(), yaw_only(q_))
-            poses = sim.goal_v.copy()
-            for a_ in goal["arms"]:
-                poses[a_] = relative(*stance, apply(p_, q_, goal["poses"][a_]))
-            goal = dict(goal, poses=poses)
+        goal, solve, last_poses = send_goal(sim, goal, pool, rot_weight, last_poses)
         scored = goal.get("arms", arms)
-        if pool is not None:
-            poses = np.asarray(goal["poses"], float)
-            targeted = (list(goal["arms"]) if "arms" in goal else
-                        [a_ for a_ in range(2) if last_poses is None or not np.allclose(poses[a_], last_poses[a_])])
-            start = current.copy()
-            if targeted:
-                unit = lambda x: np.r_[x[:3], x[3:] / np.linalg.norm(x[3:])]  # noqa: E731
-                rows = [nearest_pool_row(pool, a_, unit(poses[a_]), rot_weight) for a_ in targeted]
-                for a_, row in zip(targeted, rows):
-                    start[1 + 7 * a_:8 + 7 * a_] = row[1:]
-                start[0] = float(np.mean([row[0] for row in rows]))
-            sim.set_arm_goal(poses, start)
-            solve = "pool:" + "".join("LR"[a_] for a_ in targeted)
-        else:
-            sim.set_arm_goal(goal["poses"], current)
-            solve = "warm"
-        last_poses = np.asarray(goal["poses"], float)
-        if pool is None and sim.seed_error > IK_FALLBACK_M:
-            warm = (sim.seed_q.copy(), sim.seed_error)
-            sim.set_arm_goal(goal["poses"], None)
-            solve = "multistart"
-            if sim.seed_error > warm[1]:  # keep the better of the two
-                sim.set_arm_goal(goal["poses"], current)
-                solve = "warm"
         ik_at_set = sim.seed_error
         obs = sim.observations()
         reactive = real is not None and real["timing"] == "reactive" and "timeout_s" in goal
