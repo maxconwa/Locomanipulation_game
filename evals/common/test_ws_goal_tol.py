@@ -1,8 +1,9 @@
 """CPU checks (no simulator) of the warm start's goal window (ArmTargetsCommandCfg.warm_start_goal_torso_tol). While the
 torso is held, arm goals come only from pool rows whose stored torso angle is within warm_start_goal_torso_tol of the
-default. The window widens with the torso's range over the ramp and covers every row once the range is full, or with
-the tolerance <= 0. An arm with no row in the window keeps all of its rows, and the pairs draw_torso_pairs makes from
-the window stay inside it.
+default, and (warm_start_goal_cone_deg / warm_start_goal_box) whose wrist orientation is inside P14's cones and whose
+wrist position is inside P14's box. The window, the cones and the box widen with the torso's range over the ramp and
+cover every row once the range is full (the window also with the tolerance <= 0). An arm with no row in the window
+keeps all of its rows, and the pairs draw_torso_pairs makes from the window stay inside it.
 
     python -m pytest evals/common/test_ws_goal_tol.py -q        (or: python evals/common/test_ws_goal_tol.py)
 
@@ -93,6 +94,53 @@ def test_drawn_pairs_stay_in_the_window():
         for a in range(2):
             angle = dict(zip(rows[a].tolist(), torso[a].tolist()))
             assert all(abs(angle[i] - DEFAULT) <= tol + 1e-7 for i in drawn[a].flatten().tolist())
+
+
+def _rot(yaw_deg, pitch_deg, roll_deg):
+    """Rotation matrix: yaw about z, then pitch about y (positive: approach axis down), then roll about x."""
+    y, p, r = (torch.deg2rad(torch.tensor(float(v))) for v in (yaw_deg, pitch_deg, roll_deg))
+    Rz = torch.tensor([[torch.cos(y), -torch.sin(y), 0.0], [torch.sin(y), torch.cos(y), 0.0], [0.0, 0.0, 1.0]])
+    Ry = torch.tensor([[torch.cos(p), 0.0, torch.sin(p)], [0.0, 1.0, 0.0], [-torch.sin(p), 0.0, torch.cos(p)]])
+    Rx = torch.tensor([[1.0, 0.0, 0.0], [0.0, torch.cos(r), -torch.sin(r)], [0.0, torch.sin(r), torch.cos(r)]])
+    return Rz @ Ry @ Rx
+
+
+def test_goal_angles():
+    rot = torch.stack([_rot(0, 0, 0), _rot(30, 0, 0), _rot(0, 40, 0), _rot(0, 0, 90), _rot(0, 0, 180)])
+    approach, up = W.goal_angles(rot)
+    assert torch.allclose(approach, torch.tensor([0.0, 30.0, 40.0, 0.0, 0.0]), atol=1e-3)
+    assert torch.allclose(up, torch.tensor([0.0, 0.0, 40.0, 90.0, 180.0]), atol=1e-3)
+
+
+BOX = ((0.10, 0.55), (0.0, 0.65), (0.05, 0.85))
+
+
+def test_cone_and_box_through_the_warm_start_and_ramp():
+    approach = torch.tensor([10.0, 44.0, 50.0, 10.0, 10.0, 120.0])
+    up = torch.tensor([10.0, 10.0, 10.0, 46.0, 10.0, 10.0])
+    pos = torch.tensor([[0.3, 0.3, 0.4]] * 4 + [[0.0, 0.3, 0.4], [0.3, 0.3, 0.4]])  # row 4: x behind the box
+    m = W.warm_start_row_mask(approach, up, pos, 0.0, 45.0, BOX)
+    assert m.tolist() == [True, True, False, False, False, False]
+    assert W.warm_start_row_mask(approach, up, pos, 0.0, 45.0, None).tolist() == [True, True, False, False, True, False]
+    assert W.warm_start_row_mask(approach, up, pos, 0.0, 0.0, BOX).tolist() == [True, True, True, True, False, True]
+    sizes = [int(W.warm_start_row_mask(approach, up, pos, s, 45.0, BOX).sum()) for s in (0.0, 0.1, 0.5, 0.9)]
+    assert all(b >= a for a, b in zip(sizes, sizes[1:])) and sizes[-1] == 6
+    for s in (1.0, 1.5):
+        assert W.warm_start_row_mask(approach, up, pos, s, 45.0, BOX) is None
+    assert W.warm_start_row_mask(approach, up, pos, 0.0, 0.0, None) is None
+
+
+def test_filter_rows_keeps_order_and_falls_back():
+    rows = [torch.tensor([4, 0, 2, 3]), torch.tensor([1, 3])]
+    torso = [torch.tensor([-0.3, -0.1, 0.0, 0.2]), torch.tensor([0.0, 0.1])]
+    masks = [torch.tensor([True, False, True, False, True]), torch.tensor([True, True, False, False])]
+    out_rows, out_torso = W.filter_rows(rows, torso, masks)
+    assert out_rows[0].tolist() == [4, 0, 2]  # in order
+    assert torch.allclose(out_torso[0], torch.tensor([-0.3, -0.1, 0.0]))
+    assert out_rows[1].tolist() == [1] and torch.allclose(out_torso[1], torch.tensor([0.0]))
+    none_kept = [torch.zeros(5, dtype=torch.bool), None]
+    out_rows, _ = W.filter_rows(rows, torso, none_kept)
+    assert torch.equal(out_rows[0], rows[0]) and torch.equal(out_rows[1], rows[1])
 
 
 if __name__ == "__main__":

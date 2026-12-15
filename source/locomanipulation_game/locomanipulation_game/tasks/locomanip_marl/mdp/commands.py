@@ -35,7 +35,8 @@ from ..terrain import ground_height
 from .heading_hold import heading_error, heading_hold_active
 from .arm_kinematics import ArmKinematics, draw_torso_pairs, matrix_from_quat, rotation_error, sort_by_torso
 from .legs_rewards import standing_command
-from .warm_start_ramp import goal_ramp as _goal_ramp, goal_torso_tol, torso_bounds, torso_window
+from .warm_start_ramp import (filter_rows, goal_angles, goal_ramp as _goal_ramp, goal_torso_tol, torso_bounds,
+                              torso_window, warm_start_row_mask)
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -620,6 +621,12 @@ class ArmTargetsCommand(CommandTerm):
         self._drops = torch.as_tensor(pool["drops"], dtype=torch.float32, device=self.device)
         # (level, rows per arm sorted by their torso angle, those angles, allowed drop bits)
         self._eligible: tuple[int, list[torch.Tensor], list[torch.Tensor], int] | None = None
+        # per arm: the rows' approach and wrist-up angles (deg) and wrist positions (right arm's y mirrored), for the
+        # warm start's cone and box (warm_start_goal_cone_deg, warm_start_goal_box)
+        self._pool_angles = [goal_angles(matrix_from_quat(p[:, 3:])) for p in self._pool_poses]
+        self._pool_pos_mirrored = [p[:, :3] * p.new_tensor([1.0, 1.0 if a == 0 else -1.0, 1.0])
+                                   for a, p in enumerate(self._pool_poses)]
+        self._ws_masks: tuple[int, list[torch.Tensor | None]] | None = None
 
     def __str__(self) -> str:
         cfg = self.cfg
@@ -719,6 +726,9 @@ class ArmTargetsCommand(CommandTerm):
         extras["drawn_held_share"] = self.drawn_counts["held"] / max(self.drawn_counts["pool"], 1)
         tol = self._goal_torso_tol()
         extras["goal_torso_tol"] = math.pi if tol is None else tol
+        masks = self._warm_start_masks()
+        extras["goal_cone_box_share"] = (sum(float(m.float().mean()) for m in masks) / len(masks)
+                                         if all(m is not None for m in masks) else 1.0)
         self.segment_ok[ids] = False  # an episode's first goal is a fresh draw
         self.invalidate_errors()
         extras.update(super().reset(env_ids))
@@ -1030,6 +1040,8 @@ class ArmTargetsCommand(CommandTerm):
         # with the torso held (or its range still ramping in), only rows reached with the torso near its default
         center = float(self._default_arm_q[0])
         eligible, torso = torso_window(eligible, torso, center, self._goal_torso_tol())
+        # ... and, through the warm start, only rows inside P14's orientation cones and position box (widening alike)
+        eligible, torso = filter_rows(eligible, torso, self._warm_start_masks())
         k = cfg.pair_retries + 1
         rows = draw_torso_pairs(eligible, torso, cfg.pair_torso_tol, (k, m))
         q_pair = self._combine_pool_q(self._pool_joints[0][rows[0]], self._pool_joints[1][rows[1]])
@@ -1115,6 +1127,19 @@ class ArmTargetsCommand(CommandTerm):
         built once at the start with the full ranges): the solve limits, the torso's range scaled about its default
         angle by torso_range_scale (0: held at its default)."""
         return torso_bounds(self._solve_low, self._solve_high, self._default_arm_q[0], self.torso_range_scale)
+
+    def _warm_start_masks(self) -> list[torch.Tensor | None]:
+        """Per arm, the pool rows inside the warm start's orientation cone and position box at torso_range_scale
+        (None: every row); recomputed when the scale moves by 1 %."""
+        cfg = self.cfg
+        scale = self.torso_range_scale
+        key = min(int(scale * 100), 100)
+        if self._ws_masks is None or self._ws_masks[0] != key:
+            masks = [warm_start_row_mask(appr, up, pos, key / 100, cfg.warm_start_goal_cone_deg,
+                                         cfg.warm_start_goal_box)
+                     for (appr, up), pos in zip(self._pool_angles, self._pool_pos_mirrored)]
+            self._ws_masks = (key, masks)
+        return self._ws_masks[1]
 
     def _goal_torso_tol(self) -> float | None:
         """The largest stored torso angle (from the default) of the pool rows a goal is drawn from now
@@ -1273,6 +1298,17 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     base controller missed those by up to ~0.3 m, reaching far and low through the warm start. Rows within 0.02 rad are
     about half of the pool, all reached within 1 cm / 5 deg with the torso held. <= 0: every row. Logged:
     Metrics/arm_targets/drawn_held_share (pool draws within this), goal_torso_tol (rad; pi: every row)."""
+    warm_start_goal_cone_deg: float = 45.0
+    """While the torso's range is reduced (as warm_start_goal_torso_tol), goals are drawn only from pool rows whose
+    approach axis (wrist +x) is within this of forward and whose wrist +z is within it of up (deg): P14's
+    approach_cone_deg / wrist_up_cone_deg, the paper recipe that left the warm start at 46.5k. Widens to 180 with
+    torso_range_scale. The unified pool's orientations (pitch -45..89, heading +-90, roll +-180 deg) swing the arms
+    through ~3x P14's goal orientation error between goals; within 45 deg are ~8 % of the rows held at the torso's
+    default (~2.3k per arm). <= 0: no cone. Logged: Metrics/arm_targets/goal_cone_box_share (share of the pool open)."""
+    warm_start_goal_box: tuple | None = ((0.10, 0.55), (0.0, 0.65), (0.05, 0.85))
+    """Like warm_start_goal_cone_deg, on its own: the wrist positions ((x0, x1), (y0, y1), (z0, z1), m, stance frame,
+    left arm; the right arm's y mirrored) a warm-start goal may have: P14's goal_box at its first curriculum level. Each
+    bound widens toward +-2 m with torso_range_scale. None: no box."""
     arm_goal_ramp_start: float = 0.1
     arm_goal_ramp_steps: int = 20000
     """Policy steps (200 s at 100 Hz): after the warm start the arms' residual ramps from 0 to its full gain over

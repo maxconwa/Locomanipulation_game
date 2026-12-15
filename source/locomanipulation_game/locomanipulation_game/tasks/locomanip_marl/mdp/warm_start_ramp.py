@@ -59,3 +59,45 @@ def torso_window(rows: list[torch.Tensor], torso: list[torch.Tensor], center: fl
         out_rows.append(r)
         out_torso.append(t)
     return out_rows, out_torso
+
+
+def goal_angles(rot: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Wrist rotation matrices (..., 3, 3), stance frame -> (deg) the approach axis' (wrist +x) angle from forward and
+    the wrist +z axis' angle from up: P14's approach_cone_deg / wrist_up_cone_deg measures."""
+    approach = torch.rad2deg(torch.acos(rot[..., 0, 0].clamp(-1.0, 1.0)))
+    up = torch.rad2deg(torch.acos(rot[..., 2, 2].clamp(-1.0, 1.0)))
+    return approach, up
+
+
+def warm_start_row_mask(approach: torch.Tensor, up: torch.Tensor, pos: torch.Tensor, scale: float, cone_deg: float,
+                        box) -> torch.Tensor | None:
+    """One arm's pool rows a goal may be drawn from now (ArmTargetsCommandCfg.warm_start_goal_cone_deg / _box): the
+    approach and wrist-up angles (deg) within cone_deg, widening to 180 with scale, and the wrist position pos (n, 3;
+    the right arm's y mirrored) inside box ((x0, x1), (y0, y1), (z0, z1), m), each bound widening toward +-2 m with
+    scale. None (every row) once scale >= 1, or with neither restriction (cone_deg <= 0, box None)."""
+    if scale >= 1.0 or (cone_deg <= 0.0 and box is None):
+        return None
+    s = max(float(scale), 0.0)
+    mask = torch.ones(len(approach), dtype=torch.bool, device=approach.device)
+    if cone_deg > 0.0:
+        cone = cone_deg + s * (180.0 - cone_deg)
+        mask &= (approach <= cone) & (up <= cone)
+    if box is not None:
+        for i, (low, high) in enumerate(box):
+            mask &= (pos[:, i] >= low - s * (low + 2.0)) & (pos[:, i] <= high + s * (2.0 - high))
+    return mask
+
+
+def filter_rows(rows: list[torch.Tensor], torso: list[torch.Tensor],
+                masks: list[torch.Tensor | None]) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
+    """Per arm, the rows (torso-sorted, with their angles) the mask (over the arm's whole pool) keeps, in order; an arm
+    whose mask keeps none of them (or None) keeps all."""
+    out_rows, out_torso = [], []
+    for r, t, m in zip(rows, torso, masks):
+        if m is not None:
+            keep = m[r]
+            if keep.any():
+                r, t = r[keep], t[keep]
+        out_rows.append(r)
+        out_torso.append(t)
+    return out_rows, out_torso
