@@ -35,8 +35,8 @@ from ..terrain import ground_height
 from .heading_hold import heading_error, heading_hold_active
 from .arm_kinematics import ArmKinematics, draw_torso_pairs, matrix_from_quat, rotation_error, sort_by_torso
 from .legs_rewards import standing_command
-from .warm_start_ramp import (filter_rows, goal_angles, goal_ramp as _goal_ramp, goal_torso_tol, torso_bounds,
-                              torso_window, warm_start_row_mask)
+from .warm_start_ramp import (filter_rows, goal_angles, goal_ramp as _goal_ramp, goal_select_scale, goal_torso_tol,
+                              torso_bounds, torso_window, warm_start_row_mask)
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -1129,10 +1129,10 @@ class ArmTargetsCommand(CommandTerm):
         return torso_bounds(self._solve_low, self._solve_high, self._default_arm_q[0], self.torso_range_scale)
 
     def _warm_start_masks(self) -> list[torch.Tensor | None]:
-        """Per arm, the pool rows inside the warm start's orientation cone and position box at torso_range_scale
+        """Per arm, the pool rows inside the warm start's orientation cone and position box at goal_select_scale
         (None: every row); recomputed when the scale moves by 1 %."""
         cfg = self.cfg
-        scale = self.torso_range_scale
+        scale = self.goal_select_scale
         key = min(int(scale * 100), 100)
         if self._ws_masks is None or self._ws_masks[0] != key:
             masks = [warm_start_row_mask(appr, up, pos, key / 100, cfg.warm_start_goal_cone_deg,
@@ -1143,8 +1143,8 @@ class ArmTargetsCommand(CommandTerm):
 
     def _goal_torso_tol(self) -> float | None:
         """The largest stored torso angle (from the default) of the pool rows a goal is drawn from now
-        (cfg.warm_start_goal_torso_tol, widening with torso_range_scale); None: every row."""
-        return goal_torso_tol(self.cfg.warm_start_goal_torso_tol, self.torso_range_scale, float(self._solve_low[0]),
+        (cfg.warm_start_goal_torso_tol, widening with goal_select_scale); None: every row."""
+        return goal_torso_tol(self.cfg.warm_start_goal_torso_tol, self.goal_select_scale, float(self._solve_low[0]),
                               float(self._solve_high[0]), float(self._default_arm_q[0]))
 
     @property
@@ -1153,6 +1153,12 @@ class ArmTargetsCommand(CommandTerm):
         pose-error integral on the torso alike): goal_ramp with cfg.warm_start_torso_hold (0 through the warm start,
         then 0 -> 1 over arm_goal_ramp_steps; 1 outside training and after a resume past the ramp), else 1."""
         return self.goal_ramp if self.cfg.warm_start_torso_hold else 1.0
+
+    @property
+    def goal_select_scale(self) -> float:
+        """The scale the warm start's goal window, cone and box are at (_goal_torso_tol, _warm_start_masks):
+        torso_range_scale, or 0 for good with cfg.warm_start_goals_frozen."""
+        return goal_select_scale(self.torso_range_scale, self.cfg.warm_start_goals_frozen)
 
     @property
     def goals_drawn(self) -> bool:
@@ -1309,6 +1315,11 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """Like warm_start_goal_cone_deg, on its own: the wrist positions ((x0, x1), (y0, y1), (z0, z1), m, stance frame,
     left arm; the right arm's y mirrored) a warm-start goal may have: P14's goal_box at its first curriculum level. Each
     bound widens toward +-2 m with torso_range_scale. None: no box."""
+    warm_start_goals_frozen: bool = False
+    """Keep the warm start's goal set after it: goals only from the rows inside warm_start_goal_torso_tol,
+    warm_start_goal_cone_deg and warm_start_goal_box at their warm-start size, for the whole run (and in evals rebuilt
+    from it). The torso's range, the arms' residual, the legs' share and action_accel still ramp in. A discriminator:
+    whether the goals' widening after the gate is what the legs fail under (PaperV2d's post-gate collapse)."""
     arm_goal_ramp_start: float = 0.1
     arm_goal_ramp_steps: int = 20000
     """Policy steps (200 s at 100 Hz): after the warm start the arms' residual ramps from 0 to its full gain over

@@ -143,6 +143,24 @@ def test_filter_rows_keeps_order_and_falls_back():
     assert torch.equal(out_rows[0], rows[0]) and torch.equal(out_rows[1], rows[1])
 
 
+def test_frozen_goals_stay_at_the_warm_start_set():
+    """warm_start_goals_frozen: the window, the cone and the box stay at their warm-start size through the ramp and
+    after it, while the torso's range (the scale itself) still widens."""
+    approach = torch.tensor([10.0, 44.0, 50.0, 10.0, 10.0, 120.0])
+    up = torch.tensor([10.0, 10.0, 10.0, 46.0, 10.0, 10.0])
+    pos = torch.tensor([[0.3, 0.3, 0.4]] * 4 + [[0.0, 0.3, 0.4], [0.3, 0.3, 0.4]])
+    held = W.warm_start_row_mask(approach, up, pos, 0.0, 45.0, BOX).tolist()
+    for torso_scale in (0.0, 0.3, 0.99, 1.0, 1.5):
+        assert W.goal_select_scale(torso_scale, False) == torso_scale
+        s = W.goal_select_scale(torso_scale, True)
+        assert s == 0.0
+        assert W.goal_torso_tol(WS_TOL, s, LOW, HIGH, DEFAULT) == WS_TOL
+        assert W.warm_start_row_mask(approach, up, pos, s, 45.0, BOX).tolist() == held
+    # unfrozen, the full range opens every row
+    assert W.goal_torso_tol(WS_TOL, W.goal_select_scale(1.0, False), LOW, HIGH, DEFAULT) is None
+    assert W.warm_start_row_mask(approach, up, pos, W.goal_select_scale(1.0, False), 45.0, BOX) is None
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
