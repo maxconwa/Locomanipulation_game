@@ -61,6 +61,13 @@ def configure_cfg(env_cfg, *, num_envs: int, seed: int, noise_off: bool = False,
         cmd = getattr(env_cfg.commands, term, None)
         if cmd is not None:
             cmd.debug_vis = False
+    # the nominal noise, before noise_off zeroes it: the schema's meta["obs_noise"] records it (wm/obs_noise.py)
+    import copy
+
+    env_cfg._wm_nominal_imu = copy.deepcopy(env_cfg.lowstate_imu)
+    env_cfg._wm_nominal_encoder_offset_rad = copy.deepcopy(env_cfg.encoder_offset_rad)
+    env_cfg._wm_nominal_corruption = {g: bool(getattr(getattr(env_cfg.observations, g), "enable_corruption", False))
+                                      for g in ("legs", "arms", "critic") if hasattr(env_cfg.observations, g)}
     if noise_off:
         set_noise_off(env_cfg)
     env_cfg.sync_derived()
@@ -209,7 +216,8 @@ class CheckpointPolicy:
         return out
 
     def on_done(self, done):
-        self.agent.reset_rnn(done)
+        with torch.inference_mode():  # the LSTM states are inference tensors (act runs under inference_mode)
+            self.agent.reset_rnn(done)
         self.on_noise(done)
 
 

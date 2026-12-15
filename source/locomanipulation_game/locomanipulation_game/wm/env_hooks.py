@@ -424,7 +424,7 @@ class WMRecorder:
             "chunk_keys_extra": ["a_applied", "a_mean", "golem", "glob", "ramp", "h_legs", "c_legs", "h_arms", "c_arms"],
             "golem_margins": [f"{b}/{q}" for b in ("legs", "arms") for q in ("pos_excess", "vel_ratio", "tau_ratio")],
         }
-        return Schema(
+        schema = Schema(
             state_groups=self._groups(self.state_paths),
             xi_groups=self._xi_groups(),
             exo_groups=exo_groups,
@@ -439,6 +439,10 @@ class WMRecorder:
             golem_estop_penalty=float(cfg.golem_estop_penalty),
             meta=meta,
         )
+        from .obs_noise import obs_noise_meta
+
+        schema.meta["obs_noise"] = obs_noise_meta(env, schema)
+        return schema
 
     """
     Hooks.
