@@ -33,6 +33,9 @@ parser.add_argument("--rho_max", type=float, default=None, help="Per-env rho uni
 parser.add_argument("--calm_share", type=float, default=0.0, help="Share of envs with std in [std_min, calm_max].")
 parser.add_argument("--calm_max", type=float, default=0.1)
 parser.add_argument("--warmup", type=int, default=0, help="Steps run before recording starts.")
+parser.add_argument("--curriculum_state", default=None,
+                    help="A run's curriculum/state_<step>.pt: restored as a resume does (cfg.state_checkpoint_path, "
+                         "training's warm start), and held: the warm-start gate never ends, nothing saved.")
 parser.add_argument("--out", default=None, help="Default: no data written (timing / VRAM runs).")
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
@@ -46,7 +49,7 @@ import torch  # noqa: E402
 import locomanipulation_game.tasks  # noqa: E402, F401
 from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 from locomanipulation_game.wm.collect import (CheckpointPolicy, ChunkWriter, RandomPolicy, collect,  # noqa: E402
-                                              configure_cfg)
+                                              configure_cfg, curriculum_report, hold_curriculum_state)
 from locomanipulation_game.wm.env_hooks import WMRecorder  # noqa: E402
 
 CACHE = "/home/max/wm_data/cache"
@@ -68,8 +71,12 @@ def main(env_cfg, agent_cfg: dict):
                   training=args_cli.training, cache_dir=CACHE, device=args_cli.device)  # (the goal pool: never the run's dir)
     if checkpoint:  # evaluation_cfgs' curriculum state; training stays as asked
         env_cfg.training = args_cli.training
+    if args_cli.curriculum_state:
+        hold_curriculum_state(env_cfg, args_cli.curriculum_state)
     raw = gym.make(args_cli.task, cfg=env_cfg)
     env = raw.unwrapped
+    if args_cli.curriculum_state:
+        report = curriculum_report(env, args_cli.curriculum_state)
     if checkpoint:
         from isaaclab_rl.skrl import SkrlVecEnvWrapper
         from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner
@@ -102,6 +109,8 @@ def main(env_cfg, agent_cfg: dict):
             policy.on_done(env.reset_buf.clone().bool())
         rec.enabled = True
     settings = {k: v for k, v in vars(args_cli).items() if isinstance(v, (int, float, str, bool, type(None)))}
+    if args_cli.curriculum_state:
+        settings["curriculum"] = report
     writer = ChunkWriter(args_cli.out, args_cli.chunk_steps, rec.schema, extra={"args": settings}) \
         if args_cli.out else None
     timing = collect(env, policy, rec, args_cli.steps, writer, obs, step_fn=step_fn)
