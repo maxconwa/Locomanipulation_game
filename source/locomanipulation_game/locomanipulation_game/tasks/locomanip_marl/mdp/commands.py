@@ -732,9 +732,7 @@ class ArmTargetsCommand(CommandTerm):
         extras["drawn_held_share"] = self.drawn_counts["held"] / max(self.drawn_counts["pool"], 1)
         tol = self._goal_torso_tol()
         extras["goal_torso_tol"] = math.pi if tol is None else tol
-        masks = self._warm_start_masks()
-        extras["goal_cone_box_share"] = (sum(float(m.float().mean()) for m in masks) / len(masks)
-                                         if all(m is not None for m in masks) else 1.0)
+        extras["goal_cone_box_share"] = self.goal_cone_box_share()
         self.segment_ok[ids] = False  # an episode's first goal is a fresh draw
         self.invalidate_errors()
         extras.update(super().reset(env_ids))
@@ -1146,6 +1144,12 @@ class ArmTargetsCommand(CommandTerm):
                      for (appr, up), pos in zip(self._pool_angles, self._pool_pos_mirrored)]
             self._ws_masks = (key, masks)
         return self._ws_masks[1]
+
+    def goal_cone_box_share(self) -> float:
+        """The share of the pool's rows (mean over the arms) inside the cones and box at goal_select_scale now."""
+        masks = self._warm_start_masks()
+        return (sum(float(m.float().mean()) for m in masks) / len(masks)
+                if all(m is not None for m in masks) else 1.0)
 
     def _goal_torso_tol(self) -> float | None:
         """The largest stored torso angle (from the default) of the pool rows a goal is drawn from now

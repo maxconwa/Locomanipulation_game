@@ -533,7 +533,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
             print(f"[INFO] goal widening at step {self.common_step_counter}: {widening.last},"
                   f" scale {widening.scale:.2f}, baseline {widening.baseline}")
         if judged or "Curriculum/goal_widen_scale" not in self._warm_start_log:  # the log holds the last values
-            for key, value in widening.log(self.step_dt).items():
+            # the goal set the draws use now (Metrics/arm_targets/goal_* are logged at episode resets only)
+            log = dict(widening.log(self.step_dt), **{"Curriculum/goal_select_scale": arm.goal_select_scale,
+                                                      "Curriculum/goal_cone_box_share": arm.goal_cone_box_share()})
+            for key, value in log.items():
                 self._warm_start_log[key] = torch.tensor(value, device=self.device)
 
     @property
