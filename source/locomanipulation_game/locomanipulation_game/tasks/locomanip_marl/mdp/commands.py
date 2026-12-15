@@ -34,6 +34,7 @@ from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
 from ..terrain import ground_height
 from .heading_hold import heading_error, heading_hold_active
 from .arm_kinematics import ArmKinematics, draw_torso_pairs, matrix_from_quat, rotation_error, sort_by_torso
+from .goal_widening import GoalWidening
 from .legs_rewards import standing_command
 from .warm_start_ramp import (filter_rows, goal_angles, goal_ramp as _goal_ramp, goal_select_scale, goal_torso_tol,
                               torso_bounds, torso_window, warm_start_row_mask)
@@ -570,6 +571,9 @@ class ArmTargetsCommand(CommandTerm):
         self._errors_step = -1
         # -- the goal curriculum
         self.level = cfg.curriculum_fixed_level or 1
+        # the goal set's performance-gated widening (cfg.goal_widen; fed by the env each step). Its scale starts at 0;
+        # outside training the env sets it to 1 unless a saved state says otherwise
+        self.widening = GoalWidening(cfg.goal_widen)
         self._cur_n = torch.zeros(4, device=self.device)  # finished goals: all, needs_legs, the rest, standing
         self._cur_hit = torch.zeros(4, device=self.device)
         self._cur_log: dict[str, float] = {}
@@ -675,12 +679,14 @@ class ArmTargetsCommand(CommandTerm):
         """The goal curriculum's progress, 0 at level 1, 1 at the last."""
         return (self.level - 1) / max(self.cfg.curriculum_levels - 1, 1)
 
-    def state_dict(self) -> dict[str, torch.Tensor]:
-        return {"curriculum_level": torch.tensor(self.level)}
+    def state_dict(self) -> dict:
+        return {"curriculum_level": torch.tensor(self.level), "goal_widen": self.widening.state_dict()}
 
     def load_state_dict(self, state: dict):
         if "curriculum_level" in state and not self.cfg.curriculum_fixed_level:
             self.level = min(max(int(state["curriculum_level"]), 1), self.cfg.curriculum_levels)
+        # a state without the widening's (saved before it, or with it off) keeps its scale: 0 while training
+        self.widening.load_state_dict(state.get("goal_widen"))
 
     def true_targets_in_root(self) -> torch.Tensor:
         """True targets in the pelvis frame, (num_envs, num_arms, 7), qw >= 0. Privileged: the critic's."""
@@ -1157,8 +1163,10 @@ class ArmTargetsCommand(CommandTerm):
     @property
     def goal_select_scale(self) -> float:
         """The scale the warm start's goal window, cone and box are at (_goal_torso_tol, _warm_start_masks):
-        torso_range_scale, or 0 for good with cfg.warm_start_goals_frozen."""
-        return goal_select_scale(self.torso_range_scale, self.cfg.warm_start_goals_frozen)
+        torso_range_scale, or 0 for good with cfg.warm_start_goals_frozen; with cfg.goal_widen on, the smaller of
+        torso_range_scale and the widening's scale (never rows that need the torso swung while it is held)."""
+        widen = self.widening.scale if self.cfg.goal_widen.enabled else None
+        return goal_select_scale(self.torso_range_scale, self.cfg.warm_start_goals_frozen, widen)
 
     @property
     def goals_drawn(self) -> bool:
@@ -1263,6 +1271,39 @@ def _frame_marker(prim_path: str, scale: float = 0.1) -> VisualizationMarkersCfg
 
 
 @configclass
+class GoalWidenCfg:
+    """The warm start's goal set widened on the legs' record instead of a clock (goal_widening.py): every window_steps
+    env steps the window's falls and new leg e-stop trips per env step, and the tracking cos, against a baseline
+    measured at the starting scale; up by step while they stay near it, down by back_step once they degrade."""
+
+    enabled: bool = False
+    """Off: the set widens with torso_range_scale (or stays frozen with warm_start_goals_frozen, which wins)."""
+    window_steps: int = 1500
+    """Env steps per window (15 s at 100 Hz; with 4096 envs ~200 falls at PaperV2d's gate-level fall rate)."""
+    step: float = 0.05
+    """Scale added on a window that passes: the cones open 6.75 deg, the torso window ~0.1 rad (prep enters at 0.04,
+    staging's raised arm at 0.26). Full scale takes at least (1 / step) x (1 + skip_windows) windows: 60k steps."""
+    back_step: float = 0.05
+    skip_windows: int = 1
+    """Windows not judged after a move, at the start and after a resume (the goals drawn before turn over first)."""
+    baseline_windows: int = 2
+    """Judged windows at the starting scale whose mean is the baseline (kept for the run, saved with the state)."""
+    trip_ratio: float = 1.5
+    fall_ratio: float = 1.25
+    """Widen only while new leg trips and falls per env step are within these multiples of the baseline's."""
+    back_trip_ratio: float = 2.0
+    back_fall_ratio: float = 1.5
+    """Narrow once either exceeds these multiples (between the two pairs: hold)."""
+    cos_margin: float = 0.03
+    back_cos_margin: float = 0.06
+    """The tracking cos (ModalVelocityCommand.sport_metrics) may sit this far below the baseline's to widen / before
+    it narrows. cos_margin < 0: not judged on cos."""
+    rate_floor: float = 1e-6
+    """Per env step: the least baseline rate the ratios apply to (a baseline of 0 falls)."""
+    max_scale: float = 1.0
+
+
+@configclass
 class ArmTargetsCommandCfg(CommandTermCfg):
     """resampling_time_range is an arm goal's duration."""
 
@@ -1320,6 +1361,10 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     warm_start_goal_cone_deg and warm_start_goal_box at their warm-start size, for the whole run (and in evals rebuilt
     from it). The torso's range, the arms' residual, the legs' share and action_accel still ramp in. A discriminator:
     whether the goals' widening after the gate is what the legs fail under (PaperV2d's post-gate collapse)."""
+    goal_widen: GoalWidenCfg = GoalWidenCfg()
+    """The warm start's goal set widened on the legs' record (GoalWidenCfg.enabled): the set's scale is
+    min(torso_range_scale, the widening's own), which moves only while the legs stay as stable as at its start.
+    Logged: Curriculum/goal_widen_* (scale, the last window's rates per env second and decision, the baseline's)."""
     arm_goal_ramp_start: float = 0.1
     arm_goal_ramp_steps: int = 20000
     """Policy steps (200 s at 100 Hz): after the warm start the arms' residual ramps from 0 to its full gain over

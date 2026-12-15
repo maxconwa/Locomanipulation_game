@@ -61,11 +61,14 @@ def torso_window(rows: list[torch.Tensor], torso: list[torch.Tensor], center: fl
     return out_rows, out_torso
 
 
-def goal_select_scale(torso_scale: float, frozen: bool) -> float:
+def goal_select_scale(torso_scale: float, frozen: bool, widen_scale: float | None = None) -> float:
     """The scale the warm start's goal window, cone and box are drawn at (goal_torso_tol, warm_start_row_mask): the
-    torso's range scale, or with frozen (ArmTargetsCommandCfg.warm_start_goals_frozen) 0, the warm start's own set
-    for good, while the torso's range still widens."""
-    return 0.0 if frozen else float(torso_scale)
+    torso's range scale; with widen_scale (ArmTargetsCommandCfg.goal_widen, goal_widening.py) the smaller of the two,
+    so no row that needs the torso swung while it is held; with frozen (warm_start_goals_frozen, which wins) 0, the
+    warm start's own set for good, while the torso's range still widens."""
+    if frozen:
+        return 0.0
+    return float(torso_scale) if widen_scale is None else min(float(torso_scale), float(widen_scale))
 
 
 def goal_angles(rot: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

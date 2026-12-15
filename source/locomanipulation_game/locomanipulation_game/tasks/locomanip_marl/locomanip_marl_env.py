@@ -135,6 +135,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
 
         self._arm_command = self.command_manager.get_term(ARM_COMMAND)
         self._arm_command.goals_enabled = not self.cfg.training
+        if not self.cfg.training:  # the whole goal set outside training, unless a saved state says otherwise
+            self._arm_command.widening.scale = 1.0
         # the hip-roll drive's rigid share follows the arm goals' ramp: 1 through the warm start (training), its cfg
         # value after the ramp and outside training (cfg.hip_roll_drive.warm_start_rigid; drawn again at each reset)
         self._drive_ramped = self.hip_roll_drive is not None and self.cfg.hip_roll_drive.warm_start_rigid
@@ -261,12 +263,14 @@ class LocoManipMarlEnv(DirectMARLEnv):
         new_trip = self.golem_tripped & ~self._golem_tripped_prev
         self._golem_tripped_prev = self.golem_tripped.clone()
         self.golem_log["Safety/trip_starts"] = new_trip.float().mean()
-        trip_cost = {}
+        trip_cost, new_trips = {}, {}
         for agent, tripped in self.golem_tripped_by.items():
             new = tripped & ~self._golem_tripped_by_prev[agent]
             self._golem_tripped_by_prev[agent] = tripped.clone()
             trip_cost[agent] = self.cfg.golem_estop_penalty * new.float()
             self.golem_log[f"Safety/trip_starts_{agent}"] = new.float().mean()
+            new_trips[agent] = new
+        self._update_goal_widening(new_trips.get("legs"))
         own, track = {}, {}
         for agent, manager in self.reward_managers.items():
             reward = manager.compute(dt=self.step_dt)
@@ -512,6 +516,25 @@ class LocoManipMarlEnv(DirectMARLEnv):
                 self.hip_roll_rigid_prob if self._drive_ramped else self.cfg.hip_roll_drive.rigid_prob,
                 device=self.device)
             self._warm_start_log["Curriculum/hip_roll_rigid_share"] = self.hip_roll_drive.rigid.float().mean()
+
+    def _update_goal_widening(self, new_leg_trips: torch.Tensor | None):
+        """Feed the arm goals' performance-gated widening (ArmTargetsCommandCfg.goal_widen) this step's falls and new
+        leg e-stop trips, once the warm start is over and the arms' residual and action_accel are at full weight (the
+        baseline is then the legs under everything but the wider goals); log its state."""
+        arm = self._arm_command
+        widening = arm.widening
+        if not (widening.enabled and self.cfg.training):
+            return
+        eligible = arm.goals_enabled and arm.goal_ramp >= 1.0 and self.action_accel_scale >= 1.0
+        falls = self.termination_manager.get_term("fell").sum()
+        trips = new_leg_trips.sum() if new_leg_trips is not None else 0
+        judged = widening.observe(falls, trips, self.num_envs, self._sport_metrics.get("cos"), eligible)
+        if judged:
+            print(f"[INFO] goal widening at step {self.common_step_counter}: {widening.last},"
+                  f" scale {widening.scale:.2f}, baseline {widening.baseline}")
+        if judged or "Curriculum/goal_widen_scale" not in self._warm_start_log:  # the log holds the last values
+            for key, value in widening.log(self.step_dt).items():
+                self._warm_start_log[key] = torch.tensor(value, device=self.device)
 
     @property
     def hip_roll_rigid_prob(self) -> float:
