@@ -30,9 +30,16 @@ from .schema import Schema
 _ASSETS = os.environ.get("CL_ASSETS_DIR", "/home/max/Locomanipulation_game/third_party/CL_Assets")
 URDF = os.path.join(_ASSETS, "ros_assets", "h1_2_magpie.urdf")
 LEG_JOINTS = ("hip_yaw", "hip_pitch", "hip_roll", "knee", "ankle_pitch", "ankle_roll")
-# physics/joint_pos columns of each leg's joints (Isaac's breadth-first joint order: left_hip_yaw 0, right_hip_yaw 1,
-# torso 2, left_hip_pitch 3, ...; checked against the arms' targets and against feet_pass's samples on v3)
-LEG_COLS = {"left": (0, 3, 7, 11, 15, 19), "right": (1, 4, 8, 12, 16, 20)}
+# physics/joint_pos's first 27 columns: Isaac's breadth-first joint order of the H1-2 (checked against the arms' targets
+# (correlation >= 0.99), feet_pass's samples (3e-5 m) and the arm action's torque bound (exact) on v3 / v2b)
+ISAAC_JOINTS = ["left_hip_yaw_joint", "right_hip_yaw_joint", "torso_joint", "left_hip_pitch_joint",
+                "right_hip_pitch_joint", "left_shoulder_pitch_joint", "right_shoulder_pitch_joint", "left_hip_roll_joint",
+                "right_hip_roll_joint", "left_shoulder_roll_joint", "right_shoulder_roll_joint", "left_knee_joint",
+                "right_knee_joint", "left_shoulder_yaw_joint", "right_shoulder_yaw_joint", "left_ankle_pitch_joint",
+                "right_ankle_pitch_joint", "left_elbow_joint", "right_elbow_joint", "left_ankle_roll_joint",
+                "right_ankle_roll_joint", "left_wrist_roll_joint", "right_wrist_roll_joint", "left_wrist_pitch_joint",
+                "right_wrist_pitch_joint", "left_wrist_yaw_joint", "right_wrist_yaw_joint"]
+LEG_COLS = {s: tuple(ISAAC_JOINTS.index(f"{s}_{j}_joint") for j in LEG_JOINTS) for s in ("left", "right")}
 
 
 def _qmul(a, b):

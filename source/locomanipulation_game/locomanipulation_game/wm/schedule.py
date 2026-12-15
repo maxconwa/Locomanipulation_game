@@ -183,3 +183,53 @@ def termination_cfg(env_cfg: dict) -> dict:
     fell = (env_cfg.get("terminations") or {}).get("fell") or {}
     params = fell.get("params") or {}
     return {k: v for k, v in params.items() if isinstance(v, (int, float))}
+
+
+def arm_target_cfg(env_cfg: dict, urdf: str | None = None) -> dict:
+    """The arm action's target settings from the env cfg (IKPostureArmActionCfg + the robot's nominal actuators), per
+    upper-body joint in the action's order, for the exact target (model.ExactArmTarget): the residual's leak / gain /
+    clamp, the residual scale, the position bounds (the URDF's hard limits less target_margin, narrowed to joint_limits:
+    actions.position_bounds) and the torque bound's nominal kp / kd / effort and headroom (actions.torque_bounds reads
+    the nominal gains, as the deploy does)."""
+    import math
+    import re
+    import xml.etree.ElementTree as ET
+    from .dls_hint import ArmIKCfg
+    a = env_cfg["actions"]["arm_pos"]
+    names = list(a["joint_names"])
+    pick = lambda table, n: table if not isinstance(table, dict) else next(  # noqa: E731
+        v for p, v in table.items() if re.fullmatch(p, n))
+    acts = env_cfg["scene"]["robot"]["actuators"]
+
+    def actuator(n, field):
+        for act in acts.values():
+            if any(re.fullmatch(p, n) for p in act["joint_names_expr"]):
+                return float(pick(act[field], n))
+        raise KeyError(n)
+    joints = {j.get("name"): j for j in ET.parse(urdf or ArmIKCfg.urdf).getroot().findall("joint")}
+    lim = a.get("joint_limits") or {}
+    lo, hi = [], []
+    for n in names:
+        el = joints[n].find("limit")
+        low, high = float(el.get("lower")) - a["target_margin"], float(el.get("upper")) + a["target_margin"]
+        if n in lim:
+            low, high = max(low, lim[n][0]), min(high, lim[n][1])
+        lo.append(low)
+        hi.append(high)
+    dt = float(env_cfg["sim"]["dt"]) * int(env_cfg["decimation"])
+    return {"names": names, "scale": [float(pick(a["scale"], n)) for n in names], "low": lo, "high": hi,
+            "residual_leak": math.exp(-dt / a["residual_leak_s"]), "residual_integrate_gain": a["residual_integrate_gain"],
+            "residual_clamp": a["residual_clamp"], "residual_gain": a["residual_gain"],
+            "residual_ramp": bool(a["residual_ramp"]), "torque_headroom": a["torque_headroom"],
+            "kp": [actuator(n, "stiffness") for n in names], "kd": [actuator(n, "damping") for n in names],
+            "effort": [actuator(n, "effort_limit") for n in names]}
+
+
+def reward_params(env_cfg: dict) -> dict:
+    """The exact reward terms' parameters from the env cfg (rewards.<body>.<term>.params, the numbers)."""
+    out = {}
+    for body, terms in (env_cfg.get("rewards") or {}).items():
+        for name, term in (terms or {}).items():
+            if isinstance(term, dict) and "params" in term:
+                out[f"{body}/{name}"] = {k: v for k, v in (term["params"] or {}).items() if isinstance(v, (int, float))}
+    return out

@@ -274,7 +274,15 @@ class ExactRewards:
 
     TERMS = ("legs/track_lin_vel_xy", "legs/track_ang_vel_z", "legs/action_accel")
 
-    def __init__(self, schema: Schema):
+    def __init__(self, schema: Schema, params: dict | None = None):
+        """params: the env cfg's reward parameters (schedule.reward_params): with them legs/feet_pass is exact too
+        (feet_pass_cycle: clamp(min(max dx, max -dx) / target, 0, 1) x (|v_x command| >= min_speed), dx the gait-cycle
+        buffer at t+1, the command as of t)."""
+        self.feet = None
+        if params and "legs/feet_pass" in params:
+            self.TERMS = self.TERMS + ("legs/feet_pass",)
+            fp = params["legs/feet_pass"]
+            self.feet = (float(fp["target"]), float(fp["min_speed"]))
         G = {g.name: g for g in schema.state_groups}
         R = {n: i for i, n in enumerate(schema.reward_terms)}
         self.cols = [R[n] for n in self.TERMS]
@@ -287,6 +295,7 @@ class ExactRewards:
                                                                   S(ang + "._samples"), S(ang + "._count"))
         acc = "env.reward_managers[legs]@action_accel._accel."
         self.prev, self.prev2, self.seen = S(acc + "_prev"), S(acc + "_prev2"), S(acc + "_seen")
+        self.feet_buf = S("env.reward_managers[legs]@feet_pass._samples") if self.feet else None
         self.legs = schema.action_dims[schema.meta["possible_agents"][0]] if "legs" not in schema.action_dims \
             else schema.action_dims["legs"]
 
@@ -303,7 +312,61 @@ class ExactRewards:
         a = a_mean[..., :self.legs]
         acc = ((a - 2 * s[..., self.prev:self.prev + self.legs] + s[..., self.prev2:self.prev2 + self.legs]) ** 2).sum(-1)
         r_acc = acc * (s[..., self.seen] >= 2).to(acc.dtype) * std(sched["accel_scale"])
-        return torch.stack([r_lin * self.w[0], r_ang * self.w[1], r_acc * self.w[2]], -1)
+        out = [r_lin * self.w[0], r_ang * self.w[1], r_acc * self.w[2]]
+        if self.feet is not None:
+            dx = s_next[..., self.feet_buf:self.feet_buf + 70]
+            lead = torch.minimum(dx.amax(-1), (-dx).amax(-1))
+            walking = (cmd[..., 0].abs() >= self.feet[1]).to(dx.dtype)
+            out.append((lead / self.feet[0]).clamp(0.0, 1.0) * walking * self.w[3])
+        return torch.stack(out, -1)
+
+
+class ExactArmTarget:
+    """The arm action's (IKPostureArmAction.process_actions at step t) integrated residual and commanded target at t+1,
+    from the state, the arms' action and the arm goals' ramp, with the env cfg's settings (schedule.arm_target_cfg):
+        residual' = residual if frozen else clamp(leak residual + integrate_gain a, +-clamp)
+        target    = clamp(clamp(ik_q' + gravity' + integral' + residual' scale gain ramp, position bounds),
+                          torque bounds at the step's start: q + (kd qd -+ headroom effort) / kp, nominal gains)
+    ik_q', gravity', integral' are the model's predictions (they stay learned); checked on v3 (ramp 1) and v2b (ramp 0)
+    with the true states: 0 error."""
+
+    def __init__(self, schema: Schema, cfg: dict):
+        from .exact_buffers import ISAAC_JOINTS
+        G = {g.name: g for g in schema.state_groups}
+        P = "env.action_manager._terms[arm_pos]."
+        S = lambda n: G[P + n].start  # noqa: E731
+        self.res, self.app, self.ik, self.grav, self.integ, self.frozen = (S("_residual"), S("_applied"), S("_ik_q"),
+                                                                          S("_gravity"), S("_integral"), S("_frozen"))
+        self.groups = [P + "_residual", P + "_applied"]
+        self.cols = torch.cat([torch.arange(G[g].start, G[g].start + 15) for g in self.groups])
+        jp, jv = G["physics/joint_pos"].start, G["physics/joint_vel"].start
+        idx = torch.tensor([ISAAC_JOINTS.index(n) for n in cfg["names"]])
+        self.jp, self.jv = idx + jp, idx + jv
+        agents = schema.meta["possible_agents"]
+        self.a0 = sum(schema.action_dims[u] for u in agents[:agents.index("arms")])
+        self.c = cfg
+        T = lambda k: torch.tensor(cfg[k])  # noqa: E731
+        self.scale, self.low, self.high = T("scale"), T("low"), T("high")
+        h = cfg["torque_headroom"]
+        self.kd_kp, self.tau_kp = T("kd") / T("kp"), h * T("effort") / T("kp")
+
+    def __call__(self, s, s_next, a, ramp):
+        c, dev = self.c, s.device
+        sc, lo, hi, kdkp, taukp = (x.to(dev) for x in (self.scale, self.low, self.high, self.kd_kp, self.tau_kp))
+        a = a[..., self.a0:self.a0 + 15]
+        r0 = s[..., self.res:self.res + 15]
+        stepped = (c["residual_leak"] * r0 + c["residual_integrate_gain"] * a).clamp(-c["residual_clamp"],
+                                                                                     c["residual_clamp"])
+        r1 = torch.where(s[..., self.frozen:self.frozen + 1] > 0.5, r0, stepped)
+        gain = c["residual_gain"] * (ramp if c["residual_ramp"] else 1.0)
+        if torch.is_tensor(gain):
+            gain = gain.reshape(-1, 1)
+        target = (s_next[..., self.ik:self.ik + 15] + s_next[..., self.grav:self.grav + 15]
+                  + s_next[..., self.integ:self.integ + 15] + r1 * sc * gain)
+        bounded = torch.maximum(torch.minimum(target, hi), lo)
+        q, qd = s[..., self.jp.to(dev)], s[..., self.jv.to(dev)]
+        applied = torch.maximum(torch.minimum(bounded, q + kdkp * qd + taukp), q + kdkp * qd - taukp)
+        return torch.cat([r1, applied], -1)
 
 
 class WorldModel(nn.Module):
@@ -340,13 +403,17 @@ class WorldModel(nn.Module):
     #   exact_rewards  legs/track_lin_vel_xy, legs/track_ang_vel_z and legs/action_accel computed (ExactRewards), off
     #               the reward loss; the kernel stds / accel scale come in as forward(sched=...). lin_vel_stds /
     #               ang_vel_stds: the task's kernel std lists (the fit maps a window's recorded stages through them)
+    #               reward_params: the env cfg's term parameters (schedule.reward_params); with them feet_pass too
+    #   exact_arm_target  the arm action's _residual and commanded target _applied at t+1 computed (ExactArmTarget,
+    #               Max's decision B): target = bounds(ik_q + gravity + integral + residual x scale x gain x ramp) on
+    #               the predicted (learned) ik_q / gravity / integral; arm_target: schedule.arm_target_cfg
     #   done_loss   "bce" | "balanced" | "focal" for the termination heads (balanced/focal logits are not calibrated
     #               probabilities: mind the soft survival in imagination)
     DEFAULTS = dict(hidden=(2048, 2048, 2048), bool_hidden=256, reward_hidden=128, done_hidden=128, obs_hidden=512,
                     bf16=False, drop_const=False, in_clip=0.0, xi_dropout=0.0, xi_noise=0.0, bool_loss="bce",
                     done_loss="bce", loss_cap=50.0, linear_skip=False, a_mean=None, golem_head=None, golem_flags=True,
                     golem_scale=50.0, exo_overwrite=True, dls_hint=False, exact_buffers=False, exact_rewards=False,
-                    lin_vel_stds=None, ang_vel_stds=None)
+                    lin_vel_stds=None, ang_vel_stds=None, reward_params=None, exact_arm_target=False, arm_target=None)
 
     def __init__(self, schema: Schema, **cfg):
         super().__init__()
@@ -386,7 +453,11 @@ class WorldModel(nn.Module):
             G = {g.name: g for g in schema.state_groups}
             self.exact_cols = torch.cat([torch.arange(G[n].start, G[n].start + G[n].size) for n in names])
         self.exact_buf = None
-        self.exact_rw = ExactRewards(schema) if self.cfg["exact_rewards"] else None
+        self.exact_rw = ExactRewards(schema, self.cfg["reward_params"]) if self.cfg["exact_rewards"] else None
+        self.exact_arm = ExactArmTarget(schema, self.cfg["arm_target"]) if self.cfg["exact_arm_target"] else None
+        if self.exact_arm is not None:
+            gidx = [i for i, g in enumerate(schema.state_groups) if g.name in self.exact_arm.groups]
+            self.exact_err = self.exact_err | torch.isin(L.err_group, torch.tensor(gidx))
         self.r_keep = torch.ones(len(schema.reward_terms), dtype=torch.bool)
         if self.exact_rw is not None:
             self.r_keep[self.exact_rw.cols] = False
@@ -629,6 +700,9 @@ class WorldModel(nn.Module):
             b1, q1, e1 = self.hint.exact_next(s, s_next, exact_grad, ramp)
             p1 = self.hint.posture_next(s)  # the clamp of the current seed_q (process_actions at step t)
             s_next = s_next.index_copy(-1, self.exact_cols, torch.cat([b1, q1, e1, p1], -1))
+        if self.exact_arm is not None:  # the arm action's residual and target (the learned ik_q / gravity / integral)
+            s_next = s_next.index_copy(-1, self.exact_arm.cols.to(s.device),
+                                       self.exact_arm(s, s_next, a, 1.0 if ramp is None else ramp))
         if self.exact_buf is not None:  # the reward-sample buffers: shift + the new sample from the predicted s_{t+1}
             s_next = s_next.index_copy(-1, self.exact_buf.cols, self.exact_buf.next(s, s_next))
         ow_err = None

@@ -340,3 +340,33 @@ def test_multi_replay():
     one = rb.gather(torch.tensor([[1, 5, 3]]), 2)
     raw = rb.parts[1].gather(torch.tensor([[5, 3]]), 2)
     assert torch.equal(one["s"][..., g.start:g.start + g.size], raw["s"][..., gp.start:gp.start + gp.size])
+
+
+def test_exact_arm_target_and_feet_pass():
+    """exact_arm_target: on true states the arm action's residual and commanded target at t+1 come out exactly from
+    the state, the action and the recorded ramp (v3: ramp 1, v2b: ramp 0); exact feet_pass from the cycle buffer and
+    the command as of t."""
+    import pytest
+    from locomanipulation_game.wm.model import ExactArmTarget, ExactRewards
+    from locomanipulation_game.wm.schedule import arm_target_cfg, load_env_yaml, reward_params
+    env_yaml = "/home/max/wm_data/ckpts/paperv2d_57600/params/env.yaml"
+    v2b = "/home/max/wm_data/phase1_policy_v2b"
+    for data, ramp_expected in ((V3, 1.0), (v2b, 0.0)):
+        if not (os.path.exists(os.path.join(data, "chunk_0006.pt")) and os.path.exists(env_yaml)):
+            pytest.skip("needs the datasets and the PaperV2d run cfg")
+        env_cfg = load_env_yaml(env_yaml)
+        sch = Schema.from_json(open(os.path.join(data, "schema.json")).read())
+        c = torch.load(os.path.join(data, "chunk_0006.pt"), mmap=True, map_location="cpu")
+        live = ~c["reset"][:-1, :256]
+        s0, s1 = c["s"][:-1, :256].float()[live], c["s"][1:, :256].float()[live]
+        a, r = c["a"][:-1, :256].float()[live], c["r"][:-1, :256].float()[live]
+        gn = sch.meta["globals"]
+        ramp = c["glob"][:-1].float().unsqueeze(1).expand(-1, 256, -1)[live][:, gn.index("goal_ramp")]
+        assert torch.all(ramp == ramp_expected)
+        ex = ExactArmTarget(sch, arm_target_cfg(env_cfg))
+        assert (ex(s0, s1, a, ramp) - s1[:, ex.cols]).abs().max() < 1e-5
+        er = ExactRewards(sch, reward_params(env_cfg))
+        assert er.TERMS[-1] == "legs/feet_pass"
+        sched = {"lin_std": 0.5, "ang_std": 1.5, "accel_scale": 1.0}  # not checked here (test_exact_rewards)
+        fp = er(s0, s1, c["a_mean"][:-1, :256].float()[live], sched)[:, -1]
+        assert (fp - r[:, er.cols[-1]]).abs().max() < 1e-5

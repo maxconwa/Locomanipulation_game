@@ -377,10 +377,16 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
     log(f"replay: {rb.size} steps x {rb.n_envs} envs, {rb.nbytes / 2**30:.2f} GB on {rb.storage}, "
         f"{len(rb.starts(cfg.k, 'train'))} train / {len(rb.starts(cfg.k, 'val'))} val windows")
     mcfg = dict(cfg.model)
-    if mcfg.get("exact_rewards") and mcfg.get("lin_vel_stds") is None:  # the task's kernel std lists, from the run cfg
-        from .schedule import load_env_yaml
-        bv = load_env_yaml(cfg.env_yaml)["commands"]["base_velocity"]
-        mcfg.update(lin_vel_stds=list(bv["lin_vel_stds"]), ang_vel_stds=list(bv["ang_vel_stds"]))
+    if mcfg.get("exact_rewards") or mcfg.get("exact_arm_target"):  # the task's settings, from the run cfg
+        from .schedule import arm_target_cfg, load_env_yaml, reward_params
+        env_cfg = load_env_yaml(cfg.env_yaml)
+        bv = env_cfg["commands"]["base_velocity"]
+        if mcfg.get("exact_rewards") and mcfg.get("lin_vel_stds") is None:
+            mcfg.update(lin_vel_stds=list(bv["lin_vel_stds"]), ang_vel_stds=list(bv["ang_vel_stds"]))
+        if mcfg.get("exact_rewards") and mcfg.get("reward_params") is None:
+            mcfg["reward_params"] = reward_params(env_cfg)
+        if mcfg.get("exact_arm_target") and mcfg.get("arm_target") is None:
+            mcfg["arm_target"] = arm_target_cfg(env_cfg)
     model = WorldModel(rb.schema, hidden=tuple(cfg.hidden), bf16=cfg.bf16, **mcfg).to(device)
     fit_normalisers(model, rb, cfg.norm_windows, gen)
     groups = model.param_groups()
