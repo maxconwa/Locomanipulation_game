@@ -52,6 +52,7 @@ class FitCfg:
     eval_every: int = 50             # updates between validation losses in the log
     gpu_budget_gb: float = 4.0       # replay storage on the GPU only below this
     store_half: tuple = ()           # replay keys kept in bf16 (e.g. "o", "h_legs", ...) to halve their memory
+    max_envs: int = 0                # > 0: load only the dataset's first max_envs envs (RAM)
     seed: int = 0
 
 
@@ -189,7 +190,7 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
     os.makedirs(out_dir, exist_ok=True)
     torch.manual_seed(cfg.seed)
     gen = torch.Generator().manual_seed(cfg.seed)
-    rb = rb or Replay.load(data_dir, device, cfg.gpu_budget_gb, tuple(cfg.store_half))
+    rb = rb or Replay.load(data_dir, device, cfg.gpu_budget_gb, tuple(cfg.store_half), max_envs=cfg.max_envs)
     rb.split_envs(cfg.val_frac, cfg.seed)
     log(f"replay: {rb.size} steps x {rb.n_envs} envs, {rb.nbytes / 2**30:.2f} GB on {rb.storage}, "
         f"{len(rb.starts(cfg.k, 'train'))} train / {len(rb.starts(cfg.k, 'val'))} val windows")
