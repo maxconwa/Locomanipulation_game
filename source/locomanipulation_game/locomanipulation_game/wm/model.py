@@ -28,6 +28,7 @@ and bf16 autocast can wrap the matmuls (bf16=True); the residual sums stay float
 from __future__ import annotations
 
 import math
+import re
 
 import torch
 import torch.nn as nn
@@ -221,6 +222,37 @@ class Layout:
 # ---- the model ---------------------------------------------------------------------------------------------------
 
 
+def _is_flag(g) -> bool:
+    """An exo group that marks a draw (a resample / draw flag)."""
+    return g.kind == "bool" and re.search(r"(resampled|drawn|draw|_flag)$", g.name) is not None
+
+
+def exo_overwrite_map(schema: Schema) -> list[dict]:
+    """[{exo, state, flag}]: the exo fields that, on a step whose draw flag fired, ARE the next value of a state group.
+    schema.meta["exo_overwrites"] (a list of such dicts) if given; else derived from the names: an exo group whose
+    source names a state group (exactly, or "command <term>.<attr>" for env.command_manager._terms[<term>].<attr>), of
+    the same size, gated by the one draw flag (_is_flag) among the exo groups of its parent ("exo/<term>/...")."""
+    meta = schema.meta if isinstance(schema.meta, dict) else {}
+    if meta.get("exo_overwrites"):
+        return list(meta["exo_overwrites"])
+    S = {g.name: g for g in schema.state_groups}
+    out = []
+    for e in schema.exo_groups:
+        if _is_flag(e):
+            continue
+        name = e.source if e.source in S else None
+        m = re.match(r"command (\w+)\.(\w+)$", e.source or "")
+        if name is None and m:
+            name = f"env.command_manager._terms[{m.group(1)}].{m.group(2)}"
+        if name not in S or S[name].size != e.size:
+            continue
+        parent = e.name.rsplit("/", 1)[0]
+        flags = [g.name for g in schema.exo_groups if _is_flag(g) and g.name.rsplit("/", 1)[0] == parent]
+        if len(flags) == 1:
+            out.append(dict(exo=e.name, state=name, flag=flags[0]))
+    return out
+
+
 class WorldModel(nn.Module):
     """The world model of a Schema (see the module docstring); `cfg` holds the sizes and switches, saved with it."""
 
@@ -241,12 +273,14 @@ class WorldModel(nn.Module):
     #   golem_flags with the head: the trip flags env.golem_tripped_by[<body>] (and env.golem_tripped, their OR) and
     #               the golem_trip_new_<body> done terms are DERIVED from the predicted margins (logit = golem_scale x
     #               the largest margin over its threshold) instead of learned as bools
+    #   exo_overwrite  on a step whose draw flag fired, each state group an exo field overwrites takes the exo value
+    #               as its next value (exact) and has no loss there; mapping from the schema (exo_overwrite_map)
     #   done_loss   "bce" | "balanced" | "focal" for the termination heads (balanced/focal logits are not calibrated
     #               probabilities: mind the soft survival in imagination)
     DEFAULTS = dict(hidden=(2048, 2048, 2048), bool_hidden=256, reward_hidden=128, done_hidden=128, obs_hidden=512,
                     bf16=False, drop_const=False, in_clip=0.0, xi_dropout=0.0, xi_noise=0.0, bool_loss="bce",
                     done_loss="bce", loss_cap=50.0, linear_skip=False, a_mean=None, golem_head=None, golem_flags=True,
-                    golem_scale=50.0)
+                    golem_scale=50.0, exo_overwrite=True)
 
     def __init__(self, schema: Schema, **cfg):
         super().__init__()
@@ -265,6 +299,7 @@ class WorldModel(nn.Module):
             self.cfg["golem_head"] = bool(margins) and "golem" in extra
         self.n_golem = len(margins) if self.cfg["golem_head"] else 0
         self._golem_setup(schema, margins, L)
+        self._exo_setup(schema, L)
         self.n_in = L.n_feat + schema.action_dim * (2 if self.cfg["a_mean"] else 1) + schema.xi_dim + schema.exo_dim
         self.n_reward, self.n_done = len(schema.reward_terms), len(self.done_idx)
         n_head_in = self.n_in + L.n_feat
@@ -291,6 +326,46 @@ class WorldModel(nn.Module):
         self.norm_am = Normaliser(schema.action_dim)
         self.golem_head = GroupedMLP(max(self.n_golem, 1), self.n_in + L.n_feat, self.cfg["done_hidden"])
         self.norm_g = Normaliser(max(self.n_golem, 1))
+
+    def _exo_setup(self, schema, L):
+        """The exo overwrites (exo_overwrite_map): (B, n_map) flags -> per-map state-column and error-dim masks."""
+        maps = exo_overwrite_map(schema) if self.cfg["exo_overwrite"] else []
+        self.ow_names = [(m["exo"], m["state"], m["flag"]) for m in maps]
+        self.n_ow = len(maps)
+        X = {g.name: g for g in schema.exo_groups}
+        S = {g.name: g for g in schema.state_groups}
+        ds, n_err = schema.state_dim, L.n_out + L.n_bool
+        col2err = torch.full((ds,), -1, dtype=torch.long)  # a state column's error dim (quat: its first of 3)
+        col2err[L.cont] = torch.arange(L.n_cont)
+        for qi, q in enumerate(L.quat.tolist()):
+            for c in q:
+                col2err[c] = L.n_cont + 3 * qi
+        col2err[L.bool] = L.n_out + torch.arange(L.n_bool)
+        m_state, m_err = torch.zeros(max(self.n_ow, 1), ds), torch.zeros(max(self.n_ow, 1), n_err)
+        ex_cols, st_cols, flags = [], [], []
+        for i, m in enumerate(maps):
+            e, s = X[m["exo"]], S[m["state"]]
+            cols = list(range(s.start, s.start + s.size))
+            ex_cols += list(range(e.start, e.start + e.size))
+            st_cols += cols
+            m_state[i, cols] = 1.0
+            for c in cols:
+                k = int(col2err[c])
+                m_err[i, k:k + (3 if s.kind == "quat" else 1)] = 1.0
+            flags.append(X[m["flag"]].start)
+        self.ow_exo_cols = torch.tensor(ex_cols or [0], dtype=torch.long)
+        self.ow_state_cols = torch.tensor(st_cols or [0], dtype=torch.long)
+        self.ow_flags = torch.tensor(flags or [0], dtype=torch.long)
+        self.ow_m_state, self.ow_m_err = m_state, m_err
+        draw = sorted({X[m["flag"]].start for m in maps} | {g.start for g in schema.exo_groups if _is_flag(g)})
+        self.draw_flags = torch.tensor(draw or [0], dtype=torch.long)
+        self.n_draw = len(draw)
+
+    def draw_fired(self, exo):
+        """(B,) bool: any draw / resample flag fired at this step."""
+        if not self.n_draw:
+            return torch.zeros(exo.shape[:-1], dtype=torch.bool, device=exo.device)
+        return (exo[..., self.draw_flags] > 0.5).any(-1)
 
     def _golem_setup(self, schema, margins, L):
         """Index maps for the golem flags: per body its margins' columns and thresholds, its trip flag's position in
@@ -319,6 +394,8 @@ class WorldModel(nn.Module):
         self.layout.to(dev)
         self.g_thr, self.g_flag_pos, self.g_done_pos, self.g_state_col = (
             v.to(dev) for v in (self.g_thr, self.g_flag_pos, self.g_done_pos, self.g_state_col))
+        for k in ("ow_exo_cols", "ow_state_cols", "ow_flags", "ow_m_state", "ow_m_err", "draw_flags"):
+            setattr(self, k, getattr(self, k).to(dev))
         return out
 
     def param_groups(self) -> dict:
@@ -413,6 +490,12 @@ class WorldModel(nn.Module):
             z = self.cfg["golem_scale"] * torch.stack([over[..., c].amax(-1) for c in self.g_cols], -1)
             logit = logit.index_copy(-1, self.g_flag_pos, torch.cat([z, z.amax(-1, keepdim=True)], -1))
         s_next = L.apply(s, delta, logit, round_int)
+        ow_err = None
+        if self.n_ow:  # drawn this step: the exo value is the next value
+            f = (exo[..., self.ow_flags] > 0.5).to(s_next.dtype)
+            full = torch.zeros_like(s_next).index_copy(-1, self.ow_state_cols, exo[..., self.ow_exo_cols])
+            s_next = torch.where(f @ self.ow_m_state > 0, full, s_next)
+            ow_err = f @ self.ow_m_err > 0
         hn = self.features(s_next.detach() if detach_heads else s_next)
         hx = torch.cat([x, hn], -1)
         with torch.autocast("cuda", torch.bfloat16, enabled=self.cfg["bf16"] and x.is_cuda):
@@ -422,7 +505,7 @@ class WorldModel(nn.Module):
         if z is not None:  # golem_trip_new_<body>: a trip now that was not one at the previous step
             new = torch.where(s[..., self.g_state_col] > 0.5, torch.full_like(z, -20.0), z)
             done = done.index_copy(-1, self.g_done_pos, new)
-        out = dict(s_next=s_next, y=y, logit=logit, r_n=r_n, r=self.norm_r.denorm(r_n), done=done, o_n=o_n,
+        out = dict(s_next=s_next, ow_err=ow_err, y=y, logit=logit, r_n=r_n, r=self.norm_r.denorm(r_n), done=done, o_n=o_n,
                    o=self.norm_o.denorm(o_n))
         if g_n is not None:
             out.update(g_n=g_n, golem=self.norm_g.denorm(g_n))
@@ -442,10 +525,13 @@ class WorldModel(nn.Module):
         squared error (0 without the head)."""
         L = self.layout
         tc, tb = L.targets(s0, s1)
-        st = ((p["y"] - self.norm_delta.norm(tc)) ** 2).mean(-1)
+        keep = (~p["ow_err"]).to(tc.dtype) if p.get("ow_err") is not None else torch.ones_like(tc[..., :1])
+        kc = keep[..., :L.n_out] if keep.shape[-1] > 1 else keep
+        st = (((p["y"] - self.norm_delta.norm(tc)) ** 2) * kc).mean(-1)
         if L.n_bool:
-            st = st + self._bce(p["logit"], tb, self.cfg["bool_loss"], self.norm_s.mean[L.bool],
-                                self.norm_flip.mean, s0[..., L.bool]).mean(-1)
+            kb = keep[..., L.n_out:] if keep.shape[-1] > 1 else keep
+            st = st + (self._bce(p["logit"], tb, self.cfg["bool_loss"], self.norm_s.mean[L.bool],
+                                 self.norm_flip.mean, s0[..., L.bool]) * kb).mean(-1)
         rw = ((p["r_n"] - self.norm_r.norm(r)) ** 2).mean(-1)
         dn = self._bce(p["done"], d[..., self.done_idx], self.cfg["done_loss"], self.norm_d.mean[:self.n_done]).mean(-1) \
             if self.n_done else torch.zeros_like(rw)
