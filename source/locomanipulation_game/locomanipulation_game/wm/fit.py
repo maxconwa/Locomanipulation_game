@@ -458,6 +458,31 @@ def load_floor(path: str | None) -> dict:
     return out
 
 
+# The reward-sample buffers (gait-cycle windows of 70 steps, stored oldest -> newest): what feeds them, what they
+# feed, and whether the model could compute them exactly (analysis 2026-12-15 on v3: each step is the window shifted by
+# one slot, an exact copy, plus one new sample; ~95-99% of their error is in the shifted slots).
+BUFFER_NOTES = {
+    "@track_lin_vel_xy._samples": dict(
+        terms=["legs/track_lin_vel_xy"],
+        source="the pelvis's linear velocity xy in its BODY frame at t+1 (matches the data to 5e-7)",
+        exact="yes: shift + root_lin_vel rotated into the predicted root_quat's body frame"),
+    "@track_ang_vel_z._samples": dict(
+        terms=["legs/track_ang_vel_z"],
+        source="the pelvis's angular velocity z in its body frame at t+1",
+        exact="yes: shift + root_ang_vel in the predicted body frame"),
+    "@feet_pass._samples": dict(
+        terms=["legs/feet_pass"],
+        source="the feet's fore-aft offset (left - right) in the pelvis heading frame at t+1",
+        exact="yes with a leg forward-kinematics step (URDF chain from the predicted joint_pos and root_quat): the IK "
+              "step's pattern, legs instead of arms"),
+    "base_velocity]._vel_samples": dict(
+        terms=[],
+        source="the pelvis's body-frame (vx, vy, wz) at t+1 (5e-7)",
+        exact="yes: shift + the predicted body-frame velocities; it feeds no reward term, only the velocity command's "
+              "tracking metrics and kernel curriculum (sport metrics)"),
+}
+
+
 def write_report(report: dict, hist: list, out_dir: str, floor: dict | None = None):
     """report.json, report.md (tables, worst first) and report.png (bars of the nMSEs, the loss curves). floor
     (load_floor): adds the round-trip floor and val/floor columns; the continuous table is then sorted by val - floor."""
@@ -535,6 +560,18 @@ def write_report(report: dict, hist: list, out_dir: str, floor: dict | None = No
         fc = f" {_f(f_)} | {'-' if r.get('no_var') else ratio(r['nmse_1'], f_)} |" if floor else ""
         md.append(f"| {r['term']} | {_f(r['weight'])} | {na if r.get('no_var') else _f(r['nmse_1'])} |{fc} "
                   f"{na if r.get('no_var') else _f(r['nmse_k'])} | {_f(r['rmse_1'])} | {_f(r['rmse_k'])} | {_f(r['std'])} |")
+    rw_by = {r["term"]: r for r in report["reward"]}
+    buf_rows = [(r, note) for r in report["state"] for key, note in BUFFER_NOTES.items() if r["group"].endswith(key)]
+    if buf_rows:
+        md += ["", "## Reward-sample buffers (gait-cycle windows): what they feed, and whether they could be exact", "",
+               "Each step a buffer is the last one shifted by one slot (an exact copy) plus one new sample; most of "
+               "its error is in the copied slots. Analysis only: they stay learned (Max decides).", "",
+               "| buffer | val nMSE 1-step | floor | feeds (reward term: val nMSE 1-step) | new sample | exact? |",
+               "|---|---|---|---|---|---|"]
+        for r, note in buf_rows:
+            feeds = ", ".join(f"{tn}: {_f(rw_by[tn]['nmse_1'])}" for tn in note["terms"] if tn in rw_by) or "no reward term"
+            md.append(f"| {r['group']} | {_f(r['nmse_1'])} | {_f(fl('state', r['group']))} | {feeds} | {note['source']} "
+                      f"| {note['exact']} |")
     md += ["", "## Done terms (1-step)", "", "| term | BCE | accuracy | AUC | precision | recall | positive rate | positives |",
            "|---|---|---|---|---|---|---|---|"]
     for r in report["done"]:
