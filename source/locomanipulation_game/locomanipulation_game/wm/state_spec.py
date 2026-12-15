@@ -98,10 +98,12 @@ SPEC: dict[str, str] = {
     'env.event_manager._reset_term_last_triggered_once[1]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # static-constant, 1 dims, torch.bool
     'env.event_manager._reset_term_last_triggered_once[2]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # static-constant, 1 dims, torch.bool
     'env.event_manager._reset_term_last_triggered_once[3]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # static-constant, 1 dims, torch.bool
+    'env.event_manager._reset_term_last_triggered_once[4]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # static-constant, 1 dims, torch.bool
     'env.event_manager._reset_term_last_triggered_step_id[0]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # reset-only, 1 dims, torch.int32
     'env.event_manager._reset_term_last_triggered_step_id[1]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # reset-only, 1 dims, torch.int32
     'env.event_manager._reset_term_last_triggered_step_id[2]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # reset-only, 1 dims, torch.int32
     'env.event_manager._reset_term_last_triggered_step_id[3]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # reset-only, 1 dims, torch.int32
+    'env.event_manager._reset_term_last_triggered_step_id[4]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # reset-only, 1 dims, torch.int32
     'env.event_manager@reset/prepose._forces': "deny: the rope's force, set at each step's first substep from xi and the state",  # evolving, 3 dims, torch.float32
     'env.event_manager@reset/prepose._torques': "deny: the rope's force, set at each step's first substep from xi and the state",  # evolving, 3 dims, torch.float32
     'env.event_manager@reset/prepose.active': 'xi',  # reset-only, 1 dims, torch.bool
@@ -156,7 +158,7 @@ SPEC: dict[str, str] = {
     'env.action_manager._terms[arm_pos]._residual': 's',  # evolving, 15 dims, torch.float32
     'env.action_manager._terms[arm_pos]._rest': 'static: constant over envs and time',  # static-constant, 15 dims, torch.float32
     'env.action_manager._terms[arm_pos]._scale': 'static: constant over envs and time',  # static-constant, 15 dims, torch.float32
-    'env.action_manager._terms[arm_pos]._settled_steps': 's',  # evolving, 1 dims, torch.int64
+    'env.action_manager._terms[arm_pos]._settled_steps': 's',  # static-constant, 1 dims, torch.int64; the freeze latch's settle counter
     'env.action_manager._terms[arm_pos]._traj_v': 's',  # evolving, 15 dims, torch.float32
     'env.action_manager._terms[arm_pos]._upper': 'static: constant over envs and time',  # static-constant, 15 dims, torch.float32
     'env.command_manager._terms[base_velocity]._cmd_samples': 'deny: feeds only the sport metrics (logging / the warm-start gate)',  # evolving, 210 dims, torch.float32
@@ -172,7 +174,7 @@ SPEC: dict[str, str] = {
     'env.command_manager._terms[base_velocity]._seg_err_xy': "deny: the kernel curriculum's segment sums (feed only the global kernel stage, in glob)",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._seg_err_yaw': "deny: the kernel curriculum's segment sums (feed only the global kernel stage, in glob)",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._seg_steps': "deny: the kernel curriculum's segment sums (feed only the global kernel stage, in glob)",  # evolving, 1 dims, torch.float32
-    'env.command_manager._terms[base_velocity]._since_cmd': 's',  # evolving, 1 dims, torch.float32
+    'env.command_manager._terms[base_velocity]._since_cmd': 's',  # evolving, 1 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[base_velocity]._stand_knee': "deny: logging: ModalVelocityCommand's per-episode metric sums",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._stand_steps': "deny: logging: ModalVelocityCommand's per-episode metric sums",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._vel_samples': 's',  # evolving, 210 dims, torch.float32
@@ -184,8 +186,8 @@ SPEC: dict[str, str] = {
     'env.command_manager._terms[base_velocity].is_heading_env': 'static: constant over envs and time',  # static-constant, 1 dims, torch.bool
     'env.command_manager._terms[base_velocity].is_standing_env': 's',  # evolving, 1 dims, torch.bool; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[base_velocity].mode': 's',  # evolving, 1 dims, torch.int64; written by the command's resample (exo); held between resamples
-    'env.command_manager._terms[base_velocity].pose_start': 's',  # evolving, 3 dims, torch.float32
-    'env.command_manager._terms[base_velocity].pose_target': 's',  # evolving, 3 dims, torch.float32
+    'env.command_manager._terms[base_velocity].pose_start': 's',  # evolving, 3 dims, torch.float32; written by the command's resample (exo); held between resamples
+    'env.command_manager._terms[base_velocity].pose_target': 's',  # evolving, 3 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[base_velocity].time_left': 's',  # evolving, 1 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[base_velocity].vel_command_b': 's',  # evolving, 3 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[base_velocity].vel_command_filtered': 's',  # evolving, 3 dims, torch.float32
@@ -212,12 +214,12 @@ SPEC: dict[str, str] = {
     'env.command_manager._terms[arm_targets].goal_v': 's',  # evolving, 14 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].held': 's',  # evolving, 1 dims, torch.bool; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].hold5': "deny: feeds only the goal curriculum's level (global, in glob) and its log",  # evolving, 1 dims, torch.float32
-    'env.command_manager._terms[arm_targets].hold_time': 's',  # evolving, 1 dims, torch.float32
+    'env.command_manager._terms[arm_targets].hold_time': 's',  # evolving, 1 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].just_reached': 's',  # static-constant, 1 dims, torch.bool; the goal's reach flags (goal_reached pays once)
     'env.command_manager._terms[arm_targets].needs_legs': 's',  # static-constant, 1 dims, torch.bool; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].reached5': "deny: feeds only the goal curriculum's level (global, in glob) and its log",  # evolving, 1 dims, torch.bool
     'env.command_manager._terms[arm_targets].rest_goal': 's',  # evolving, 1 dims, torch.bool; written by the command's resample (exo); held between resamples
-    'env.command_manager._terms[arm_targets].seed_error': 's',  # evolving, 1 dims, torch.float32
+    'env.command_manager._terms[arm_targets].seed_error': 's',  # evolving, 1 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].seed_q': 's',  # evolving, 15 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].segment_goal': 's',  # static-constant, 1 dims, torch.bool; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].segment_ok': 's',  # evolving, 1 dims, torch.bool; written by the command's resample (exo); held between resamples
@@ -349,8 +351,8 @@ SPEC: dict[str, str] = {
     'env.reward_managers[arms]._episode_sums[alive]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[dof_pos_limits]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[self_collision]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
-    'env.reward_managers[arms]._episode_sums[golem_position]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
-    'env.reward_managers[arms]._episode_sums[golem_velocity]': "deny: logging: a reward manager's episode sums",  # static-constant, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[golem_position]': "deny: logging: a reward manager's episode sums",  # static-constant, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[golem_velocity]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[golem_torque]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[settle]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[settle_early]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
@@ -457,8 +459,8 @@ SPEC: dict[str, str] = {
     'env.command_manager._terms[base_velocity]._pose_sums[heading_yaw]': 'deny: logging: pose-target metric sums',  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity].metrics[error_vel_xy]': "deny: logging: a command term's metrics (logged at reset)",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity].metrics[error_vel_yaw]': "deny: logging: a command term's metrics (logged at reset)",  # evolving, 1 dims, torch.float32
-    'env.command_manager._terms[arm_targets]._errors_cache[0]': 'deny: cache: ArmTargetsCommand.errors(), recomputed every physics step',  # evolving, 2 dims, torch.float32
-    'env.command_manager._terms[arm_targets]._errors_cache[1]': 'deny: cache: ArmTargetsCommand.errors(), recomputed every physics step',  # evolving, 2 dims, torch.float32
+    'env.command_manager._terms[arm_targets]._errors_cache[0]': 'deny: cache: ArmTargetsCommand.errors(), recomputed every physics step',  # missing, 1 dims, None
+    'env.command_manager._terms[arm_targets]._errors_cache[1]': 'deny: cache: ArmTargetsCommand.errors(), recomputed every physics step',  # missing, 1 dims, None
     'env.command_manager._terms[arm_targets].metrics[goals_reached]': "deny: logging: a command term's metrics (logged at reset)",  # static-constant, 1 dims, torch.float32
     'env.command_manager._terms[arm_targets].metrics[goals_missed]': "deny: logging: a command term's metrics (logged at reset)",  # static-constant, 1 dims, torch.float32
     'env.golem_monitor.robot._data._body_com_acc_w.data': 'deny: PhysX cache or finite-difference buffer, recomputed from the root and joint state (physics/* groups) at every substep',  # evolving, 324 dims, torch.float32
@@ -684,13 +686,17 @@ EXO: dict[str, list[str]] = {
         "vel_command_b",
         "time_left",
         "is_standing_env",
-        "mode"
+        "mode",
+        "_since_cmd",
+        "pose_start",
+        "pose_target"
     ],
     "arm_targets": [
         "arm_mode",
         "believed_b",
         "goal_v",
         "seed_q",
+        "seed_error",
         "rest_goal",
         "needs_legs",
         "z_offset",
@@ -698,7 +704,9 @@ EXO: dict[str, list[str]] = {
         "held",
         "segment_goal",
         "segment_ok",
-        "goal_age"
+        "goal_age",
+        "hold_time",
+        "goal_reached"
     ]
 }
 

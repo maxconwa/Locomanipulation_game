@@ -384,7 +384,7 @@ class WMRecorder:
             if attr is None:
                 size, kind = 1, "bool"
             else:
-                t = getattr(cm.get_term(term), attr)
+                t = self._exo_value(term, attr)
                 size, kind = _flat(t).shape[1], _kind(attr, t)
             exo_groups.append(Group(name=name, start=start, size=size, kind=kind, source=f"command {term}.{attr}"))
             self._exo_slices[(term, attr)] = slice(start, start + size)
@@ -510,7 +510,7 @@ class WMRecorder:
             if drawn and rec.enabled and rec._exo is not None and name in rec.exo_fields:
                 ids = torch.cat(drawn).unique()
                 for attr in rec.exo_fields[name]:
-                    rec._exo[ids, rec._exo_slices[(name, attr)]] = _flat(getattr(term, attr))[ids]
+                    rec._exo[ids, rec._exo_slices[(name, attr)]] = _flat(rec._exo_value(name, attr), rec.env.device)[ids]
                 rec._exo[ids, rec._exo_slices[(name, None)]] = 1.0
             return out
 
@@ -524,6 +524,14 @@ class WMRecorder:
 
         term.compute = compute
         term._resample = _resample
+
+    def _exo_value(self, term: str, attr: str) -> torch.Tensor:
+        """A command term's attribute as the state records it (its s group's transform, e.g. relative to the env
+        origin), or raw when it is no s group."""
+        path = f"env.command_manager._terms[{term}].{attr}"
+        if path in self._tokens and self.spec.get(path) == "s":
+            return self._get(path)
+        return getattr(self.env.command_manager.get_term(term), attr)
 
     def globals_now(self) -> torch.Tensor:
         """The step's non-per-env state (curriculum stages, the warm start, the step counter), state_spec.GLOBALS."""
