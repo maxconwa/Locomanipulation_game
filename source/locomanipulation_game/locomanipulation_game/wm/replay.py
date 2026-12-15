@@ -69,11 +69,14 @@ class Replay:
         self._starts = {}
 
     @staticmethod
-    def choose_envs(n_all: int, max_envs: int = 0, val_frac: float = 0.1, seed: int = 0):
+    def choose_envs(n_all: int, max_envs: int = 0, val_frac: float = 0.1, seed: int = 0, of_subset: bool = False):
         """(env_ids, val_ids): a fixed validation set (val_frac of ALL n_all envs, by seed) and, for max_envs > 0, the
-        first training envs to fill max_envs, so every subset size is validated on the same envs."""
+        first training envs to fill max_envs, so every subset size is validated on the same envs. of_subset: val_frac
+        of the subset instead (a small slice of a dataset keeps most of its envs for training; still a prefix of the
+        same permutation, so a smaller subset's val envs are a subset of a larger one's)."""
         perm = torch.randperm(n_all, generator=torch.Generator().manual_seed(seed))
-        n_val = max(1, round(val_frac * n_all)) if val_frac > 0 else 0
+        base = min(max_envs, n_all) if (of_subset and max_envs > 0) else n_all
+        n_val = max(1, round(val_frac * base)) if val_frac > 0 else 0
         val_ids, rest = perm[:n_val], perm[n_val:].sort().values
         n_train = max(max_envs - n_val, 1) if max_envs > 0 else len(rest)
         return torch.cat([val_ids, rest[:n_train]]).sort().values, val_ids
@@ -222,7 +225,7 @@ class MultiReplay:
         from .remap import remap_index
         self.parts, self.shares, self.index, self.paths = [], [], [], []
         for i, (path, share, max_envs) in enumerate(specs):
-            env_ids, val_ids = Replay.choose_envs(Replay.n_envs_of(path), int(max_envs), val_frac, seed)
+            env_ids, val_ids = Replay.choose_envs(Replay.n_envs_of(path), int(max_envs), val_frac, seed, of_subset=True)
             rb = Replay.load(path, device, gpu_budget_gb, store_half, env_ids=env_ids, keys=keys)
             rb.split_envs(val_ids=val_ids)
             self.parts.append(rb)
