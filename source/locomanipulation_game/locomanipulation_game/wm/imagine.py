@@ -279,6 +279,7 @@ class Imaginer:
         self.fell = wm.done_names.index("fell") if "fell" in wm.done_names else None
         self.other = {self.uids[0]: self.uids[1], self.uids[1]: self.uids[0]} if len(self.uids) == 2 else {}
         self.keep_actions = None  # a list: rollout keeps each step's actions with their gradients (diagnostic)
+        self.trace = None  # a list: each step's termination paths and pelvis (the fall diagnostic)
         L = wm.layout
         self.bool_cols = L.bool.cpu() if L.n_bool else None
         trips = [i for i, n in enumerate(wm.done_names) if n.startswith("golem_trip_new")]
@@ -318,6 +319,11 @@ class Imaginer:
             pd = pd.index_copy(-1, self.trip_pos.to(s.device), pd[..., self.trip_pos.to(s.device)].detach())
         d = d.index_copy(-1, self.learned_pos.to(s.device), pd)
         hard = self._hard_fall(s1)
+        if self.trace is not None:  # the fall diagnostic: which termination path fires, and the pelvis
+            roll, pitch = _roll_pitch(s1[..., 3:7])
+            fl = torch.sigmoid(p["done"][..., self.fell]) if self.fell is not None else torch.zeros_like(hard)
+            self.trace.append({"fell_learned": fl.detach(), "hard": hard.detach(), "height": s1[..., 2].detach(),
+                               "roll": roll.detach(), "pitch": pitch.detach()})
         if self.fell is not None:  # the learned fell head or the hard check, whichever is larger
             fi = int(self.learned_pos[self.fell])
             d = d.index_copy(-1, torch.tensor([fi], device=s.device), torch.maximum(d[..., fi], hard).unsqueeze(-1))
@@ -339,14 +345,15 @@ class Imaginer:
         return out
 
     def rollout(self, s, o, xi, rnn: dict | None = None, exo=None, boot_weight: float = 1.0,
-                value_clamp: tuple | None = None):
+                value_clamp: tuple | None = None, action_std: torch.Tensor | None = None):
         """Imagine H steps from states s (B, Ds) whose current observations are o (B, Do) (the recorded obs after the
         step that led to s), with context xi (B, Dxi). Returns a dict: "J" {uid: (B,) objective with bootstrap},
         "rewards" {uid: (H, B)}, "alive" (H+1, B), "own"/"track" {body: (H, B)} (detached), "states" (H+1, B, Ds)
         J is the sum over the BPTT windows (cfg.trunc) of c_w [sum_t gamma^(t-t_w) alive_t/alive_t_w r_t + gamma^L_w
         alive_end/alive_t_w V(s_end)], c_w = gamma^t_w alive_t_w (a constant): each window a short-horizon problem
         with the critic at its end, gradients only inside it (SHAC); trunc = 0: one window, the whole rollout.
-        and "obs" (H+1, B, Do) (detached, for the critics), "lam" (B, 2). boot_weight scales the critic bootstrap (0
+        and "obs" (H+1, B, Do) (detached, for the critics), "lam" (B, 2). action_std (B,): the actions' noise std per
+        rollout instead of the policy's own (0: the mean). boot_weight scales the critic bootstrap (0
         through the critics' warm-up); value_clamp (lo, hi) clamps the bootstrap values."""
         c, B, dev = self.cfg, s.shape[0], s.device
         exo = torch.zeros(B, self.wm.schema.exo_dim, device=dev) if exo is None else exo
@@ -367,6 +374,12 @@ class Imaginer:
                "states": [s.detach()], "obs": [o.detach()], "lam": lam}
         for t in range(c.horizon):
             noise = {u: torch.randn(B, self.acts[u][1], device=dev) for u in self.uids} if c.sample_actions else None
+            if action_std is not None:  # a given per-rollout action noise std (e.g. a collector's scheme)
+                noise = {}
+                for u in self.uids:
+                    ag = self.agents[u]
+                    std_u = ag.policy.log_std_parameter.detach().clamp(*ag.log_std_bounds).exp()
+                    noise[u] = torch.randn(B, self.acts[u][1], device=dev) * action_std.view(-1, 1) / std_u
             flat_h = [x for u in self.uids for x in h[u]]
 
             def f(s_, o_, *hh, _noise=noise):
