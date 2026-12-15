@@ -39,6 +39,8 @@ p.add_argument("--det_share", type=float, default=0.5, help="the collector's sha
 p.add_argument("--dz", type=float, default=0.02)
 p.add_argument("--dtilt", type=float, default=0.05)
 p.add_argument("--seed", type=int, default=0)
+p.add_argument("--open_loop", action="store_true",
+               help="replay the recorded actions (and exo draws) instead of running the policy: the dynamics' own drift")
 p.add_argument("--out")
 a = p.parse_args()
 dev = "cuda"
@@ -81,8 +83,27 @@ rnn = {u: (D[f"h_{u}"][t0.to(rb.storage), env.to(rb.storage)].to(dev).float().un
 det = torch.rand(B, device=dev) < a.det_share
 std = torch.where(det, torch.zeros(B, device=dev), a.noise[0] + (a.noise[1] - a.noise[0]) * torch.rand(B, device=dev))
 
-with torch.no_grad():
-    out = im.rollout(s_rec[:, 0], o_prev, xi0, rnn, action_std=std)
+if a.open_loop:  # the recorded actions and exo draws, the world model's own drift; same trace / alive as rollout
+    a_rec = D["a"][tt[:, :H], nn].to(dev).float()
+    am_rec = D["a_mean"][tt[:, :H], nn].to(dev).float() if "a_mean" in D else None
+    exo_rec = D["exo"][tt[:, :H], nn][..., idx["exo"].to(rb.storage)].to(dev).float()
+    names = wm.schema.meta.get("globals", [])
+    alive_l, s = [torch.ones(B, device=dev)], s_rec[:, 0]
+    bools = wm.layout.bool
+    with torch.no_grad():
+        for j in range(H):
+            pj = wm(s, a_rec[:, j], xi0, exo_rec[:, j], am_rec[:, j] if am_rec is not None else None,
+                    ramp=cfg.ramp, sched=cfg.sched)
+            s = pj["s_next"]
+            hard = im._hard_fall(s)
+            fl = torch.sigmoid(pj["done"][..., im.fell]) if im.fell is not None else torch.zeros_like(hard)
+            roll, pitch = _roll_pitch(s[..., 3:7])
+            im.trace.append({"fell_learned": fl, "hard": hard, "height": s[..., 2], "roll": roll, "pitch": pitch})
+            alive_l.append(alive_l[-1] * (1 - torch.maximum(fl, hard)))
+    out = {"alive": torch.stack(alive_l)}
+else:
+    with torch.no_grad():
+        out = im.rollout(s_rec[:, 0], o_prev, xi0, rnn, action_std=std)
 dt = wm.schema.step_dt
 alive = out["alive"]  # (H+1, B)
 im_falls = 1 - alive[-1]
@@ -93,7 +114,8 @@ ended = reset_rec.cumsum(1) > 0  # after a reset the continuation is another epi
 prior_reset = torch.cat([torch.zeros_like(ended[:, :1]), ended[:, :-1]], 1)
 real_fall = (fell_step & ~prior_reset).any(1)
 observed = (~prior_reset).float().sum(1) * dt
-res = {"starts": B, "horizon_s": H * dt, "deterministic_share": float(det.float().mean())}
+res = {"mode": "open_loop" if a.open_loop else "closed_loop", "starts": B, "horizon_s": H * dt,
+       "deterministic_share": float(det.float().mean())}
 res["imagined_fall_rate_per_s"] = float(im_falls.sum() / im_time.sum())
 res["recorded_fall_rate_per_s"] = float(real_fall.float().sum() / observed.sum())
 res["imagined_fell_within_H"] = float(im_falls.mean())
