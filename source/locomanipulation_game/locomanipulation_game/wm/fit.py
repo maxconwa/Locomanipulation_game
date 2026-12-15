@@ -80,12 +80,20 @@ class FitCfg:
     seed: int = 0
 
 
-def _ramp(model: WorldModel, b: dict, j: int):
-    """Step j's arm-goal ramp from the window's recorded globals (B,), or None (1) without them."""
+def batch_ramp(model: WorldModel, b: dict):
+    """The window batch's arm-goal ramp from its recorded globals: a float when it is one value (the usual case:
+    torch.compile then sees a constant), else (B, k); None (1) without globals."""
     names = model.schema.meta.get("globals", []) if isinstance(model.schema.meta, dict) else []
     if "glob" not in b or "goal_ramp" not in names:
         return None
-    return b["glob"][:, j, names.index("goal_ramp")]
+    g = b["glob"][..., names.index("goal_ramp")]
+    first = float(g.reshape(-1)[0])
+    return first if bool(torch.all(g == first)) else g
+
+
+def _ramp(ramp, j: int):
+    """Step j's ramp from batch_ramp's value."""
+    return ramp[:, j] if torch.is_tensor(ramp) else ramp
 
 
 def _at(b: dict, key: str, j: int):
@@ -104,7 +112,7 @@ def lr_scale(cfg: "FitCfg", u: int) -> float:
 
 
 def window_loss(model: WorldModel, b: dict, k: int, detach_heads: bool, weights: dict, huber: float = 0.0,
-                window_cap: float = 0.0):
+                window_cap: float = 0.0, ramp=None):
     """The k-step autoregressive loss of a window batch: (total, {part: mean summed over steps}). huber / window_cap:
     the robust variants (FitCfg); the reported parts are the uncapped per-part means."""
     s_hat = b["s"][:, 0]
@@ -114,7 +122,7 @@ def window_loss(model: WorldModel, b: dict, k: int, detach_heads: bool, weights:
     per_window = 0.0  # (B,) the weighted total of each window
     for j in range(k):
         p = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), detach_heads=detach_heads,
-                  augment=True, exact_grad=False, ramp=_ramp(model, b, j))
+                  augment=True, exact_grad=False, ramp=_ramp(ramp, j))
         lj = model.losses(p, s_hat, b["s"][:, j + 1], b["r"][:, j], b["d"][:, j], b["o"][:, j], b["live"][:, j],
                           _at(b, "golem", j), huber)
         for key in parts:
@@ -200,11 +208,12 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
     logits, labels, bprob, btgt, bcur = [], [], [], [], []
     for i in range(0, len(st), 2048):
         b = rb.gather(st[i:i + 2048], k)
+        br = batch_ramp(model, b)
         s_hat = b["s"][:, 0]
         for j in range(k):
             s0, s1, live = b["s"][:, j], b["s"][:, j + 1], b["live"][:, j]
             tf = model(s0, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), round_int=True,
-                       ramp=_ramp(model, b, j))  # teacher forced
+                       ramp=_ramp(br, j))  # teacher forced
             if "golem" in tf and "golem" in b:
                 g1.add(tf["golem"] - b["golem"][:, j].clamp(-5, 5))
                 gv.add(b["golem"][:, j].clamp(-5, 5))
@@ -225,7 +234,7 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
             bcur.append(s0[..., L.bool][m])
             if open_loop:
                 ol = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), round_int=True,
-                           ramp=_ramp(model, b, j))
+                           ramp=_ramp(br, j))
                 s_hat = ol["s_next"]
         if open_loop:
             live_k = b["live"][:, k - 1]
@@ -366,7 +375,8 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
         for _ in range(cfg.batches_per_update):
             b = nxt.result()
             nxt = pool.submit(rb.sample, cfg.batch, cfg.k, "train", gen)
-            total, parts = loss_fn(model, b, cfg.k, cfg.detach_heads, cfg.weights, cfg.huber, cfg.window_cap)
+            total, parts = loss_fn(model, b, cfg.k, cfg.detach_heads, cfg.weights, cfg.huber, cfg.window_cap,
+                                   batch_ramp(model, b))
             for o in opts.values():
                 o.zero_grad(set_to_none=True)
             total.backward()
