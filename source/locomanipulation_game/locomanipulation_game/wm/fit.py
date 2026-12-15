@@ -100,7 +100,7 @@ def window_loss(model: WorldModel, b: dict, k: int, detach_heads: bool, weights:
     parts = {key: 0.0 for key in weights}
     for j in range(k):
         p = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), detach_heads=detach_heads,
-                  augment=True)
+                  augment=True, exact_grad=False)
         lj = model.losses(p, s_hat, b["s"][:, j + 1], b["r"][:, j], b["d"][:, j], b["o"][:, j], b["live"][:, j],
                           _at(b, "golem", j))
         for key in parts:

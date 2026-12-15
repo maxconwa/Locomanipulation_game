@@ -122,6 +122,38 @@ def test_exo_overwrite():
     assert p["ow_err"].sum(-1).eq(3).all() and m.draw_fired(b["exo"][:, 0]).all()
 
 
+V3 = "/home/max/wm_data/phase1_noiseoff_v3"
+
+
+def test_dls_exact_mode():
+    """dls_hint="exact": on the TRUE next root pose the task's per-step arm update reproduces the recorded believed_b,
+    seed_q and seed_error (non-draw steps), the model's exact columns carry no loss, and gradients are finite.
+    Skipped without the v3 data or the robot assets (outside the worktree)."""
+    import pytest
+    from locomanipulation_game.wm.dls_hint import ArmIKCfg
+    if not (os.path.exists(os.path.join(V3, "chunk_0003.pt")) and os.path.exists(ArmIKCfg.urdf)):
+        pytest.skip("needs v3 data and CL_Assets")
+    sch = Schema.from_json(open(os.path.join(V3, "schema.json")).read())
+    m = WorldModel(sch, hidden=(64,), dls_hint="exact").to(DEV)
+    c = torch.load(os.path.join(V3, "chunk_0003.pt"), mmap=True, map_location="cpu")
+    s0, s1 = c["s"][10, :512].float().to(DEV), c["s"][11, :512].float().to(DEV)
+    fa = next(g for g in sch.exo_groups if g.name == "exo/arm_targets/resampled").start
+    nd = (~c["reset"][10, :512] & (c["exo"][10, :512, fa] < 0.5)).to(DEV)
+    H = m.hint
+    b1, q1, e1 = H.exact_next(s0, s1)
+    assert (b1 - s1[:, H.b0:H.b0 + 14])[nd].abs().max() < 1e-4
+    assert (e1[:, 0] - s1[:, H._g["seed_error"]])[nd].abs().max() < 0.01
+    d = (s1 - s0)[nd, H.q0:H.q0 + 15]
+    err = (q1 - s1[:, H.q0:H.q0 + 15])[nd]
+    v = d.var(0)
+    assert float((err.pow(2).mean(0)[v > 0] / v[v > 0]).mean()) < 0.01
+    sx = s1.clone().requires_grad_(True)
+    _, q1, _ = H.exact_next(s0, sx)
+    q1.sum().backward()
+    assert torch.isfinite(sx.grad).all() and sx.grad.abs().sum() > 0
+    assert m.exact_err.sum() == 30 and len(m.exact_cols) == 30
+
+
 def test_kind_roundtrip():
     rb = Replay.load(_data(), DEV)
     m = WorldModel(rb.schema, hidden=(64,)).to(DEV)

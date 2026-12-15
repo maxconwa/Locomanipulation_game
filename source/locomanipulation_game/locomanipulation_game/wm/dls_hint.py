@@ -1,0 +1,204 @@
+"""The arms' base controller's per-step joint solve for the world model: a hint input, or the exact update.
+
+Each step the task (mdp/commands.py, ArmTargetsCommand._update_command) moves seed_q a few coupled damped-least-squares
+iterations (step_solve_iters) toward believed_b, inside the solve bounds, for the envs in arm_mode without a rest
+goal; seed_error is then the solution's worst wrist position error. This module runs the SAME solve
+(mdp/arm_kinematics.py's ArmKinematics.solve, loaded from its file so no Isaac import happens) on a state batch, in
+torch, and returns hint = solve(believed_b, seed_q) - seed_q (0 where the task does not solve).
+
+The model still predicts seed_q itself (Max: the model learns everything); the hint is only an input (WorldModel
+switch dls_hint). It uses the state's believed_b, i.e. the goal in the pelvis frame BEFORE this step's motion: the
+task re-expresses the goal in the new pelvis frame first, so the hint is one step stale where the pelvis moves.
+
+exact_next() is the whole per-step update on a predicted next state (WorldModel dls_hint="exact", Max 2026-12-14:
+compute seed_q exactly, not learn it): believed_b, seed_q and seed_error at t+1, from the predicted root pose and s.
+
+The solve's settings: schema.meta["arm_ik"] if the collector wrote it, else ArmIKCfg's defaults (the paper task's
+values: ArmTargetsCommandCfg's solve settings, and the solve bounds as the goal pool cache records them).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import importlib.util
+import os
+import sys
+
+import torch
+
+from .schema import Schema
+
+_PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_ARM_KIN = os.path.join(_PKG, "tasks", "locomanip_marl", "mdp", "arm_kinematics.py")
+_ASSETS = os.environ.get("CL_ASSETS_DIR", "/home/max/Locomanipulation_game/third_party/CL_Assets")
+
+
+def _arm_kinematics_module(name: str = "wm_arm_kinematics"):
+    """mdp/arm_kinematics.py by file (pure torch + yaml): importing it through the package would load Isaac."""
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, _ARM_KIN)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # (torch.compile looks modules up by name)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _gradient_safe_module():
+    """A second copy of mdp/arm_kinematics.py whose two module-level rotation helpers have finite derivatives
+    everywhere (sqrt / norm at 0 give inf and NaN gradients: the solve's backward was non-finite for ~60% of envs). Used
+    only for the GRADIENT of the exact update (straight-through: the value is always the unmodified task code's)."""
+    mod = _arm_kinematics_module("wm_arm_kinematics_grad")
+    if getattr(mod, "_gradient_safe", False):
+        return mod
+    mod._gradient_safe = True
+    eps = 1e-12
+
+    def quat_from_matrix(R):
+        m00, m11, m22 = R[..., 0, 0], R[..., 1, 1], R[..., 2, 2]
+        w = 0.5 * torch.sqrt((1 + m00 + m11 + m22).clamp(min=0) + eps)
+        x = 0.5 * torch.sqrt((1 + m00 - m11 - m22).clamp(min=0) + eps).copysign(R[..., 2, 1] - R[..., 1, 2])
+        y = 0.5 * torch.sqrt((1 - m00 + m11 - m22).clamp(min=0) + eps).copysign(R[..., 0, 2] - R[..., 2, 0])
+        z = 0.5 * torch.sqrt((1 - m00 - m11 + m22).clamp(min=0) + eps).copysign(R[..., 1, 0] - R[..., 0, 1])
+        q = torch.stack([w, x, y, z], dim=-1)
+        return q / q.norm(dim=-1, keepdim=True)
+
+    def rotation_error(R_goal, R):
+        q = quat_from_matrix(R_goal @ R.transpose(-1, -2))
+        v = q[..., 1:]
+        s = torch.sqrt((v * v).sum(-1, keepdim=True) + eps)
+        return v / s * (2.0 * torch.atan2(s, q[..., :1]))
+
+    mod.quat_from_matrix, mod.rotation_error = quat_from_matrix, rotation_error
+    return mod
+
+
+def _qmul(a, b):
+    aw, ax, ay, az = a.unbind(-1)
+    bw, bx, by, bz = b.unbind(-1)
+    return torch.stack([aw * bw - ax * bx - ay * by - az * bz, aw * bx + ax * bw + ay * bz - az * by,
+                        aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw], -1)
+
+
+def _qconj(q):
+    return q * q.new_tensor([1.0, -1.0, -1.0, -1.0])
+
+
+def _qrot(q, v):
+    return _qmul(_qmul(q, torch.cat([torch.zeros_like(v[..., :1]), v], -1)), _qconj(q))[..., 1:]
+
+
+def _yaw(q):
+    """The heading part of (w, x, y, z) quaternions (isaaclab yaw_quat)."""
+    w, x, y, z = q.unbind(-1)
+    half = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) / 2
+    return torch.stack([half.cos(), torch.zeros_like(half), torch.zeros_like(half), half.sin()], -1)
+
+
+def _sanitize_grad(x):
+    """x, with non-finite entries of its incoming gradient set to 0."""
+    if x.requires_grad:
+        x = x.clone()
+        x.register_hook(lambda g: torch.nan_to_num(g, nan=0.0, posinf=0.0, neginf=0.0))
+    return x
+
+
+@dataclasses.dataclass
+class ArmIKCfg:
+    """The per-step solve's settings (LocoManip-Marl-Paper-v0's ArmTargetsCommandCfg / locomanip_marl_env_cfg)."""
+    urdf: str = os.path.join(_ASSETS, "ros_assets", "h1_2_magpie.urdf")
+    spheres: str = os.path.join(_ASSETS, "curobo_assets", "h1_2_magpie_curobo.yml")
+    torso_q: float = 0.0
+    # soft limits less joint_range_margin 0.03, with ARM_SOLVE_LIMIT_OVERRIDES ([torso, left 7, right 7])
+    low: tuple = (-2.085, -2.8745, -0.05, -2.3465, -0.75, -2.692, -0.38625, -1.139,
+                  -2.8745, -3.191, -2.6965, -0.75, -2.431999, -0.38625, -1.139)
+    high: tuple = (2.085, 1.3045, 3.191, 2.6965, 2.944, 2.431999, 0.38625, 1.139,
+                   1.3045, 0.05, 2.3465, 2.944, 2.692, 0.38625, 1.139)
+    stance_height: float = 0.9798  # STANCE_PELVIS_HEIGHT (the stance frame's height over the ground)
+    ground_height: float = 0.0     # flat terrain: the ground under the pelvis (v3 checks to 4e-6 m with 0)
+    iters: int = 3          # step_solve_iters
+    damping: float = 0.05
+    rot_weight: float = 0.5
+    torso_weight: float = 0.1
+    torso_center_gain: float = 0.3
+
+
+class DLSHint:
+    """hint(s) -> (B, 15): the task's per-step seed_q solve from the state, minus seed_q (0 where not solved)."""
+
+    PREFIX = "env.command_manager._terms[arm_targets]."
+
+    def __init__(self, schema: Schema, device="cpu", cfg: ArmIKCfg | None = None):
+        meta = schema.meta.get("arm_ik", {}) if isinstance(schema.meta, dict) else {}
+        self.cfg = cfg or ArmIKCfg(**{k: (tuple(v) if isinstance(v, list) else v) for k, v in meta.items()
+                                       if k in {f.name for f in dataclasses.fields(ArmIKCfg)}})
+        G = {g.name: g for g in schema.state_groups}
+        col = lambda n: G[self.PREFIX + n].start  # noqa: E731
+        self.q0, self.b0, self.arm, self.rest = col("seed_q"), col("believed_b"), col("arm_mode"), col("rest_goal")
+        self._g = {n: col(n) for n in ("goal_v", "seed_error")}
+        self.kin = _arm_kinematics_module().ArmKinematics(self.cfg.urdf, self.cfg.spheres, device=str(device),
+                                                          torso_q=self.cfg.torso_q)
+        self.kin_grad = _gradient_safe_module().ArmKinematics(self.cfg.urdf, self.cfg.spheres, device=str(device),
+                                                               torso_q=self.cfg.torso_q)
+        self.low = torch.tensor(self.cfg.low, device=device)
+        self.high = torch.tensor(self.cfg.high, device=device)
+
+    def solve(self, believed_b, seed_q, kin=None):
+        """The task's per-step solve: (B, 15) joint angles from seed_q toward believed_b (B, 14)."""
+        c = self.cfg
+        return (kin or self.kin).solve(believed_b.reshape(-1, 2, 7), seed_q, self.low, self.high, iters=c.iters, damping=c.damping,
+                              rot_weight=c.rot_weight, torso_weight=c.torso_weight,
+                              torso_center_gain=c.torso_center_gain)
+
+    def seed_error(self, believed_b, q):
+        """The solution's worst wrist position error (m), as the task records seed_error."""
+        p, _ = self.kin._arm_links(q)
+        return (p[:, :, 6] - believed_b.reshape(-1, 2, 7)[..., :3]).norm(dim=-1).amax(dim=1)
+
+    def exact_next(self, s, s_next, grad: bool = True):
+        """The task's per-step update (ArmTargetsCommand._update_command) on a predicted next state: (believed_b,
+        seed_q, seed_error) at t+1, (B, 14), (B, 15), (B, 1). Where the task solves (arm_mode, no rest goal, from s):
+        believed_b(t+1) = the goal_v riding on the stance frame (the pelvis's position at stance_height over the ground,
+        its heading) re-expressed in the pelvis frame of s_next's root pose; seed_q(t+1) = the solve from seed_q(t)
+        toward it; seed_error(t+1) = the solution's worst wrist position error. Elsewhere believed_b and seed_q are
+        unchanged and seed_error is 0. Differentiable in s_next's root pose and in s (non-finite gradients that the
+        solve's sqrt / norm at zero can produce are zeroed at its inputs); grad=False: no gradient (the model fit)."""
+        if not grad:
+            with torch.no_grad():
+                return self.exact_next(s.detach(), s_next.detach(), True)
+        G = self._g
+        q = s[..., self.q0:self.q0 + 15]
+        b0 = s[..., self.b0:self.b0 + 14]
+        goal = s[..., G["goal_v"]:G["goal_v"] + 14].reshape(-1, 2, 7)
+        on = ((s[..., self.arm] > 0.5) & (s[..., self.rest] < 0.5)).unsqueeze(-1)
+        rp, rq = s_next[..., 0:3], s_next[..., 3:7]
+        sp = torch.cat([rp[..., :2], torch.full_like(rp[..., 2:], self.cfg.ground_height + self.cfg.stance_height)], -1)
+        yq = _yaw(rq).unsqueeze(1).expand_as(goal[..., 3:])
+        wp = sp.unsqueeze(1) + _qrot(yq, goal[..., :3])
+        wq = _qmul(yq, goal[..., 3:])
+        iq = _qconj(rq).unsqueeze(1).expand_as(wq)
+        bq = _qmul(iq, wq)
+        bq = bq * torch.where(bq[..., :1] < 0, -1.0, 1.0)
+        b1 = torch.cat([_qrot(iq, wp - rp.unsqueeze(1)), bq], -1).reshape(-1, 14)
+        b1 = torch.where(on, b1, b0)
+        b_in, q_in = _sanitize_grad(b1), _sanitize_grad(q)
+        with torch.no_grad():  # the value: the task's own code
+            q_val = self.solve(b_in, q_in)
+        if torch.is_grad_enabled() and (b_in.requires_grad or q_in.requires_grad):
+            # the gradient: the same solve with finite-derivative rotation helpers, and the torso angle nudged off 0 (the
+            # torso's nullspace pull is 0 at 0, and the solve's norms of it then have NaN derivatives)
+            q_g = q_in + torch.zeros_like(q_in).index_fill(-1, torch.tensor([0], device=q.device), 1e-6) \
+                * (q_in[..., :1].abs() < 1e-6)
+            q_s = self.solve(b_in, q_g, self.kin_grad)
+            q_val = q_s + (q_val - q_s).detach()
+        q1 = torch.where(on, q_val, q)
+        e1 = torch.where(on, self.seed_error(b_in, q1).unsqueeze(-1), torch.zeros_like(q[..., :1]))
+        return b1, q1, e1
+
+    def __call__(self, s, believed_b=None):
+        """(B, 15) hint for states s (B, Ds); believed_b overrides the state's (e.g. the next state's, for checks)."""
+        q = s[..., self.q0:self.q0 + 15]
+        b = s[..., self.b0:self.b0 + 14] if believed_b is None else believed_b
+        on = ((s[..., self.arm] > 0.5) & (s[..., self.rest] < 0.5)).unsqueeze(-1)
+        q_new = self.solve(b, q)
+        return torch.where(on, q_new - q, torch.zeros_like(q))

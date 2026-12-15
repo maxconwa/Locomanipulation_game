@@ -275,12 +275,19 @@ class WorldModel(nn.Module):
     #               the largest margin over its threshold) instead of learned as bools
     #   exo_overwrite  on a step whose draw flag fired, each state group an exo field overwrites takes the exo value
     #               as its next value (exact) and has no loss there; mapping from the schema (exo_overwrite_map)
+    #   dls_hint    the arms' base controller's per-step seed_q solve, computed from the state (wm/dls_hint.py), as an
+    #               extra trunk input: hint = solve(believed_b, seed_q) - seed_q (the model still predicts seed_q);
+    #               detached (no gradient through the solve). "state" (or True): from the state's believed_b, one step
+    #               stale. "next": from the trunk's predicted believed_b(t+1), into a small second stage (seed_net) that
+    #               predicts seed_q's delta on the steps the task solves. "exact": believed_b, seed_q and seed_error at
+    #               t+1 are the task's own update (wm/dls_hint.exact_next) on the predicted root pose, not learned (no
+    #               loss on them), differentiable (Max 2026-12-14)
     #   done_loss   "bce" | "balanced" | "focal" for the termination heads (balanced/focal logits are not calibrated
     #               probabilities: mind the soft survival in imagination)
     DEFAULTS = dict(hidden=(2048, 2048, 2048), bool_hidden=256, reward_hidden=128, done_hidden=128, obs_hidden=512,
                     bf16=False, drop_const=False, in_clip=0.0, xi_dropout=0.0, xi_noise=0.0, bool_loss="bce",
                     done_loss="bce", loss_cap=50.0, linear_skip=False, a_mean=None, golem_head=None, golem_flags=True,
-                    golem_scale=50.0, exo_overwrite=True)
+                    golem_scale=50.0, exo_overwrite=True, dls_hint=False)
 
     def __init__(self, schema: Schema, **cfg):
         super().__init__()
@@ -301,9 +308,29 @@ class WorldModel(nn.Module):
         self._golem_setup(schema, margins, L)
         self._exo_setup(schema, L)
         self.n_in = L.n_feat + schema.action_dim * (2 if self.cfg["a_mean"] else 1) + schema.xi_dim + schema.exo_dim
+        self.hint, self.hint_mode = None, {True: "state", "True": "state", "state": "state", "stale": "state",
+                                           "next": "next", "exact": "exact"}.get(self.cfg["dls_hint"])
+        if self.hint_mode:
+            from .dls_hint import DLSHint
+            self.hint = DLSHint(schema, "cpu")
+            if self.hint_mode == "state":
+                self.n_in += 15
         self.n_reward, self.n_done = len(schema.reward_terms), len(self.done_idx)
         n_head_in = self.n_in + L.n_feat
         self.trunk = mlp(self.n_in, self.cfg["hidden"], L.n_out)
+        self.exact_err = torch.zeros(L.n_out + L.n_bool, dtype=torch.bool)  # error dims computed exactly (no loss)
+        if self.hint_mode == "exact":  # believed_b, seed_q, seed_error at t+1: the task's own update (no learning)
+            pre = self.hint.PREFIX
+            names = [pre + n for n in ("believed_b", "seed_q", "seed_error")]
+            gidx = [i for i, g in enumerate(schema.state_groups) if g.name in names]
+            self.exact_err = torch.isin(L.err_group, torch.tensor(gidx))
+            G = {g.name: g for g in schema.state_groups}
+            self.exact_cols = torch.cat([torch.arange(G[n].start, G[n].start + G[n].size) for n in names])
+        if self.hint_mode == "next":  # a second stage for seed_q on the steps the task solves (dls_hint=next)
+            self.seed_net = mlp(self.n_in + L.n_feat + 15, (self.cfg["bool_hidden"],) * 2, 15)
+            seed_cols = set(range(self.hint.q0, self.hint.q0 + 15))
+            self.seed_pos = torch.tensor([i for i, c in enumerate(L.cont.tolist()) if c in seed_cols], dtype=torch.long)
+            assert len(self.seed_pos) == 15
         if self.cfg["linear_skip"]:
             self.trunk.add_module("skip", nn.Linear(self.n_in, L.n_out))  # in the trunk's parameter group
             nn.init.zeros_(self.trunk.skip.weight)
@@ -324,6 +351,7 @@ class WorldModel(nn.Module):
         self.norm_flip = Normaliser(max(L.n_bool, 1), floor=0.0)  # mean = how often each bool changes per step
         self.norm_d = Normaliser(max(self.n_done, 1), floor=0.0)  # mean = how often each done term fires
         self.norm_am = Normaliser(schema.action_dim)
+        self.norm_hint = Normaliser(15)
         self.golem_head = GroupedMLP(max(self.n_golem, 1), self.n_in + L.n_feat, self.cfg["done_hidden"])
         self.norm_g = Normaliser(max(self.n_golem, 1))
 
@@ -388,10 +416,18 @@ class WorldModel(nn.Module):
         self.g_state_col = torch.tensor([names[f"env.golem_tripped_by[{b}]"].start for b in self.golem_bodies]
                                         if ok else [0], dtype=torch.long)
 
-    def to(self, *args, **kwargs):
-        out = super().to(*args, **kwargs)
+    def _apply(self, fn, *args, **kwargs):  # .to() / .cuda() / .cpu(): move the non-buffer tensors along
+        out = super()._apply(fn, *args, **kwargs)
         dev = self.norm_s.mean.device
         self.layout.to(dev)
+        if hasattr(self, "seed_pos"):
+            self.seed_pos = self.seed_pos.to(dev)
+        self.exact_err = self.exact_err.to(dev)
+        if hasattr(self, "exact_cols"):
+            self.exact_cols = self.exact_cols.to(dev)
+        if self.hint is not None and self.hint.low.device != dev:
+            from .dls_hint import DLSHint
+            self.hint = DLSHint(self.schema, dev, self.hint.cfg)
         self.g_thr, self.g_flag_pos, self.g_done_pos, self.g_state_col = (
             v.to(dev) for v in (self.g_thr, self.g_flag_pos, self.g_done_pos, self.g_state_col))
         for k in ("ow_exo_cols", "ow_state_cols", "ow_flags", "ow_m_state", "ow_m_err", "draw_flags"):
@@ -404,7 +440,8 @@ class WorldModel(nn.Module):
         group's large gradients (the trunk's k-step state loss, a rare large reward) from shrinking another's steps."""
         groups = {"trunk": [], "bools": [], "heads": []}
         for n, p in self.named_parameters():
-            groups["trunk" if n.startswith("trunk.") else "bools" if n.startswith("bool_net.") else "heads"].append(p)
+            groups["trunk" if n.startswith(("trunk.", "seed_net.")) else "bools" if n.startswith("bool_net.")
+                   else "heads"].append(p)
         return groups
 
     @torch.no_grad()
@@ -427,8 +464,24 @@ class WorldModel(nn.Module):
             self.norm_d.update(b["d"][..., self.done_idx])
         if self.cfg["a_mean"] and "a_mean" in b:
             self.norm_am.update(b["a_mean"])
+        if self.hint is not None:
+            nb = s1[..., self.hint.b0:self.hint.b0 + 14] if self.hint_mode == "next" else None  # (next: the true b(t+1))
+            self.norm_hint.update(self.hint(s0, believed_b=nb))
         if self.n_golem and "golem" in b:
             self.norm_g.update(b["golem"].clamp(-5, 5))
+
+    def _seed_stage(self, s, x, y, round_int):
+        """dls_hint=next: the task's seed_q solve from the trunk's predicted believed_b(t+1) (detached), and a small
+        second stage that predicts seed_q's (normalised) delta from it, the input and the predicted next state, on the
+        steps the task solves (arm_mode, no rest goal); the trunk's seed_q output elsewhere."""
+        L, H = self.layout, self.hint
+        s_mid = L.apply(s, self.norm_delta.denorm(y), None, round_int)
+        with torch.no_grad():
+            h = H(s.detach(), believed_b=s_mid[..., H.b0:H.b0 + 14].detach())
+        on = ((s[..., H.arm] > 0.5) & (s[..., H.rest] < 0.5)).unsqueeze(-1)
+        with torch.autocast("cuda", torch.bfloat16, enabled=self.cfg["bf16"] and x.is_cuda):
+            ys = self.seed_net(torch.cat([x, self.features(s_mid), self._in(self.norm_hint, h)], -1)).float()
+        return y.index_copy(-1, self.seed_pos, torch.where(on, ys, y[..., self.seed_pos]))
 
     def _trunk(self, x):
         """The trunk MLP (its Sequential layers), plus the linear skip if on."""
@@ -464,18 +517,26 @@ class WorldModel(nn.Module):
         return x
 
     def forward(self, s, a, xi, exo, a_mean=None, detach_heads: bool = False, round_int: bool = False,
-                augment: bool = False) -> dict:
+                augment: bool = False, exact_grad: bool = True) -> dict:
         """One step. Returns s_next, the trunk's normalised delta "y" and bool "logit", the reward terms "r" (and
         normalised "r_n"), the termination logits "done" (learned, or derived from the golem margins), the noise-free
         obs "o" (and normalised "o_n"), the golem margins "golem" (and normalised "g_n") if the head is on.
-        augment: the fit's input augmentation (xi dropout / noise); off for evaluation and imagination."""
+        augment: the fit's input augmentation (xi dropout / noise); off for evaluation and imagination.
+        exact_grad: gradients through the exact arm update (dls_hint=exact); the fit turns it off (its gradient
+        through the solve is ~200x the rest of the trunk's and took over the clipped step), imagination keeps it."""
         L = self.layout
         parts = [self.features(s), self._in(self.norm_a, a)]
         if self.cfg["a_mean"]:
             parts.append(self._in(self.norm_am, a if a_mean is None else a_mean))
+        if self.hint_mode == "state":  # detached: the solve's backward has NaNs (masked envs' unused branch); an input hint
+            with torch.no_grad():
+                h = self.hint(s.detach())
+            parts.append(self._in(self.norm_hint, h))
         x = torch.cat(parts + [self.xi_input(xi, augment), self._in(self.norm_exo, exo)], -1)
         with torch.autocast("cuda", torch.bfloat16, enabled=self.cfg["bf16"] and x.is_cuda):
             y = self._trunk(x).float()
+        if self.hint_mode == "next":
+            y = self._seed_stage(s, x, y, round_int)
         delta = self.norm_delta.denorm(y)
         # bools (latches, flags) are mostly thresholds of the NEXT continuous state: a second stage predicts their
         # logits from the input and the next state with the continuous part already updated
@@ -490,6 +551,9 @@ class WorldModel(nn.Module):
             z = self.cfg["golem_scale"] * torch.stack([over[..., c].amax(-1) for c in self.g_cols], -1)
             logit = logit.index_copy(-1, self.g_flag_pos, torch.cat([z, z.amax(-1, keepdim=True)], -1))
         s_next = L.apply(s, delta, logit, round_int)
+        if self.hint_mode == "exact":  # the task's per-step update on the predicted root pose (differentiable)
+            b1, q1, e1 = self.hint.exact_next(s, s_next, exact_grad)
+            s_next = s_next.index_copy(-1, self.exact_cols, torch.cat([b1, q1, e1], -1))
         ow_err = None
         if self.n_ow:  # drawn this step: the exo value is the next value
             f = (exo[..., self.ow_flags] > 0.5).to(s_next.dtype)
@@ -526,6 +590,8 @@ class WorldModel(nn.Module):
         L = self.layout
         tc, tb = L.targets(s0, s1)
         keep = (~p["ow_err"]).to(tc.dtype) if p.get("ow_err") is not None else torch.ones_like(tc[..., :1])
+        if self.hint_mode == "exact":  # computed exactly: not learned
+            keep = keep * (~self.exact_err).to(tc.dtype)
         kc = keep[..., :L.n_out] if keep.shape[-1] > 1 else keep
         st = (((p["y"] - self.norm_delta.norm(tc)) ** 2) * kc).mean(-1)
         if L.n_bool:
@@ -563,5 +629,9 @@ class WorldModel(nn.Module):
     def load(path: str, device="cpu") -> "WorldModel":
         ck = torch.load(path, map_location=device, weights_only=False)
         m = WorldModel(Schema.from_json(ck["schema"]), **ck["cfg"])
-        m.load_state_dict(ck["state_dict"])
+        missing, unexpected = m.load_state_dict(ck["state_dict"], strict=False)
+        new_norms = [k for k in missing if k.split(".")[0] in ("norm_hint",)]  # added after older checkpoints
+        if unexpected or len(missing) != len(new_norms):
+            raise RuntimeError(f"checkpoint mismatch: missing {sorted(set(missing) - set(new_norms))}, "
+                               f"unexpected {unexpected}")
         return m.to(device)
