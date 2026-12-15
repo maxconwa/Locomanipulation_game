@@ -218,6 +218,7 @@ class ImagineCfg:
     min_height: float = 0.0       # > 0: a pelvis below this (env frame, m) counts as fallen (contact proxy)
     fall_temp: float = 0.05       # the straight-through hard check's surrogate sigmoid temperature
     ramp: float = 1.0             # the arm goals' ramp (compose)
+    exact_grad: bool = True       # gradients through the exact arm update (False: its value only)
     sched: dict | None = None     # the exact reward terms' {"lin_std", "ang_std", "accel_scale"} (set from the schedule)
     obs_noise: bool = True        # re-add the actors' observation noise (ObsNoise; needs meta["obs_noise"])
     sensor_noise: bool = True     # the IMU's and the encoders' noise too (SensorNoise; needs the run's env cfg)
@@ -299,7 +300,7 @@ class Imaginer:
         if self.keep_actions is not None:  # the gradient-reach diagnostic: dJ/da_t per step (no step checkpointing)
             a.retain_grad()
             self.keep_actions.append(a)
-        p = self.wm(s, a, xi, exo, ramp=self.cfg.ramp, sched=self.cfg.sched)
+        p = self.wm(s, a, xi, exo, ramp=self.cfg.ramp, sched=self.cfg.sched, exact_grad=self.cfg.exact_grad)
         s1, o1 = p["s_next"], p["o"]
         d = torch.zeros(*s.shape[:-1], self.done_full, device=s.device, dtype=s.dtype)
         d = d.index_copy(-1, self.learned_pos.to(s.device), torch.sigmoid(p["done"]))

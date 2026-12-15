@@ -28,6 +28,7 @@ p.add_argument("--horizon", type=int, default=100)
 p.add_argument("--reach_rollouts", type=int, default=128)
 p.add_argument("--max_envs", type=int, default=256)
 p.add_argument("--run_dir", default="/home/max/wm_data/ckpts/paperv2d_57600")
+p.add_argument("--no_exact_grad", action="store_true")
 a = p.parse_args()
 dev = "cuda"
 wm = WorldModel.load(a.wm, dev).eval()
@@ -50,7 +51,7 @@ def batch(n):
 
 
 for ck in (True, False):
-    im = Imaginer(wm, agents, ImagineCfg(horizon=a.horizon, ckpt_steps=ck), rb.schema.meta.get("obs_noise"), term, env_cfg)
+    im = Imaginer(wm, agents, ImagineCfg(horizon=a.horizon, ckpt_steps=ck, exact_grad=not a.no_exact_grad), rb.schema.meta.get("obs_noise"), term, env_cfg)
     torch.cuda.synchronize(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
     base = torch.cuda.memory_allocated()
     try:
@@ -70,7 +71,7 @@ for ck in (True, False):
         ag.zero_grad(set_to_none=True)
 
 # gradient reach: dJ/da_t per step, no checkpointing, a small batch
-im = Imaginer(wm, agents, ImagineCfg(horizon=a.horizon, ckpt_steps=False), rb.schema.meta.get("obs_noise"), term, env_cfg)
+im = Imaginer(wm, agents, ImagineCfg(horizon=a.horizon, ckpt_steps=False, exact_grad=not a.no_exact_grad), rb.schema.meta.get("obs_noise"), term, env_cfg)
 im.keep_actions = []
 s, o, xi, rnn = batch(a.reach_rollouts)
 out = im.rollout(s, o, xi, rnn)
