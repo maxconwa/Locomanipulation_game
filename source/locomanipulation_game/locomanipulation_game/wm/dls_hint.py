@@ -213,10 +213,34 @@ class DLSHint:
         q = s[..., self.q0:self.q0 + 15]
         return torch.maximum(torch.minimum(q, self.p_high), self.p_low)
 
-    def solve(self, believed_b, seed_q, kin=None):
-        """The task's per-step solve: (B, 15) joint angles from seed_q toward believed_b (B, 14)."""
+    def bounds(self, ramp: float = 1.0):
+        """ArmTargetsCommand._step_bounds: the solve bounds with the torso's range scaled about its default angle by
+        torso_range_scale = the arm goals' ramp (warm_start_torso_hold; mdp/warm_start_ramp.torso_bounds, imported by
+        file); ramp >= 1: the full range."""
+        from .schedule import _ramp_module
+        return _ramp_module().torso_bounds(self.low, self.high, self.cfg.torso_q, float(ramp))
+
+    def solve_ramped(self, believed_b, seed_q, ramp=None, kin=None):
+        """The solve with the torso range at ramp: None / a float for the batch, or a (B,) tensor (one solve per
+        distinct value, selected per row: the task's bounds are per batch)."""
+        if ramp is None or not torch.is_tensor(ramp):
+            return self.solve(believed_b, seed_q, kin, self.bounds(1.0 if ramp is None else ramp))
+        values = torch.unique(ramp.detach().reshape(-1))
+        if len(values) == 1:
+            return self.solve(believed_b, seed_q, kin, self.bounds(float(values[0])))
+        out = None
+        for v in values.tolist():
+            q = self.solve(believed_b, seed_q, kin, self.bounds(v))
+            m = (ramp.reshape(-1, 1) == v)
+            out = q if out is None else torch.where(m, q, out)
+        return out
+
+    def solve(self, believed_b, seed_q, kin=None, bounds=None):
+        """The task's per-step solve: (B, 15) joint angles from seed_q toward believed_b (B, 14), inside bounds
+        (default: the full ranges)."""
         c = self.cfg
-        return (kin or self.kin).solve(believed_b.reshape(-1, 2, 7), seed_q, self.low, self.high, iters=c.iters, damping=c.damping,
+        low, high = bounds if bounds is not None else (self.low, self.high)
+        return (kin or self.kin).solve(believed_b.reshape(-1, 2, 7), seed_q, low, high, iters=c.iters, damping=c.damping,
                               rot_weight=c.rot_weight, torso_weight=c.torso_weight,
                               torso_center_gain=c.torso_center_gain)
 
@@ -225,17 +249,18 @@ class DLSHint:
         p, _ = self.kin._arm_links(q)
         return (p[:, :, 6] - believed_b.reshape(-1, 2, 7)[..., :3]).norm(dim=-1).amax(dim=1)
 
-    def exact_next(self, s, s_next, grad: bool = True):
+    def exact_next(self, s, s_next, grad: bool = True, ramp=None):
         """The task's per-step update (ArmTargetsCommand._update_command) on a predicted next state: (believed_b,
         seed_q, seed_error) at t+1, (B, 14), (B, 15), (B, 1). Where the task solves (arm_mode, no rest goal, from s):
         believed_b(t+1) = the goal_v riding on the stance frame (the pelvis's position at stance_height over the ground,
         its heading) re-expressed in the pelvis frame of s_next's root pose; seed_q(t+1) = the solve from seed_q(t)
         toward it; seed_error(t+1) = the solution's worst wrist position error. Elsewhere believed_b and seed_q are
         unchanged and seed_error is 0. Differentiable in s_next's root pose and in s (non-finite gradients that the
-        solve's sqrt / norm at zero can produce are zeroed at its inputs); grad=False: no gradient (the model fit)."""
+        solve's sqrt / norm at zero can produce are zeroed at its inputs); grad=False: no gradient (the model fit).
+        ramp: the arm goals' ramp (the torso range's scale in the solve bounds; a float or (B,)); None: 1."""
         if not grad:
             with torch.no_grad():
-                return self.exact_next(s.detach(), s_next.detach(), True)
+                return self.exact_next(s.detach(), s_next.detach(), True, ramp)
         G = self._g
         q = s[..., self.q0:self.q0 + 15]
         b0 = s[..., self.b0:self.b0 + 14]
@@ -253,13 +278,13 @@ class DLSHint:
         b1 = torch.where(on, b1, b0)
         b_in, q_in = _sanitize_grad(b1), _sanitize_grad(q)
         with torch.no_grad():  # the value: the task's own code
-            q_val = self.solve(b_in, q_in)
+            q_val = self.solve_ramped(b_in, q_in, ramp)
         if torch.is_grad_enabled() and (b_in.requires_grad or q_in.requires_grad):
             # the gradient: the same solve with finite-derivative rotation helpers, and the torso angle nudged off 0 (the
             # torso's nullspace pull is 0 at 0, and the solve's norms of it then have NaN derivatives)
             q_g = q_in + torch.zeros_like(q_in).index_fill(-1, torch.tensor([0], device=q.device), 1e-6) \
                 * (q_in[..., :1].abs() < 1e-6)
-            q_s = self.solve(b_in, q_g, self.kin_grad)
+            q_s = self.solve_ramped(b_in, q_g, ramp, self.kin_grad)
             q_val = q_s + (q_val - q_s).detach()
         q1 = torch.where(on, q_val, q)
         e1 = torch.where(on, self.seed_error(b_in, q1).unsqueeze(-1), torch.zeros_like(q[..., :1]))

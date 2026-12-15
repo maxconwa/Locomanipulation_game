@@ -50,6 +50,7 @@ class Replay:
         self.storage, self.head, self.size = storage, 0, 0  # head: the physical index of the next write
         self.env_ids = torch.arange(n_envs)  # the dataset's env index of each stored env
         self.cols, self._src_cols = {}, {}  # key -> (stored columns, full-width row with the constants) (load)
+        self.glob = None  # (capacity, G): the chunk's per-step globals (schema.meta["globals"]: ramps, stages), if any
         self.val_envs = torch.zeros(n_envs, dtype=torch.bool)
         self._starts = {}
 
@@ -83,6 +84,11 @@ class Replay:
         for i in range(0, T, self.capacity):  # a block longer than the ring keeps its newest steps
             n = min(self.capacity, T - i)
             idx = (self.head + torch.arange(n)) % self.capacity
+            if "glob" in block and block["glob"] is not None:  # per step, shared by the envs
+                g = block["glob"][i:i + n]
+                if self.glob is None:
+                    self.glob = torch.zeros(self.capacity, g.shape[-1], device=self.storage)
+                self.glob[idx.to(self.storage)] = g.to(self.storage, torch.float32)
             for key, buf in self.data.items():
                 src = block[key][i:i + n]
                 if key in self._src_cols:  # constant columns are not stored
@@ -135,6 +141,8 @@ class Replay:
                 w[..., c] = out[key]
                 out[key] = w
         out["live"] = (~out.pop("reset")).float()
+        if self.glob is not None:  # (B, k, G): each window step's globals
+            out["glob"] = self.glob[tt[:, :k]].to(self.device, non_blocking=True)
         return out
 
     def sample(self, batch: int, k: int, split: str = "train", generator: torch.Generator | None = None):
@@ -194,6 +202,9 @@ class Replay:
         rb.env_ids, rb.cols = env_ids, {k: (c.to(rb.device), v.to(rb.device)) for k, (c, v) in cols.items()}
         rb._src_cols = cols
         for h in heads:
-            rb.extend({k: (h[k] if whole else h[k][:, env_ids]) for k in keep})
+            block = {k: (h[k] if whole else h[k][:, env_ids]) for k in keep}
+            if "glob" in h and h["glob"].dim() == 2:
+                block["glob"] = h["glob"]
+            rb.extend(block)
         del heads
         return rb

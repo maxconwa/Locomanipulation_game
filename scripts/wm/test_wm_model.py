@@ -260,3 +260,31 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_exact_dls_ramp():
+    """The exact arm update's torso range follows the arm goals' ramp (the task's torso_bounds): at ramp 0 the torso
+    stays at its default angle, at ramp 1 it may move; per-row ramps pick per row. The replay carries the per-step
+    globals. Skipped without v3 / the assets."""
+    import pytest
+    from locomanipulation_game.wm.dls_hint import ArmIKCfg, DLSHint
+    if not (os.path.exists(os.path.join(V3, "chunk_0003.pt")) and os.path.exists(ArmIKCfg.urdf)):
+        pytest.skip("needs v3 data and CL_Assets")
+    sch = Schema.from_json(open(os.path.join(V3, "schema.json")).read())
+    h = DLSHint(sch, "cpu")
+    lo0, hi0 = h.bounds(0.0)
+    assert lo0[0] == hi0[0] == h.cfg.torso_q and torch.equal(lo0[1:], h.low[1:])
+    assert torch.equal(h.bounds(1.0)[0], h.low)
+    c = torch.load(os.path.join(V3, "chunk_0003.pt"), mmap=True, map_location="cpu")
+    s0, s1 = c["s"][10, :256].float(), c["s"][11, :256].float()
+    _, q_full, _ = h.exact_next(s0, s1, False, 1.0)
+    _, q_held, _ = h.exact_next(s0, s1, False, 0.0)
+    on = (s0[:, h.arm] > 0.5) & (s0[:, h.rest] < 0.5)
+    assert torch.all(q_held[on, 0] == h.cfg.torso_q) and (q_full[on, 0] != h.cfg.torso_q).any()
+    mixed = torch.where(torch.arange(256) % 2 == 0, 0.0, 1.0)
+    _, q_mix, _ = h.exact_next(s0, s1, False, mixed)
+    assert torch.equal(q_mix[0::2], q_held[0::2]) and torch.equal(q_mix[1::2], q_full[1::2])
+    rb = Replay.load(V3, "cpu", env_ids=torch.arange(8), keys=("s", "reset", "a", "xi", "exo", "r", "d", "o"))
+    b = rb.sample(16, 4)
+    gi = sch.meta["globals"].index("goal_ramp")
+    assert b["glob"].shape == (16, 4, len(sch.meta["globals"])) and torch.all(b["glob"][..., gi] == 1.0)

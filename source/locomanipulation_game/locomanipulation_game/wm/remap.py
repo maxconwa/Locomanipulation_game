@@ -41,6 +41,9 @@ def remap_index(src: Schema, dst: Schema) -> dict:
            "exo": _group_index(src.exo_groups, dst.exo_groups, "exo"),
            "r": _name_index(src.reward_terms, dst.reward_terms, "reward term"),
            "d": _name_index(src.done_terms, dst.done_terms, "done term")}
+    gs, gd = src.meta.get("globals"), dst.meta.get("globals")
+    if gs is not None and gd is not None and list(gs) != list(gd):
+        raise ValueError(f"the per-step globals differ: {gs} vs {gd}")
     if src.action_dims != dst.action_dims:
         raise ValueError(f"action dims differ: {src.action_dims} vs {dst.action_dims}")
     o = []

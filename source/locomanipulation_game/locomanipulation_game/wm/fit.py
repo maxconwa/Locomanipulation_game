@@ -80,6 +80,14 @@ class FitCfg:
     seed: int = 0
 
 
+def _ramp(model: WorldModel, b: dict, j: int):
+    """Step j's arm-goal ramp from the window's recorded globals (B,), or None (1) without them."""
+    names = model.schema.meta.get("globals", []) if isinstance(model.schema.meta, dict) else []
+    if "glob" not in b or "goal_ramp" not in names:
+        return None
+    return b["glob"][:, j, names.index("goal_ramp")]
+
+
 def _at(b: dict, key: str, j: int):
     """Step j of an optional window key (None if the data has no such key)."""
     return b[key][:, j] if key in b else None
@@ -106,7 +114,7 @@ def window_loss(model: WorldModel, b: dict, k: int, detach_heads: bool, weights:
     per_window = 0.0  # (B,) the weighted total of each window
     for j in range(k):
         p = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), detach_heads=detach_heads,
-                  augment=True, exact_grad=False)
+                  augment=True, exact_grad=False, ramp=_ramp(model, b, j))
         lj = model.losses(p, s_hat, b["s"][:, j + 1], b["r"][:, j], b["d"][:, j], b["o"][:, j], b["live"][:, j],
                           _at(b, "golem", j), huber)
         for key in parts:
@@ -195,7 +203,8 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
         s_hat = b["s"][:, 0]
         for j in range(k):
             s0, s1, live = b["s"][:, j], b["s"][:, j + 1], b["live"][:, j]
-            tf = model(s0, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), round_int=True)  # teacher forced
+            tf = model(s0, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), round_int=True,
+                       ramp=_ramp(model, b, j))  # teacher forced
             if "golem" in tf and "golem" in b:
                 g1.add(tf["golem"] - b["golem"][:, j].clamp(-5, 5))
                 gv.add(b["golem"][:, j].clamp(-5, 5))
@@ -215,7 +224,8 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
             btgt.append(s1[..., L.bool][m])
             bcur.append(s0[..., L.bool][m])
             if open_loop:
-                ol = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), round_int=True)
+                ol = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), round_int=True,
+                           ramp=_ramp(model, b, j))
                 s_hat = ol["s_next"]
         if open_loop:
             live_k = b["live"][:, k - 1]

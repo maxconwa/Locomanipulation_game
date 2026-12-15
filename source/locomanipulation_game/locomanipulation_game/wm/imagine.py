@@ -298,7 +298,7 @@ class Imaginer:
         if self.keep_actions is not None:  # the gradient-reach diagnostic: dJ/da_t per step (no step checkpointing)
             a.retain_grad()
             self.keep_actions.append(a)
-        p = self.wm(s, a, xi, exo)
+        p = self.wm(s, a, xi, exo, ramp=self.cfg.ramp)
         s1, o1 = p["s_next"], p["o"]
         d = torch.zeros(*s.shape[:-1], self.done_full, device=s.device, dtype=s.dtype)
         d = d.index_copy(-1, self.learned_pos.to(s.device), torch.sigmoid(p["done"]))
