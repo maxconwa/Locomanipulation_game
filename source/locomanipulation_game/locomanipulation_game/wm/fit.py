@@ -111,6 +111,34 @@ def batch_sched(model: WorldModel, b: dict):
     return {"lin_std": one(lin), "ang_std": one(ang), "accel_scale": one(g[..., names.index("action_accel_scale")])}
 
 
+def _ramp_groups(model: WorldModel, b: dict):
+    """The batch split by its windows' arm-goal ramp: [(sub-batch, weight = its share of the rows, compiled)], one
+    constant ramp per sub-batch (a mixed-dataset batch holds ramp 1 and ramp 0 windows; a window whose ramp changes
+    inside it, at a gate, goes to an uncompiled sub-batch)."""
+    names = model.schema.meta.get("globals", []) if isinstance(model.schema.meta, dict) else []
+    if "glob" not in b or "goal_ramp" not in names:
+        return [(b, 1.0, True)]
+    g = b["glob"][..., names.index("goal_ramp")]
+    first = g[:, 0]
+    const = torch.all(g == first.unsqueeze(1), dim=1)
+    values = torch.unique(first[const]).tolist()
+    if len(values) <= 1 and bool(const.all()):
+        return [(b, 1.0, True)]
+    n = g.shape[0]
+    groups = [(const & (first == v), True) for v in values] + ([(~const, False)] if not bool(const.all()) else [])
+    return [({k: v[m] for k, v in b.items()}, float(m.sum()) / n, c) for m, c in groups if bool(m.any())]
+
+
+def _warm_bounds(model: WorldModel, ramp):
+    """Compute the exact arm solve's torso bounds for the batch's ramp value(s) eagerly, outside torch.compile (the
+    trace then only reads the cache: inductor failed to lower torso_bounds' clamp)."""
+    hint = getattr(model, "hint", None)
+    if hint is None or not hasattr(hint, "bounds") or ramp is None:
+        return
+    for v in (torch.unique(ramp).tolist() if torch.is_tensor(ramp) else [ramp]):
+        hint.bounds(v)
+
+
 def _sched(sched, j: int):
     return None if sched is None else {k: (v[:, j] if torch.is_tensor(v) else v) for k, v in sched.items()}
 
@@ -419,8 +447,16 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
         for _ in range(cfg.batches_per_update):
             b = nxt.result()
             nxt = pool.submit(rb.sample, cfg.batch, cfg.k, "train", gen)
-            total, parts = loss_fn(model, b, cfg.k, cfg.detach_heads, cfg.weights, cfg.huber, cfg.window_cap,
-                                   batch_ramp(model, b), batch_sched(model, b))
+            total, parts = 0.0, {}
+            for sub, w, compiled in _ramp_groups(model, b):  # one ramp value per sub-batch (torch.compile constants)
+                br = batch_ramp(model, sub)
+                _warm_bounds(model, br)
+                fn = loss_fn if compiled else window_loss
+                tot, pt = fn(model, sub, cfg.k, cfg.detach_heads, cfg.weights, cfg.huber, cfg.window_cap,
+                             br, batch_sched(model, sub))
+                total = total + w * tot
+                for key, v in pt.items():
+                    parts[key] = parts.get(key, 0.0) + w * v
             for o in opts.values():
                 o.zero_grad(set_to_none=True)
             total.backward()
