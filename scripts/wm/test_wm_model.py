@@ -151,7 +151,10 @@ def test_dls_exact_mode():
     _, q1, _ = H.exact_next(s0, sx)
     q1.sum().backward()
     assert torch.isfinite(sx.grad).all() and sx.grad.abs().sum() > 0
-    assert m.exact_err.sum() == 30 and len(m.exact_cols) == 30
+    pg = next(g for g in sch.state_groups if g.name == "env.action_manager._terms[arm_pos]._posture")
+    live = (~c["reset"][10, :512]).to(DEV)
+    assert (H.posture_next(s0) - s1[:, pg.start:pg.start + 15])[live].abs().max() < 1e-6
+    assert m.exact_err.sum() == 45 and len(m.exact_cols) == 45
 
 
 def test_kind_roundtrip():

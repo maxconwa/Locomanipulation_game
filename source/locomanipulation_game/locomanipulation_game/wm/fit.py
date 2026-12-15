@@ -70,6 +70,9 @@ class FitCfg:
     ckpt_windows: int = 4096
     patience: int = 0                # > 0: stop after this many checkpoints without a 1% gain (the report uses the best)
     resume: bool = False             # continue from <out_dir>/ckpt.pt if it exists
+    huber: float = 0.0               # > 0: Huber state / obs loss with this threshold (normalised units)
+    window_cap: float = 0.0          # > 0: each window's total loss soft-capped at this (cap x tanh(loss / cap)):
+    #                                  rare wild windows (train-loss spikes of 1e5) no longer swamp an update
     head_weight_decay: float = 0.0   # > 0: AdamW decay on the heads only (they overfit across envs; the trunk does not)
     weight_decay: float = 0.0        # > 0: AdamW with this decoupled weight decay (all groups)
     model: dict = dataclasses.field(default_factory=dict)  # WorldModel switches (WorldModel.DEFAULTS), e.g.
@@ -92,24 +95,31 @@ def lr_scale(cfg: "FitCfg", u: int) -> float:
     return cfg.lr_final + (1 - cfg.lr_final) * 0.5 * (1 + math.cos(math.pi * min(x, 1.0)))
 
 
-def window_loss(model: WorldModel, b: dict, k: int, detach_heads: bool, weights: dict):
-    """The k-step autoregressive loss of a window batch: (total, {part: mean summed over steps})."""
+def window_loss(model: WorldModel, b: dict, k: int, detach_heads: bool, weights: dict, huber: float = 0.0,
+                window_cap: float = 0.0):
+    """The k-step autoregressive loss of a window batch: (total, {part: mean summed over steps}). huber / window_cap:
+    the robust variants (FitCfg); the reported parts are the uncapped per-part means."""
     s_hat = b["s"][:, 0]
     is_bool = torch.zeros(s_hat.shape[-1], dtype=torch.bool, device=s_hat.device)
     is_bool[model.layout.bool] = True
     parts = {key: 0.0 for key in weights}
+    per_window = 0.0  # (B,) the weighted total of each window
     for j in range(k):
         p = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), detach_heads=detach_heads,
                   augment=True, exact_grad=False)
         lj = model.losses(p, s_hat, b["s"][:, j + 1], b["r"][:, j], b["d"][:, j], b["o"][:, j], b["live"][:, j],
-                          _at(b, "golem", j))
+                          _at(b, "golem", j), huber)
         for key in parts:
             parts[key] = parts[key] + lj[key].mean()
+            per_window = per_window + weights[key] * lj[key]
         # the bools feed the next step as hard values WITHOUT their straight-through gradient: otherwise the later
         # steps' continuous losses reach the bool stage through the surrogate gradient and swamp its BCE (measured:
         # bool-stage grad norm ~100, latch flips never sharpened)
         s_hat = torch.where(is_bool, p["s_next"].detach(), p["s_next"])
-    total = sum(weights[key] * parts[key] for key in parts)
+    if window_cap > 0:
+        total = (window_cap * torch.tanh(per_window / window_cap)).mean()
+    else:
+        total = sum(weights[key] * parts[key] for key in parts)
     return total, parts
 
 
@@ -346,7 +356,7 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
         for _ in range(cfg.batches_per_update):
             b = nxt.result()
             nxt = pool.submit(rb.sample, cfg.batch, cfg.k, "train", gen)
-            total, parts = loss_fn(model, b, cfg.k, cfg.detach_heads, cfg.weights)
+            total, parts = loss_fn(model, b, cfg.k, cfg.detach_heads, cfg.weights, cfg.huber, cfg.window_cap)
             for o in opts.values():
                 o.zero_grad(set_to_none=True)
             total.backward()

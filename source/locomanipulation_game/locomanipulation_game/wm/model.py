@@ -222,6 +222,14 @@ class Layout:
 # ---- the model ---------------------------------------------------------------------------------------------------
 
 
+def _sq(e, huber: float = 0.0):
+    """e^2, or (huber > 0) 2 x the Huber loss with threshold huber (e^2 inside, 2 huber |e| - huber^2 outside)."""
+    if huber <= 0:
+        return e * e
+    a = e.abs()
+    return torch.where(a < huber, e * e, 2 * huber * a - huber * huber)
+
+
 def _is_flag(g) -> bool:
     """An exo group that marks a draw (a resample / draw flag)."""
     return g.kind == "bool" and re.search(r"(resampled|drawn|draw|_flag)$", g.name) is not None
@@ -279,8 +287,8 @@ class WorldModel(nn.Module):
     #               extra trunk input: hint = solve(believed_b, seed_q) - seed_q (the model still predicts seed_q);
     #               detached (no gradient through the solve). "state" (or True): from the state's believed_b, one step
     #               stale. "next": from the trunk's predicted believed_b(t+1), into a small second stage (seed_net) that
-    #               predicts seed_q's delta on the steps the task solves. "exact": believed_b, seed_q and seed_error at
-    #               t+1 are the task's own update (wm/dls_hint.exact_next) on the predicted root pose, not learned (no
+    #               predicts seed_q's delta on the steps the task solves. "exact": believed_b, seed_q, seed_error and
+    #               the arm action's _posture at t+1 are the task's own update (wm/dls_hint.exact_next) on the predicted root pose, not learned (no
     #               loss on them), differentiable (Max 2026-12-14)
     #   done_loss   "bce" | "balanced" | "focal" for the termination heads (balanced/focal logits are not calibrated
     #               probabilities: mind the soft survival in imagination)
@@ -321,7 +329,7 @@ class WorldModel(nn.Module):
         self.exact_err = torch.zeros(L.n_out + L.n_bool, dtype=torch.bool)  # error dims computed exactly (no loss)
         if self.hint_mode == "exact":  # believed_b, seed_q, seed_error at t+1: the task's own update (no learning)
             pre = self.hint.PREFIX
-            names = [pre + n for n in ("believed_b", "seed_q", "seed_error")]
+            names = [pre + n for n in ("believed_b", "seed_q", "seed_error")] + ["env.action_manager._terms[arm_pos]._posture"]
             gidx = [i for i, g in enumerate(schema.state_groups) if g.name in names]
             self.exact_err = torch.isin(L.err_group, torch.tensor(gidx))
             G = {g.name: g for g in schema.state_groups}
@@ -553,7 +561,8 @@ class WorldModel(nn.Module):
         s_next = L.apply(s, delta, logit, round_int)
         if self.hint_mode == "exact":  # the task's per-step update on the predicted root pose (differentiable)
             b1, q1, e1 = self.hint.exact_next(s, s_next, exact_grad)
-            s_next = s_next.index_copy(-1, self.exact_cols, torch.cat([b1, q1, e1], -1))
+            p1 = self.hint.posture_next(s)  # the clamp of the current seed_q (process_actions at step t)
+            s_next = s_next.index_copy(-1, self.exact_cols, torch.cat([b1, q1, e1, p1], -1))
         ow_err = None
         if self.n_ow:  # drawn this step: the exo value is the next value
             f = (exo[..., self.ow_flags] > 0.5).to(s_next.dtype)
@@ -581,19 +590,20 @@ class WorldModel(nn.Module):
         p = self.forward(s, a, xi, exo, a_mean, round_int=round_int)
         return p["s_next"], p["r"], p["done"], p["o"]
 
-    def losses(self, p: dict, s0, s1, r, d, o, live, golem=None) -> dict:
+    def losses(self, p: dict, s0, s1, r, d, o, live, golem=None, huber: float = 0.0) -> dict:
         """Per-sample loss parts of one step (each (B,)): "state" (mean normalised squared delta error over the
         continuous outputs + mean BCE over the bools), "reward" (mean over the terms of the
         normalised squared error), "done" (mean BCE over the learned done terms), "obs" (mean normalised squared error).
         The state and obs parts are masked by live (0 where the step reset). "golem": the margins' mean normalised
-        squared error (0 without the head)."""
+        squared error (0 without the head). huber > 0: the state and obs squared errors become Huber (2x, so equal to
+        the square below huber normalised units, linear above): one wild window no longer dominates a step."""
         L = self.layout
         tc, tb = L.targets(s0, s1)
         keep = (~p["ow_err"]).to(tc.dtype) if p.get("ow_err") is not None else torch.ones_like(tc[..., :1])
         if self.hint_mode == "exact":  # computed exactly: not learned
             keep = keep * (~self.exact_err).to(tc.dtype)
         kc = keep[..., :L.n_out] if keep.shape[-1] > 1 else keep
-        st = (((p["y"] - self.norm_delta.norm(tc)) ** 2) * kc).mean(-1)
+        st = (_sq(p["y"] - self.norm_delta.norm(tc), huber) * kc).mean(-1)
         if L.n_bool:
             kb = keep[..., L.n_out:] if keep.shape[-1] > 1 else keep
             st = st + (self._bce(p["logit"], tb, self.cfg["bool_loss"], self.norm_s.mean[L.bool],
@@ -601,7 +611,7 @@ class WorldModel(nn.Module):
         rw = ((p["r_n"] - self.norm_r.norm(r)) ** 2).mean(-1)
         dn = self._bce(p["done"], d[..., self.done_idx], self.cfg["done_loss"], self.norm_d.mean[:self.n_done]).mean(-1) \
             if self.n_done else torch.zeros_like(rw)
-        ob = ((p["o_n"] - self.norm_o.norm(o)) ** 2).mean(-1)
+        ob = _sq(p["o_n"] - self.norm_o.norm(o), huber).mean(-1)
         gl = ((p["g_n"] - self.norm_g.norm(golem.clamp(-5, 5))) ** 2).mean(-1) \
             if self.n_golem and golem is not None else torch.zeros_like(rw)
         return dict(state=st * live, reward=rw, done=dn, obs=ob * live, golem=gl)
