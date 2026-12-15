@@ -131,3 +131,22 @@ def test_truncated_bptt_windows():
     out2 = im2.rollout(s, o, xi, boot_weight=0.0)
     sum(out2["J"][u].sum() for u in out2["J"]).backward()
     assert torch.allclose(g_win, im2.keep_actions[0].grad, atol=1e-5)
+
+
+def test_flag_feedback_detached_by_default():
+    """Imagination feeds the bool flags back as values only by default (Max: as the fit does): the next state's bool
+    columns carry no gradient to the action, the continuous ones do; "state_reward" also detaches the heads' inputs."""
+    _need(WM, os.path.join(V3, "chunk_0001.pt"), os.path.join(RUN, "params", "env.yaml"))
+    from locomanipulation_game.wm.imagine import ImagineCfg
+    assert ImagineCfg().detach_flags == "state"
+    im = _imaginer(1, 0)
+    c = torch.load(os.path.join(V3, "chunk_0001.pt"), mmap=True, map_location="cpu")
+    s, xi = c["s"][5, :4].float(), c["xi"][5, :4].float()
+    a = torch.zeros(4, im.wm.schema.action_dim, requires_grad=True)
+    s1 = im.wm(s, a, xi, torch.zeros(4, im.wm.schema.exo_dim))["s_next"]
+    cols = im.bool_cols
+    s1d = s1.index_copy(-1, cols, s1[..., cols].detach())  # the rollout's feedback (Imaginer.rollout)
+    g_b, = torch.autograd.grad(s1d[:, cols].sum(), a, allow_unused=True, retain_graph=True)
+    assert g_b is None or g_b.abs().sum() == 0
+    g_c, = torch.autograd.grad(s1d[:, 7:10].sum(), a)  # root linear velocity
+    assert g_c.abs().sum() > 0

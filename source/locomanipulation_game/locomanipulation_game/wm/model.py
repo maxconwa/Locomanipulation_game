@@ -660,7 +660,8 @@ class WorldModel(nn.Module):
         return x
 
     def forward(self, s, a, xi, exo, a_mean=None, detach_heads: bool = False, round_int: bool = False,
-                augment: bool = False, exact_grad: bool = True, ramp=None, sched: dict | None = None) -> dict:
+                augment: bool = False, exact_grad: bool = True, ramp=None, sched: dict | None = None,
+                detach_flags_heads: bool = False) -> dict:
         """One step. Returns s_next, the trunk's normalised delta "y" and bool "logit", the reward terms "r" (and
         normalised "r_n"), the termination logits "done" (learned, or derived from the golem margins), the noise-free
         obs "o" (and normalised "o_n"), the golem margins "golem" (and normalised "g_n") if the head is on.
@@ -711,7 +712,13 @@ class WorldModel(nn.Module):
             full = torch.zeros_like(s_next).index_copy(-1, self.ow_state_cols, exo[..., self.ow_exo_cols])
             s_next = torch.where(f @ self.ow_m_state > 0, full, s_next)
             ow_err = f @ self.ow_m_err > 0
-        hn = self.features(s_next.detach() if detach_heads else s_next)
+        if detach_heads:
+            s_heads = s_next.detach()
+        elif detach_flags_heads:  # the bool flags' straight-through gradient does not reach the heads' inputs
+            s_heads = s_next.index_copy(-1, L.bool, s_next[..., L.bool].detach()) if L.n_bool else s_next
+        else:
+            s_heads = s_next
+        hn = self.features(s_heads)
         hx = torch.cat([x, hn], -1)
         with torch.autocast("cuda", torch.bfloat16, enabled=self.cfg["bf16"] and x.is_cuda):
             r_n = self.reward_head(hx).float()
