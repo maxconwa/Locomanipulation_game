@@ -84,6 +84,128 @@ class ObsNoise:
         return torch.cat(parts, -1)
 
 
+def _task_file(name: str, rel: str):
+    """A task module loaded by file (pure torch: no Isaac)."""
+    import importlib.util
+    import os
+    import sys
+    if name not in sys.modules:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), *rel.split("/"))
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+def _euler_quat(roll, pitch, yaw):
+    """isaaclab quat_from_euler_xyz (w, x, y, z)."""
+    cr, sr, cp, sp, cy, sy = (torch.cos(roll / 2), torch.sin(roll / 2), torch.cos(pitch / 2), torch.sin(pitch / 2),
+                              torch.cos(yaw / 2), torch.sin(yaw / 2))
+    return torch.stack([cy * cr * cp + sy * sr * sp, cy * sr * cp - sy * cr * sp, cy * cr * sp + sy * sr * cp,
+                        sy * cr * cp - cy * sr * sp], -1)
+
+
+def _qrot_inv(q, v):
+    w, x, y, z = q.unbind(-1)
+    qv = torch.stack([x, y, z], -1)
+    tt = 2 * torch.cross(qv, v, dim=-1)
+    return v - w.unsqueeze(-1) * tt + torch.cross(qv, tt, dim=-1)
+
+
+class SensorNoise:
+    """The torso IMU's and the encoders' noise on the actors' observations, per rollout (stateful), from
+    meta["obs_noise"]["imu"] / ["encoder_offset"] (lowstate_imu.LowstateImu with its nominal cfg) and the run's physics
+    dt / decimation:
+      base_ang_vel       + the gyro low-pass (imu_filter.GyroLowpass, imported by file: linear, so the noisy minus
+                         the clean output is the low-pass of the noise alone) of bias + white noise + vibration, at
+                         the physics rate (decimation samples per policy step)
+      projected_gravity  the clean vector seen through the bias rotation and a fresh roll / pitch noise rotation
+      joint_pos          + each leg joint's encoder offset (rad_by_pattern), drawn per rollout
+    Draws per rollout from the cfg ranges (the per-episode draws). Not modelled: the quaternion's lag (<= 5 ms) and the
+    offsets' effect on the motors (zero in noise-off data, so outside the world model)."""
+
+    def __init__(self, meta: dict, physics_dt: float, decimation: int, step_dt: float, target_rate_col=None,
+                 device="cpu"):
+        import re
+        self.imu, self.dt, self.dec, self.step_dt = meta["imu"]["cfg"], physics_dt, decimation, step_dt
+        self.hz = float(meta["imu"]["gyro_lowpass_hz"])
+        self.lp = _task_file("wm_imu_filter", "tasks/locomanip_marl/imu_filter.py")
+        terms = [x for x in meta["terms"] if x["corrupted_in_training"]]
+        self.gyro = [x["o_slice"][0] for x in terms if x["func"] == "lowstate_gyro"]
+        self.grav = [x["o_slice"][0] for x in terms if x["func"] == "lowstate_projected_gravity"]
+        self.jpos = [x["o_slice"][0] for x in terms if x["func"] == "joint_pos_rel_measured"]
+        lower = _lower_joint_names()
+        pats = meta["encoder_offset"]["rad_by_pattern"] or {}
+        amp = [next((v for p_, v in pats.items() if re.fullmatch(p_, n)), 0.0) for n in lower]
+        self.enc_amp = torch.tensor(amp, device=device)
+        self.target_rate_col = target_rate_col
+        self.device = device
+
+    def start(self, n: int):
+        """Draw the per-rollout parameters and reset the noise filter."""
+        c, dev = self.imu, self.device
+        u = lambda lo, hi, *s: lo + (hi - lo) * torch.rand(n, *s, device=dev)  # noqa: E731
+        deg = math.pi / 180
+        b = c["quat_bias_deg"]
+        self.bias_q = _euler_quat(*(u(b[k][0] * deg, b[k][1] * deg) for k in ("roll", "pitch", "yaw")))
+        center, lim = torch.tensor(c["gyro_bias_center"], device=dev), torch.tensor(c["gyro_bias"], device=dev)
+        self.gbias = center + (2 * torch.rand(n, 3, device=dev) - 1) * lim
+        self.vgain, self.vhz = u(*c["vibration_gain"]), u(*c["vibration_hz"])
+        self.vphase, self.time = u(0.0, 2 * math.pi, 3), torch.zeros(n, device=dev)
+        self.axes = torch.tensor(c["vibration_axes"], device=dev)
+        self.filt = self.lp.GyroLowpass(self.hz, self.dt, n, dev)
+        self.enc = (2 * torch.rand(n, len(self.enc_amp), device=dev) - 1) * self.enc_amp
+
+    def __call__(self, o, s):
+        """o with the sensors' noise (one policy step: advances the gyro filter by decimation samples)."""
+        c = self.imu
+        rate = s[..., self.target_rate_col].detach() if self.target_rate_col is not None else torch.zeros_like(self.time)
+        std = c["vibration_per_target_rate"] * self.vgain * rate
+        for _ in range(self.dec):
+            wave = torch.sin(2 * math.pi * self.vhz.unsqueeze(1) * self.time.unsqueeze(1) + self.vphase)
+            u = self.gbias + c["gyro_noise"] * torch.randn_like(self.gbias) + math.sqrt(2.0) * std.unsqueeze(1) \
+                * self.axes * wave
+            self.filt(u)
+            self.time = self.time + self.dt
+        g_noise = self.filt.output.to(o.dtype)
+        nz = torch.randn(o.shape[0], 2, device=o.device) * (c["quat_noise_deg"] * math.pi / 180)
+        q = _qmul_(self.bias_q, _euler_quat(nz[:, 0], nz[:, 1], torch.zeros_like(nz[:, 0])))
+        parts, last = [], 0
+        edits = sorted([(a, 3, "g") for a in self.gyro] + [(a, 3, "p") for a in self.grav]
+                       + [(a, len(self.enc_amp), "e") for a in self.jpos])
+        for a, n, kind in edits:
+            x = o[..., a:a + n]
+            if kind == "g":
+                x = x + g_noise
+            elif kind == "p":
+                x = x + (_qrot_inv(q, x.detach()) - x.detach())
+            else:
+                x = x + self.enc
+            parts += [o[..., last:a], x]
+            last = a + n
+        parts.append(o[..., last:])
+        return torch.cat(parts, -1)
+
+
+def _qmul_(a, b):
+    aw, ax, ay, az = a.unbind(-1)
+    bw, bx, by, bz = b.unbind(-1)
+    return torch.stack([aw * bw - ax * bx - ay * by - az * bz, aw * bx + ax * bw + ay * bz - az * by,
+                        aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw], -1)
+
+
+def _lower_joint_names() -> list:
+    """assets/h1_2.py's LOWER_JOINT_NAMES, read from the file's source (the actors' first 12 joint_pos columns)."""
+    import ast
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "h1_2.py")
+    for node in ast.parse(open(path).read()).body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "LOWER_JOINT_NAMES" for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise ValueError("LOWER_JOINT_NAMES not found in assets/h1_2.py")
+
+
 @dataclasses.dataclass
 class ImagineCfg:
     horizon: int = 100            # H (wm_design: 1.0 s at 100 Hz; 64 / 32 as fallbacks)
@@ -91,12 +213,13 @@ class ImagineCfg:
     gae_lambda: float = 0.95
     sample_actions: bool = True   # reparameterised Gaussian actions (False: the mean)
     ckpt_steps: bool = True       # torch.utils.checkpoint around each imagined step
-    max_roll: float = 0.8         # MarlTerminationsCfg.fell
-    max_pitch: float = 1.0
+    max_roll: float | None = None   # overrides of the fall termination's limits; None: the run's env cfg
+    max_pitch: float | None = None  # (terminations.fell.params, passed to Imaginer as term_params)
     min_height: float = 0.0       # > 0: a pelvis below this (env frame, m) counts as fallen (contact proxy)
     fall_temp: float = 0.05       # the straight-through hard check's surrogate sigmoid temperature
     ramp: float = 1.0             # the arm goals' ramp (compose)
     obs_noise: bool = True        # re-add the actors' observation noise (ObsNoise; needs meta["obs_noise"])
+    sensor_noise: bool = True     # the IMU's and the encoders' noise too (SensorNoise; needs the run's env cfg)
 
 
 def _roll_pitch(q):
@@ -109,11 +232,25 @@ def _roll_pitch(q):
 class Imaginer:
     """Rollouts of the agents through a frozen world model (see the module docstring)."""
 
-    def __init__(self, wm: WorldModel, agents: dict, cfg: ImagineCfg, noise_meta: dict | None = None):
-        """noise_meta: the dataset schema's meta["obs_noise"] (default: the world model's schema's)."""
+    def __init__(self, wm: WorldModel, agents: dict, cfg: ImagineCfg, noise_meta: dict | None = None,
+                 term_params: dict | None = None, env_cfg: dict | None = None):
+        """noise_meta: the dataset schema's meta["obs_noise"] (default: the world model's schema's). term_params: the
+        run's fall termination parameters (schedule.termination_cfg), overridden by cfg.max_roll / max_pitch."""
         self.wm, self.agents, self.cfg = wm, agents, cfg
+        tp = term_params or {}
+        self.max_roll = cfg.max_roll if cfg.max_roll is not None else tp.get("max_roll")
+        self.max_pitch = cfg.max_pitch if cfg.max_pitch is not None else tp.get("max_pitch")
+        if self.max_roll is None or self.max_pitch is None:
+            raise ValueError("the fall limits: pass term_params (the run's env cfg) or set ImagineCfg.max_roll/max_pitch")
         dev = next(wm.parameters()).device
-        self.noise = ObsNoise((noise_meta or wm.schema.meta.get("obs_noise")) if cfg.obs_noise else None, dev)
+        meta = noise_meta or wm.schema.meta.get("obs_noise")
+        self.noise = ObsNoise(meta if cfg.obs_noise else None, dev)
+        self.sensor = None
+        if cfg.sensor_noise and meta and env_cfg is not None:
+            G = {g.name: g for g in wm.schema.state_groups}
+            col = G["env.lowstate_imu.target_rate"].start if "env.lowstate_imu.target_rate" in G else None
+            self.sensor = SensorNoise(meta, float(env_cfg["sim"]["dt"]), int(env_cfg["decimation"]),
+                                      wm.schema.step_dt, col, dev)
         for p in wm.parameters():
             p.requires_grad_(False)
         sch = wm.schema
@@ -134,6 +271,7 @@ class Imaginer:
         self.term_names = list(sch.meta["terminated_terms"])
         self.fell = wm.done_names.index("fell") if "fell" in wm.done_names else None
         self.other = {self.uids[0]: self.uids[1], self.uids[1]: self.uids[0]} if len(self.uids) == 2 else {}
+        self.keep_actions = None  # a list: rollout keeps each step's actions with their gradients (diagnostic)
 
     def _o(self, o, u):
         a, n = self.obs[u]
@@ -143,7 +281,7 @@ class Imaginer:
         """(B,) 0/1 with a sigmoid surrogate gradient: the predicted pelvis is tilted or low past the task's limits."""
         c = self.cfg
         roll, pitch = _roll_pitch(s[..., 3:7])
-        margin = torch.maximum(roll.abs() - c.max_roll, pitch.abs() - c.max_pitch)
+        margin = torch.maximum(roll.abs() - self.max_roll, pitch.abs() - self.max_pitch)
         if c.min_height > 0:
             margin = torch.maximum(margin, c.min_height - s[..., 2])
         soft = torch.sigmoid(margin / c.fall_temp)
@@ -152,11 +290,14 @@ class Imaginer:
     def _step(self, s, o, h, xi, exo, lam, noise):
         """One imagined step: (s', o', new rnn per agent, per-agent reward, p(terminated), parts) ."""
         acts, new_h = [], {}
-        o_noisy = self.noise(o)  # the actors see noisy observations; the critics the clean ones
+        o_noisy = o  # (the noise is added by rollout, outside the checkpointed step: the sensor state is stateful)
         for u in self.uids:
             a, _, _, new_h[u] = self.agents[u].act(self._o(o_noisy, u), h[u], noise[u] if noise is not None else None)
             acts.append(a)
         a = torch.cat(acts, -1)
+        if self.keep_actions is not None:  # the gradient-reach diagnostic: dJ/da_t per step (no step checkpointing)
+            a.retain_grad()
+            self.keep_actions.append(a)
         p = self.wm(s, a, xi, exo)
         s1, o1 = p["s_next"], p["o"]
         d = torch.zeros(*s.shape[:-1], self.done_full, device=s.device, dtype=s.dtype)
@@ -180,6 +321,8 @@ class Imaginer:
         exo = torch.zeros(B, self.wm.schema.exo_dim, device=dev) if exo is None else exo
         lam = xi[..., self.lam:self.lam + 2] if self.lam is not None else torch.zeros(B, 2, device=dev)
         h = rnn or {u: self.agents[u].initial_state(B, dev) for u in self.uids}
+        if self.sensor is not None:
+            self.sensor.start(B)
         alive = torch.ones(B, device=dev)
         disc = 1.0
         J = {u: torch.zeros(B, device=dev) for u in self.uids}
@@ -195,7 +338,10 @@ class Imaginer:
                 return (s1, o1, rew, term, *[x for u in self.uids for x in nh[u]],
                         *[parts[k][b] for k in ("own", "track") for b in self.compose.bodies])
 
-            res = checkpoint(f, s, o, *flat_h, use_reentrant=False) if c.ckpt_steps else f(s, o, *flat_h)
+            o_in = self.noise(o)  # the actors see noisy observations; the critics the clean ones
+            if self.sensor is not None:
+                o_in = self.sensor(o_in, s)
+            res = checkpoint(f, s, o_in, *flat_h, use_reentrant=False) if c.ckpt_steps else f(s, o_in, *flat_h)
             s, o, rew, term = res[:4]
             nh = res[4:4 + 2 * len(self.uids)]
             h = {u: (nh[2 * i], nh[2 * i + 1]) for i, u in enumerate(self.uids)}

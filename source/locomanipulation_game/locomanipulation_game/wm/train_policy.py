@@ -58,13 +58,17 @@ class PolicyCfg:
     log_every: int = 1
     max_envs: int = 0
     seed: int = 0
+    sport_every: int = 0          # > 0 with a schedule: feed the gate sport metrics every this many updates (phase 5)
 
 
 class PolicyTrainer:
     """Holds the world model, the agents, their optimisers and the replay; update() runs one improve step."""
 
     def __init__(self, wm: WorldModel, data_dir: str, cfg: PolicyCfg, init_checkpoint: str | None = None,
-                 device="cuda"):
+                 device="cuda", schedule=None):
+        """schedule: a wm.schedule.Schedule (the recipe's run cfg and curriculum state): the fall limits, the arm
+        goals' ramp and the frozen agents follow it."""
+        self.schedule = schedule
         self.cfg, self.dev, self.wm = cfg, device, wm
         torch.manual_seed(cfg.seed)
         self.gen = torch.Generator().manual_seed(cfg.seed)
@@ -77,7 +81,12 @@ class PolicyTrainer:
         if init_checkpoint:
             load_checkpoint(self.agents, init_checkpoint, device)
         noise_meta = self.rb.schema.meta.get("obs_noise")
-        self.im = Imaginer(wm, self.agents, cfg.imagine, noise_meta)
+        from .schedule import termination_cfg
+        term = termination_cfg(schedule.cfg) if schedule is not None else None
+        self.im = Imaginer(wm, self.agents, cfg.imagine, noise_meta, term,
+                           schedule.cfg if schedule is not None else None)
+        if schedule is not None:
+            cfg.freeze = tuple(sorted(set(cfg.freeze) | set(schedule.frozen())))
         self.uids = self.im.uids
         self.opt_actor = {u: torch.optim.Adam(self.agents[u].policy.parameters(), lr=cfg.lr, betas=cfg.betas)
                           for u in self.uids if u not in cfg.freeze}
@@ -124,6 +133,8 @@ class PolicyTrainer:
 
     def update(self) -> dict:
         c, t0 = self.cfg, time.time()
+        if self.schedule is not None:  # the recipe's ramp now (the gate itself is fed by the caller: sport_check)
+            c.imagine.ramp = self.schedule.goal_ramp(self.step)
         boot = 0.0 if self.step < c.critic_warmup else 1.0
         for o in self.opt_actor.values():
             o.zero_grad(set_to_none=True)
@@ -186,11 +197,15 @@ class PolicyTrainer:
 
 
 def run(wm_path: str, data_dir: str, out_dir: str, cfg: PolicyCfg, init_checkpoint: str | None = None,
-        device="cuda", log=print):
+        device="cuda", log=print, run_dir: str | None = None, state_file: str | None = None):
     """Train for cfg.updates updates; log.jsonl and agents.pt (skrl layout) in out_dir."""
     os.makedirs(out_dir, exist_ok=True)
     wm = WorldModel.load(wm_path, device).eval()
-    tr = PolicyTrainer(wm, data_dir, cfg, init_checkpoint, device)
+    schedule = None
+    if run_dir:
+        from .schedule import Schedule
+        schedule = Schedule.from_run(run_dir, state_file)
+    tr = PolicyTrainer(wm, data_dir, cfg, init_checkpoint, device, schedule)
     with open(os.path.join(out_dir, "log.jsonl"), "a") as f:
         for _ in range(cfg.updates):
             row = tr.update()
