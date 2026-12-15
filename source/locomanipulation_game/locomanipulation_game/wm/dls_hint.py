@@ -30,6 +30,7 @@ from .schema import Schema
 
 _PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _ARM_KIN = os.path.join(_PKG, "tasks", "locomanip_marl", "mdp", "arm_kinematics.py")
+_GOLEM = os.path.join(_PKG, "tasks", "locomanip_marl", "golem_safety.py")
 _ASSETS = os.environ.get("CL_ASSETS_DIR", "/home/max/Locomanipulation_game/third_party/CL_Assets")
 
 
@@ -103,6 +104,62 @@ def _sanitize_grad(x):
     return x
 
 
+def _golem_safety_module():
+    """tasks/locomanip_marl/golem_safety.py by file. It imports isaaclab.utils only for @configclass: without Isaac
+    (no pxr) a stand-in whose configclass is the identity is put in sys.modules for the import and taken out after."""
+    name = "wm_golem_safety"
+    if name in sys.modules:
+        return sys.modules[name]
+    stub = {}
+    try:
+        import isaaclab.utils  # noqa: F401
+    except Exception:  # no Isaac here
+        import types
+        root, utils = types.ModuleType("isaaclab"), types.ModuleType("isaaclab.utils")
+        utils.configclass, root.utils = (lambda c: c), utils
+        stub = {"isaaclab": root, "isaaclab.utils": utils}
+        for k in stub:
+            sys.modules.pop(k, None)
+        sys.modules.update(stub)
+    try:
+        spec = importlib.util.spec_from_file_location(name, _GOLEM)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    finally:
+        for k, v in stub.items():
+            if sys.modules.get(k) is v:
+                del sys.modules[k]
+    return mod
+
+
+def posture_bounds(cfg: "ArmIKCfg", names: list[str]) -> tuple[torch.Tensor, torch.Tensor]:
+    """(15,), (15,): the arm action's posture clamp (IKPostureArmAction._ik_lower / _ik_upper), as the task builds it:
+    position_bounds = the hard limits (the URDF's) less GOLEM's target clip, narrowed to golem_safety.position_envelope
+    (the env cfg feeds it as joint_limits), then limit_margin inside. The envelope comes from the task's own code."""
+    import re
+    import types
+    import xml.etree.ElementTree as ET
+    gs = _golem_safety_module()
+    env = gs.position_envelope(types.SimpleNamespace(position_margin=cfg.golem_position_margin,
+                                                     joint_position_margins=dict(cfg.golem_joint_margins)))
+    joints = {j.get("name"): j for j in ET.parse(cfg.urdf).getroot().findall("joint")}
+    lo, hi = [], []
+    for n in names:
+        lim = joints[n].find("limit")
+        low, high = float(lim.get("lower")) + gs.GOLEM_TARGET_CLIP, float(lim.get("upper")) - gs.GOLEM_TARGET_CLIP
+        if n in env:
+            low, high = max(low, env[n][0]), min(high, env[n][1])
+        lo.append(low + cfg.limit_margin)
+        hi.append(high - cfg.limit_margin)
+    return torch.tensor(lo), torch.tensor(hi)
+
+
+UPPER_JOINTS = ["torso_joint"] + [f"{a}_{j}_joint" for a in ("left", "right") for j in
+                                  ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow", "wrist_roll",
+                                   "wrist_pitch", "wrist_yaw")]
+
+
 @dataclasses.dataclass
 class ArmIKCfg:
     """The per-step solve's settings (LocoManip-Marl-Paper-v0's ArmTargetsCommandCfg / locomanip_marl_env_cfg)."""
@@ -117,6 +174,10 @@ class ArmIKCfg:
     stance_height: float = 0.9798  # STANCE_PELVIS_HEIGHT (the stance frame's height over the ground)
     ground_height: float = 0.0     # flat terrain: the ground under the pelvis (v3 checks to 4e-6 m with 0)
     iters: int = 3          # step_solve_iters
+    # the arm action's posture clamp (posture_bounds): IKPostureArmActionCfg.limit_margin, GolemEstopCfg's margins
+    limit_margin: float = 0.05
+    golem_position_margin: float = 0.02   # GOLEM_TARGET_MARGIN
+    golem_joint_margins: tuple = ((".*_ankle_roll_joint", (0.04, 0.04)), (".*_(shoulder|elbow|wrist)_.*", (0.1, 0.1)))
     damping: float = 0.05
     rot_weight: float = 0.5
     torso_weight: float = 0.1
@@ -142,6 +203,15 @@ class DLSHint:
                                                                torso_q=self.cfg.torso_q)
         self.low = torch.tensor(self.cfg.low, device=device)
         self.high = torch.tensor(self.cfg.high, device=device)
+        self.p_low, self.p_high = (b.to(device) for b in posture_bounds(self.cfg, UPPER_JOINTS))
+        self.posture0 = G["env.action_manager._terms[arm_pos]._posture"].start if \
+            "env.action_manager._terms[arm_pos]._posture" in G else None
+
+    def posture_next(self, s):
+        """_posture(t+1), (B, 15): IKPostureArmAction.process_actions at step t clamps the CURRENT seed_q (s's) into
+        the posture bounds, for every env."""
+        q = s[..., self.q0:self.q0 + 15]
+        return torch.maximum(torch.minimum(q, self.p_high), self.p_low)
 
     def solve(self, believed_b, seed_q, kin=None):
         """The task's per-step solve: (B, 15) joint angles from seed_q toward believed_b (B, 14)."""
