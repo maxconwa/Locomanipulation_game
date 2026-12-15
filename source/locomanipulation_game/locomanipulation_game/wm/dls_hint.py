@@ -161,6 +161,68 @@ UPPER_JOINTS = ["torso_joint"] + [f"{a}_{j}_joint" for a in ("left", "right") fo
 
 
 @dataclasses.dataclass
+class _ImplicitSolve(torch.autograd.Function):
+    """The per-step solve's gradient by linearisation at its solution q1 (the implicit-function gradient of one damped
+    least-squares step, Max 2026-12-15, option c), instead of backpropagating through the task's unrolled iterations
+    (which amplified the gradient ~1.8x per imagined step). With J the coupled, row-weighted wrist Jacobian at q1, W_q
+    the joint weights (the torso's torso_weight) and K = W_q J^T (J W_q J^T + damping^2 I)^-1 (the damped
+    pseudo-inverse the solve steps with):
+        dq1/d(goal)  = K d(err)/d(goal)              err = the weighted wrist position / rotation error at q1
+        dq1/dq0      = (I - K J)^iters               each iteration contracts (eigenvalues in [0, 1])
+    Joints at a bound of the solve (within 1e-4) get no gradient (they are pinned by the clamp). The torso's nullspace
+    pull and the max_step clamp are not in the gradient. The forward value is the task's (passed in)."""
+
+    @staticmethod
+    def forward(ctx, b, q0, q_val, hint, ramp):
+        ctx.hint, ctx.ramp = hint, ramp
+        ctx.save_for_backward(b, q0, q_val)
+        return q_val.clone()
+
+    @staticmethod
+    def backward(ctx, g):
+        b, q0, q1 = ctx.saved_tensors
+        h, c = ctx.hint, ctx.hint.cfg
+        kin = h.kin_grad
+        mod = sys.modules["wm_arm_kinematics_grad"]
+        ramp = ctx.ramp
+        if torch.is_tensor(ramp):
+            lows, highs = zip(*(h.bounds(float(v)) for v in ramp.reshape(-1).tolist()))
+            low, high = torch.stack(lows), torch.stack(highs)
+        else:
+            low, high = h.bounds(1.0 if ramp is None else ramp)
+        with torch.no_grad():
+            q1d = q1.detach()
+            p_t, R_t = kin._torso_frame(q1d[:, 0])
+            p, R = kin._arm_links_from_torso(q1d[:, 1:].reshape(-1, 2, 7), p_t, R_t)
+            W = torch.tensor([1, 1, 1, c.rot_weight, c.rot_weight, c.rot_weight], device=q1.device,
+                             dtype=q1.dtype).repeat(2)
+            J = kin._coupled_jacobian(p_t, R_t, p, R) * W.view(1, 12, 1)  # (B, 12, 15)
+            wq = torch.ones(15, device=q1.device, dtype=q1.dtype)
+            wq[0] = c.torso_weight
+            Jw = J * wq.view(1, 1, 15)
+            A = J @ Jw.transpose(-1, -2) + (c.damping ** 2) * torch.eye(12, device=q1.device, dtype=q1.dtype)
+            At = A.transpose(-1, -2)
+            free = ((q1d > low + 1e-4) & (q1d < high - 1e-4)).to(g.dtype)
+            gf = g * free
+            # K^T g = A^-T (Jw g): the weighted error's sensitivity
+            y = torch.linalg.solve(At, (Jw @ gf.unsqueeze(-1))).squeeze(-1)  # (B, 12)
+            gq = gf
+            for _ in range(c.iters):  # g^T (I - K J): g - J^T (K^T g)
+                yq = torch.linalg.solve(At, (Jw @ gq.unsqueeze(-1))).squeeze(-1)
+                gq = (gq - (J.transpose(-1, -2) @ yq.unsqueeze(-1)).squeeze(-1)) * free
+        gb = None
+        if ctx.needs_input_grad[0]:
+            with torch.enable_grad():
+                bb = b.detach().requires_grad_(True)
+                goal = bb.reshape(-1, 2, 7)
+                Rg = mod.matrix_from_quat(goal[..., 3:])
+                err = torch.cat([torch.cat([goal[:, a, :3] - p[:, a, 6], mod.rotation_error(Rg[:, a], R[:, a, 6])], -1)
+                                 for a in (0, 1)], -1) * W
+                gb, = torch.autograd.grad((err * y).sum(), bb)
+        return gb, gq if ctx.needs_input_grad[1] else None, None, None, None
+
+
+@dataclasses.dataclass
 class ArmIKCfg:
     """The per-step solve's settings (LocoManip-Marl-Paper-v0's ArmTargetsCommandCfg / locomanip_marl_env_cfg)."""
     urdf: str = os.path.join(_ASSETS, "ros_assets", "h1_2_magpie.urdf")
@@ -201,6 +263,7 @@ class DLSHint:
                                                           torso_q=self.cfg.torso_q)
         self.kin_grad = _gradient_safe_module().ArmKinematics(self.cfg.urdf, self.cfg.spheres, device=str(device),
                                                                torso_q=self.cfg.torso_q)
+        self.grad_mode = "implicit"  # the exact update's gradient: "implicit" (default) or "unrolled"
         self.low = torch.tensor(self.cfg.low, device=device)
         self.high = torch.tensor(self.cfg.high, device=device)
         self.p_low, self.p_high = (b.to(device) for b in posture_bounds(self.cfg, UPPER_JOINTS))
@@ -286,12 +349,13 @@ class DLSHint:
         with torch.no_grad():  # the value: the task's own code
             q_val = self.solve_ramped(b_in, q_in, ramp)
         if torch.is_grad_enabled() and (b_in.requires_grad or q_in.requires_grad):
-            # the gradient: the same solve with finite-derivative rotation helpers, and the torso angle nudged off 0 (the
-            # torso's nullspace pull is 0 at 0, and the solve's norms of it then have NaN derivatives)
-            q_g = q_in + torch.zeros_like(q_in).index_fill(-1, torch.tensor([0], device=q.device), 1e-6) \
-                * (q_in[..., :1].abs() < 1e-6)
-            q_s = self.solve_ramped(b_in, q_g, ramp, self.kin_grad)
-            q_val = q_s + (q_val - q_s).detach()
+            if self.grad_mode == "implicit":  # the linearised gradient at the solution (Max's decision c)
+                q_val = _ImplicitSolve.apply(b_in, q_in, q_val, self, ramp)
+            else:  # "unrolled": backprop through the iterations (gradient-safe helpers; explodes over long horizons)
+                q_g = q_in + torch.zeros_like(q_in).index_fill(-1, torch.tensor([0], device=q.device), 1e-6) \
+                    * (q_in[..., :1].abs() < 1e-6)
+                q_s = self.solve_ramped(b_in, q_g, ramp, self.kin_grad)
+                q_val = q_s + (q_val - q_s).detach()
         q1 = torch.where(on, q_val, q)
         e1 = torch.where(on, self.seed_error(b_in, q1).unsqueeze(-1), torch.zeros_like(q[..., :1]))
         return b1, q1, e1
