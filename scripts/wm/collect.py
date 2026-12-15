@@ -17,6 +17,9 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--task", default=None, help="Default: LocoManip-Marl-Paper-v0 (or the checkpoint run's task).")
 parser.add_argument("--checkpoint", default=None)
 parser.add_argument("--deterministic", action="store_true", help="Checkpoint: the actors' mean actions.")
+parser.add_argument("--det_share", type=float, default=0.5, help="Checkpoint with --noise: share of envs deterministic.")
+parser.add_argument("--noise", type=float, nargs=2, default=None,
+                    help="Checkpoint: the means plus per-env Gaussian noise, std uniform in [lo, hi] (action units).")
 parser.add_argument("--num_envs", type=int, default=1024)
 parser.add_argument("--steps", type=int, default=1000)
 parser.add_argument("--chunk_steps", type=int, default=50)
@@ -75,7 +78,10 @@ def main(env_cfg, agent_cfg: dict):
         runner = MarlRunner(wrapped, agent_cfg)
         runner.agent.load(checkpoint)
         runner.agent.enable_training_mode(False, apply_to_models=True)
-        policy = CheckpointPolicy(runner, wrapped, deterministic=args_cli.deterministic)
+        gen = torch.Generator(device=env.device).manual_seed(args_cli.seed)
+        policy = CheckpointPolicy(runner, wrapped, deterministic=args_cli.deterministic, det_share=args_cli.det_share,
+                                  noise_range=tuple(args_cli.noise) if args_cli.noise else None, generator=gen,
+                                  env=env)
         obs, _ = wrapped.reset()
 
         def step_fn(actions):
