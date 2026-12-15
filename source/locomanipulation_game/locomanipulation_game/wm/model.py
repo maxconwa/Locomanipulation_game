@@ -72,11 +72,12 @@ def wrap(x):
 
 
 class Normaliser(nn.Module):
-    """Per-dimension mean/std (buffers), fitted by merging batch statistics (Chan et al.); `floor` bounds the std."""
+    """Per-dimension mean/std (buffers), fitted by merging batch statistics (Chan et al.); `floor` bounds the std (a
+    float, or a (dim,) tensor of per-dimension floors)."""
 
-    def __init__(self, dim: int, floor: float = 1e-3):
+    def __init__(self, dim: int, floor: float | torch.Tensor = 1e-3):
         super().__init__()
-        self.floor = floor
+        self.register_buffer("floor", torch.as_tensor(floor, dtype=torch.float32).expand(dim).clone())
         self.register_buffer("count", torch.zeros(()))
         self.register_buffer("mean", torch.zeros(dim))
         self.register_buffer("m2", torch.zeros(dim))
@@ -245,7 +246,11 @@ class WorldModel(nn.Module):
         self.norm_s, self.norm_a = Normaliser(schema.state_dim), Normaliser(schema.action_dim)
         self.norm_xi, self.norm_exo = Normaliser(schema.xi_dim), Normaliser(schema.exo_dim)
         self.norm_delta = Normaliser(L.n_out, floor=1e-6)
-        self.norm_r = Normaliser(self.n_reward, floor=1e-6)
+        # a reward term's std floor: 1% of its weight (r = value x weight, values of order 1). A term that is almost
+        # always 0 (a rare bonus or penalty, absent from the normaliser's sample) otherwise gets std ~1e-6 and its rare
+        # events normalised errors of ~1e6, which swamp the reward loss (measured: reward loss spikes of 3e6)
+        r_floor = torch.tensor([max(1e-4, 0.01 * abs(schema.reward_weights.get(t, 0.0))) for t in schema.reward_terms])
+        self.norm_r = Normaliser(self.n_reward, floor=r_floor)
         self.norm_o = Normaliser(schema.obs_dim, floor=1e-6)
 
     def to(self, *args, **kwargs):

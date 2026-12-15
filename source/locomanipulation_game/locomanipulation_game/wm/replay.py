@@ -122,9 +122,11 @@ class Replay:
         return self.gather(st[torch.randint(len(st), (batch,), generator=generator)], k)
 
     @staticmethod
-    def load(path: str, device="cuda", gpu_budget_gb: float = 4.0, store_half=(), capacity: int | None = None):
+    def load(path: str, device="cuda", gpu_budget_gb: float = 4.0, store_half=(), capacity: int | None = None,
+             max_envs: int = 0):
         """Every chunk_<i>.pt of a dataset dir (in index order, consecutive in time) into one buffer. Storage is the GPU
-        if the data fits gpu_budget_gb, else (pinned) CPU."""
+        if the data fits gpu_budget_gb, else (pinned) CPU. Keys that are not per env (a chunk's "glob" (T, G) and
+        "ramp" (T,)) are left out. max_envs > 0: only the first max_envs envs (to fit RAM)."""
         with open(os.path.join(path, "schema.json")) as f:
             schema = Schema.from_json(f.read())
         files = sorted(glob.glob(os.path.join(path, "chunk_*.pt")), key=lambda p: int(re.findall(r"(\d+)\.pt$", p)[0]))
@@ -132,9 +134,11 @@ class Replay:
             raise FileNotFoundError(f"no chunk_*.pt in {path}")
         heads = [torch.load(p, mmap=True, map_location="cpu") for p in files]
         T = sum(h["reset"].shape[0] for h in heads)
+        n_all = heads[0]["reset"].shape[1]
+        n_envs = min(max_envs, n_all) if max_envs > 0 else n_all
+        heads = [{k: v[:, :n_envs] for k, v in h.items() if v.dim() >= 2 and v.shape[1] == n_all} for h in heads]
         first = heads[0]
         shapes = {k: tuple(v.shape[2:]) for k, v in first.items()}
-        n_envs = first["reset"].shape[1]
         floats = sum((2 if k in store_half else 4) * v[0, 0].numel() for k, v in first.items() if k != "reset")
         need = (capacity or T) * n_envs * (floats + 1) / 2**30
         storage = device if torch.device(device).type == "cuda" and need <= gpu_budget_gb else "cpu"
