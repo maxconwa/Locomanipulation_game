@@ -19,12 +19,14 @@ p.add_argument("--out", required=True)
 p.add_argument("--synthetic", help="generate a synthetic dataset in this dir and fit on it")
 p.add_argument("--device", default="cuda")
 for f in dataclasses.fields(FitCfg):
-    if f.type in ("int", "float"):
+    if f.type in ("int", "float", "str"):
         p.add_argument("--" + f.name, type=eval(f.type), default=f.default)
     elif f.type == "bool":
         p.add_argument("--" + f.name, action=argparse.BooleanOptionalAction, default=f.default)
 p.add_argument("--hidden", type=int, nargs="+", default=list(FitCfg.hidden))
 p.add_argument("--store_half", nargs="*", default=[], help="replay keys kept in bf16, e.g. o h_legs c_legs h_arms c_arms")
+p.add_argument("--model", nargs="*", default=[], metavar="KEY=VALUE",
+               help="WorldModel switches, e.g. drop_const=True in_clip=5 xi_noise=0.1 bool_loss=flip (WorldModel.DEFAULTS)")
 a = p.parse_args()
 if a.synthetic:
     from locomanipulation_game.wm.synthetic import generate
@@ -32,6 +34,8 @@ if a.synthetic:
     if not os.path.exists(os.path.join(a.synthetic, "schema.json")):
         generate(a.synthetic)
     a.data_dir = a.synthetic
+a.model = {kv.split("=", 1)[0]: (lambda v: v if v.isalpha() and v not in ("True", "False") else eval(v))(kv.split("=", 1)[1])
+           for kv in a.model}
 cfg = FitCfg(**{f.name: getattr(a, f.name) for f in dataclasses.fields(FitCfg) if hasattr(a, f.name)})
-fit(a.data_dir, a.out, cfg, a.device)
+fit(a.data_dir, a.out, cfg, a.device, log=lambda *x: print(*x, flush=True))
 print(f"report: {os.path.join(a.out, 'report.md')}")

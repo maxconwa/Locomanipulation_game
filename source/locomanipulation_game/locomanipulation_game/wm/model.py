@@ -224,7 +224,29 @@ class Layout:
 class WorldModel(nn.Module):
     """The world model of a Schema (see the module docstring); `cfg` holds the sizes and switches, saved with it."""
 
-    DEFAULTS = dict(hidden=(2048, 2048, 2048), bool_hidden=256, reward_hidden=128, done_hidden=128, obs_hidden=512, bf16=False)
+    # sizes, and the generalisation / rare-event switches (all off by default):
+    #   drop_const  inputs whose fitted std is at its floor (constant over the data) are fed as 0
+    #   in_clip     > 0: normalised inputs clipped to +-in_clip (a dim that varies in a handful of envs otherwise
+    #               gives those envs huge, identifying input values)
+    #   xi_dropout  fit only: each normalised xi dim set to 0 (its mean) with this probability
+    #   xi_noise    fit only: Gaussian noise of this std added to the normalised xi
+    #   bool_loss   "bce" | "balanced" (pos_weight (1-p)/p from the training frequency of 1, capped at loss_cap) |
+    #               "flip" (steps where the bool changes weighted by 0.5 / flip rate, capped) | "focal" (gamma 2)
+    #   linear_skip a linear map from the trunk's input to its output, added to the MLP: shift registers (stride
+    #               buffers, target histories), delay lines and linear filters are exact linear maps of the input
+    #   a_mean      the policy's mean action (the chunk key "a_mean": what the smoothness terms charge) as a second
+    #               action input; None: on when the schema lists it (meta chunk_keys_extra). step() without it uses a
+    #   golem_head  a regression head for the per-body GOLEM e-stop margins (the chunk key "golem", meta golem_margins:
+    #               [pos excess (> 0 trips), vel ratio, torque ratio (> 1 trip)] per body); None: on when listed
+    #   golem_flags with the head: the trip flags env.golem_tripped_by[<body>] (and env.golem_tripped, their OR) and
+    #               the golem_trip_new_<body> done terms are DERIVED from the predicted margins (logit = golem_scale x
+    #               the largest margin over its threshold) instead of learned as bools
+    #   done_loss   "bce" | "balanced" | "focal" for the termination heads (balanced/focal logits are not calibrated
+    #               probabilities: mind the soft survival in imagination)
+    DEFAULTS = dict(hidden=(2048, 2048, 2048), bool_hidden=256, reward_hidden=128, done_hidden=128, obs_hidden=512,
+                    bf16=False, drop_const=False, in_clip=0.0, xi_dropout=0.0, xi_noise=0.0, bool_loss="bce",
+                    done_loss="bce", loss_cap=50.0, linear_skip=False, a_mean=None, golem_head=None, golem_flags=True,
+                    golem_scale=50.0)
 
     def __init__(self, schema: Schema, **cfg):
         super().__init__()
@@ -235,10 +257,22 @@ class WorldModel(nn.Module):
         self.done_names = [schema.done_terms[i] for i in self.done_idx]
         self.obs_slices = sorted(schema.obs_groups.items(), key=lambda kv: kv[1][0])
         assert sum(s for _, (_, s) in self.obs_slices) == schema.obs_dim
-        self.n_in = L.n_feat + schema.action_dim + schema.xi_dim + schema.exo_dim
+        extra = schema.meta.get("chunk_keys_extra", []) if isinstance(schema.meta, dict) else []
+        if self.cfg["a_mean"] is None:
+            self.cfg["a_mean"] = "a_mean" in extra
+        margins = schema.meta.get("golem_margins", []) if isinstance(schema.meta, dict) else []
+        if self.cfg["golem_head"] is None:
+            self.cfg["golem_head"] = bool(margins) and "golem" in extra
+        self.n_golem = len(margins) if self.cfg["golem_head"] else 0
+        self._golem_setup(schema, margins, L)
+        self.n_in = L.n_feat + schema.action_dim * (2 if self.cfg["a_mean"] else 1) + schema.xi_dim + schema.exo_dim
         self.n_reward, self.n_done = len(schema.reward_terms), len(self.done_idx)
         n_head_in = self.n_in + L.n_feat
         self.trunk = mlp(self.n_in, self.cfg["hidden"], L.n_out)
+        if self.cfg["linear_skip"]:
+            self.trunk.add_module("skip", nn.Linear(self.n_in, L.n_out))  # in the trunk's parameter group
+            nn.init.zeros_(self.trunk.skip.weight)
+            nn.init.zeros_(self.trunk.skip.bias)
         self.bool_net = mlp(self.n_in + L.n_feat, (self.cfg["bool_hidden"],) * 2, max(L.n_bool, 1))
         self.reward_head = GroupedMLP(self.n_reward, n_head_in, self.cfg["reward_hidden"])
         self.done_head = GroupedMLP(max(self.n_done, 1), n_head_in, self.cfg["done_hidden"])
@@ -252,10 +286,39 @@ class WorldModel(nn.Module):
         r_floor = torch.tensor([max(1e-4, 0.01 * abs(schema.reward_weights.get(t, 0.0))) for t in schema.reward_terms])
         self.norm_r = Normaliser(self.n_reward, floor=r_floor)
         self.norm_o = Normaliser(schema.obs_dim, floor=1e-6)
+        self.norm_flip = Normaliser(max(L.n_bool, 1), floor=0.0)  # mean = how often each bool changes per step
+        self.norm_d = Normaliser(max(self.n_done, 1), floor=0.0)  # mean = how often each done term fires
+        self.norm_am = Normaliser(schema.action_dim)
+        self.golem_head = GroupedMLP(max(self.n_golem, 1), self.n_in + L.n_feat, self.cfg["done_hidden"])
+        self.norm_g = Normaliser(max(self.n_golem, 1))
+
+    def _golem_setup(self, schema, margins, L):
+        """Index maps for the golem flags: per body its margins' columns and thresholds, its trip flag's position in
+        the bool vector and its golem_trip_new done term; the OR flag. golem_flags is turned off if any is missing."""
+        self.golem_bodies = list(dict.fromkeys(m.split("/")[0] for m in margins)) if self.n_golem else []
+        names = {g.name: g for g in schema.state_groups}
+        bool_pos = {int(c): i for i, c in enumerate(L.bool.tolist())}
+        flag = lambda n: bool_pos.get(names[n].start) if n in names else None  # noqa: E731
+        pos = [flag(f"env.golem_tripped_by[{b}]") for b in self.golem_bodies]
+        any_pos = flag("env.golem_tripped")
+        done = [self.done_names.index(f"golem_trip_new_{b}") if f"golem_trip_new_{b}" in self.done_names else None
+                for b in self.golem_bodies]
+        ok = self.n_golem and None not in pos and None not in done and any_pos is not None
+        if not ok:
+            self.cfg["golem_flags"] = False
+        self.g_cols = [[i for i, m in enumerate(margins) if m.startswith(b + "/")] for b in self.golem_bodies]
+        self.g_thr = torch.tensor([0.0 if m.endswith("pos_excess") else 1.0 for m in margins]) if margins else torch.zeros(1)
+        self.g_flag_pos = torch.tensor((pos + [any_pos]) if ok else [0], dtype=torch.long)
+        self.g_done_pos = torch.tensor(done if ok else [0], dtype=torch.long)
+        self.g_state_col = torch.tensor([names[f"env.golem_tripped_by[{b}]"].start for b in self.golem_bodies]
+                                        if ok else [0], dtype=torch.long)
 
     def to(self, *args, **kwargs):
         out = super().to(*args, **kwargs)
-        self.layout.to(self.norm_s.mean.device)
+        dev = self.norm_s.mean.device
+        self.layout.to(dev)
+        self.g_thr, self.g_flag_pos, self.g_done_pos, self.g_state_col = (
+            v.to(dev) for v in (self.g_thr, self.g_flag_pos, self.g_done_pos, self.g_state_col))
         return out
 
     def param_groups(self) -> dict:
@@ -280,27 +343,75 @@ class WorldModel(nn.Module):
         self.norm_delta.update(self.layout.targets(s0, s1)[0], live)
         self.norm_r.update(b["r"])
         self.norm_o.update(b["o"], live)
+        L = self.layout
+        if L.n_bool:
+            self.norm_flip.update((s1[..., L.bool] - s0[..., L.bool]).abs(), live)
+        if "d" in b and self.n_done:
+            self.norm_d.update(b["d"][..., self.done_idx])
+        if self.cfg["a_mean"] and "a_mean" in b:
+            self.norm_am.update(b["a_mean"])
+        if self.n_golem and "golem" in b:
+            self.norm_g.update(b["golem"].clamp(-5, 5))
+
+    def _trunk(self, x):
+        """The trunk MLP (its Sequential layers), plus the linear skip if on."""
+        y = x
+        for name, layer in self.trunk.named_children():
+            if name != "skip":
+                y = layer(y)
+        return y + self.trunk.skip(x) if self.cfg["linear_skip"] else y
+
+    def _in(self, norm: Normaliser, x):
+        """A normalised input, with the drop_const / in_clip switches."""
+        x = norm.norm(x)
+        if self.cfg["drop_const"]:
+            x = torch.where(norm.std > norm.floor, x, torch.zeros_like(x))
+        if self.cfg["in_clip"] > 0:
+            x = x.clamp(-self.cfg["in_clip"], self.cfg["in_clip"])
+        return x
 
     def features(self, s):
         """The state's input features (normalised; angles as sin/cos)."""
         L = self.layout
-        x = self.norm_s.norm(s)
+        x = self._in(self.norm_s, s)
         a = s[..., L.angle_cols]
         return torch.cat([x[..., L.plain], torch.sin(a), torch.cos(a)], -1)
 
-    def forward(self, s, a, xi, exo, detach_heads: bool = False, round_int: bool = False) -> dict:
+    def xi_input(self, xi, augment: bool = False):
+        """The normalised xi input; augment (the fit only) applies xi_dropout and xi_noise."""
+        x = self._in(self.norm_xi, xi)
+        if augment and self.cfg["xi_dropout"] > 0:
+            x = x * (torch.rand_like(x) >= self.cfg["xi_dropout"])
+        if augment and self.cfg["xi_noise"] > 0:
+            x = x + self.cfg["xi_noise"] * torch.randn_like(x)
+        return x
+
+    def forward(self, s, a, xi, exo, a_mean=None, detach_heads: bool = False, round_int: bool = False,
+                augment: bool = False) -> dict:
         """One step. Returns s_next, the trunk's normalised delta "y" and bool "logit", the reward terms "r" (and
-        normalised "r_n"), the learned termination logits "done", the noise-free obs "o" (and normalised "o_n")."""
+        normalised "r_n"), the termination logits "done" (learned, or derived from the golem margins), the noise-free
+        obs "o" (and normalised "o_n"), the golem margins "golem" (and normalised "g_n") if the head is on.
+        augment: the fit's input augmentation (xi dropout / noise); off for evaluation and imagination."""
         L = self.layout
-        x = torch.cat([self.features(s), self.norm_a.norm(a), self.norm_xi.norm(xi), self.norm_exo.norm(exo)], -1)
+        parts = [self.features(s), self._in(self.norm_a, a)]
+        if self.cfg["a_mean"]:
+            parts.append(self._in(self.norm_am, a if a_mean is None else a_mean))
+        x = torch.cat(parts + [self.xi_input(xi, augment), self._in(self.norm_exo, exo)], -1)
         with torch.autocast("cuda", torch.bfloat16, enabled=self.cfg["bf16"] and x.is_cuda):
-            y = self.trunk(x).float()
+            y = self._trunk(x).float()
         delta = self.norm_delta.denorm(y)
         # bools (latches, flags) are mostly thresholds of the NEXT continuous state: a second stage predicts their
         # logits from the input and the next state with the continuous part already updated
         s_mid = L.apply(s, delta, None, round_int)
         with torch.autocast("cuda", torch.bfloat16, enabled=self.cfg["bf16"] and x.is_cuda):
-            logit = self.bool_net(torch.cat([x, self.features(s_mid)], -1)).float()[..., :L.n_bool]
+            xm = torch.cat([x, self.features(s_mid)], -1)
+            logit = self.bool_net(xm).float()[..., :L.n_bool]
+            g_n = self.golem_head(xm).float()[..., :self.n_golem] if self.n_golem else None
+        z = None
+        if self.n_golem and self.cfg["golem_flags"]:  # trip flags = thresholds of the predicted margins
+            over = self.norm_g.denorm(g_n) - self.g_thr
+            z = self.cfg["golem_scale"] * torch.stack([over[..., c].amax(-1) for c in self.g_cols], -1)
+            logit = logit.index_copy(-1, self.g_flag_pos, torch.cat([z, z.amax(-1, keepdim=True)], -1))
         s_next = L.apply(s, delta, logit, round_int)
         hn = self.features(s_next.detach() if detach_heads else s_next)
         hx = torch.cat([x, hn], -1)
@@ -308,30 +419,55 @@ class WorldModel(nn.Module):
             r_n = self.reward_head(hx).float()
             done = self.done_head(hx).float()[..., :self.n_done]
             o_n = torch.cat([h(hx) for h in self.obs_head], -1).float()
-        return dict(s_next=s_next, y=y, logit=logit, r_n=r_n, r=self.norm_r.denorm(r_n), done=done, o_n=o_n,
-                    o=self.norm_o.denorm(o_n))
+        if z is not None:  # golem_trip_new_<body>: a trip now that was not one at the previous step
+            new = torch.where(s[..., self.g_state_col] > 0.5, torch.full_like(z, -20.0), z)
+            done = done.index_copy(-1, self.g_done_pos, new)
+        out = dict(s_next=s_next, y=y, logit=logit, r_n=r_n, r=self.norm_r.denorm(r_n), done=done, o_n=o_n,
+                   o=self.norm_o.denorm(o_n))
+        if g_n is not None:
+            out.update(g_n=g_n, golem=self.norm_g.denorm(g_n))
+        return out
 
-    def step(self, s, a, xi, exo, round_int: bool = False):
+    def step(self, s, a, xi, exo, a_mean=None, round_int: bool = False):
         """Differentiable step for imagination: (s_next, r_terms (K, schema.reward_terms order), done_logits (the
         learned done terms, self.done_names order), o)."""
-        p = self.forward(s, a, xi, exo, round_int=round_int)
+        p = self.forward(s, a, xi, exo, a_mean, round_int=round_int)
         return p["s_next"], p["r"], p["done"], p["o"]
 
-    def losses(self, p: dict, s0, s1, r, d, o, live) -> dict:
+    def losses(self, p: dict, s0, s1, r, d, o, live, golem=None) -> dict:
         """Per-sample loss parts of one step (each (B,)): "state" (mean normalised squared delta error over the
         continuous outputs + mean BCE over the bools), "reward" (mean over the terms of the
         normalised squared error), "done" (mean BCE over the learned done terms), "obs" (mean normalised squared error).
-        The state and obs parts are masked by live (0 where the step reset)."""
+        The state and obs parts are masked by live (0 where the step reset). "golem": the margins' mean normalised
+        squared error (0 without the head)."""
         L = self.layout
         tc, tb = L.targets(s0, s1)
         st = ((p["y"] - self.norm_delta.norm(tc)) ** 2).mean(-1)
         if L.n_bool:
-            st = st + F.binary_cross_entropy_with_logits(p["logit"], tb, reduction="none").mean(-1)
+            st = st + self._bce(p["logit"], tb, self.cfg["bool_loss"], self.norm_s.mean[L.bool],
+                                self.norm_flip.mean, s0[..., L.bool]).mean(-1)
         rw = ((p["r_n"] - self.norm_r.norm(r)) ** 2).mean(-1)
-        dn = F.binary_cross_entropy_with_logits(p["done"], d[..., self.done_idx], reduction="none").mean(-1) \
+        dn = self._bce(p["done"], d[..., self.done_idx], self.cfg["done_loss"], self.norm_d.mean[:self.n_done]).mean(-1) \
             if self.n_done else torch.zeros_like(rw)
         ob = ((p["o_n"] - self.norm_o.norm(o)) ** 2).mean(-1)
-        return dict(state=st * live, reward=rw, done=dn, obs=ob * live)
+        gl = ((p["g_n"] - self.norm_g.norm(golem.clamp(-5, 5))) ** 2).mean(-1) \
+            if self.n_golem and golem is not None else torch.zeros_like(rw)
+        return dict(state=st * live, reward=rw, done=dn, obs=ob * live, golem=gl)
+
+    def _bce(self, logit, target, kind: str, p_pos, flip_rate=None, current=None):
+        """Per-element BCE of a loss kind (see DEFAULTS); p_pos: the training frequency of 1 per column."""
+        cap = self.cfg["loss_cap"]
+        if kind == "balanced":
+            pw = ((1 - p_pos) / p_pos.clamp_min(1e-6)).clamp(1.0, cap)
+            return F.binary_cross_entropy_with_logits(logit, target, pos_weight=pw, reduction="none")
+        bce = F.binary_cross_entropy_with_logits(logit, target, reduction="none")
+        if kind == "focal":
+            pt = torch.exp(-bce)
+            return (1 - pt) ** 2 * bce
+        if kind == "flip" and current is not None:
+            w = (0.5 / flip_rate.clamp_min(1e-6)).clamp(1.0, cap)
+            return bce * torch.where((target - current).abs() > 0.5, w, torch.ones_like(w))
+        return bce
 
     def save(self, path: str, extra: dict | None = None):
         torch.save({"schema": self.schema.to_json(), "cfg": self.cfg, "state_dict": self.state_dict(),
