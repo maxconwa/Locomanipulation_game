@@ -35,7 +35,7 @@ from ..terrain import ground_height
 from .heading_hold import heading_error, heading_hold_active
 from .arm_kinematics import ArmKinematics, draw_torso_pairs, matrix_from_quat, rotation_error, sort_by_torso
 from .legs_rewards import standing_command
-from .warm_start_ramp import goal_ramp as _goal_ramp, torso_bounds
+from .warm_start_ramp import goal_ramp as _goal_ramp, goal_torso_tol, torso_bounds, torso_window
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -564,7 +564,7 @@ class ArmTargetsCommand(CommandTerm):
         self.segment_goal = flags()  # this goal is a segment move (left out of the goal curriculum's judgement)
         self._seg_n = torch.zeros(1, device=self.device)  # finished segment goals, and those reached (5 cm / 20 deg)
         self._seg_hit = torch.zeros(1, device=self.device)
-        self.drawn_counts = {"fresh": 0, "segment": 0, "segment_both": 0, "segment_failed": 0}
+        self.drawn_counts = {"fresh": 0, "segment": 0, "segment_both": 0, "segment_failed": 0, "pool": 0, "held": 0}
         self._errors_cache: tuple[torch.Tensor, torch.Tensor] | None = None
         self._errors_step = -1
         # -- the goal curriculum
@@ -716,6 +716,9 @@ class ArmTargetsCommand(CommandTerm):
             buffer[ids] = 0.0
         total = max(self.drawn_counts["fresh"] + self.drawn_counts["segment"], 1)
         extras["drawn_segment_share"] = self.drawn_counts["segment"] / total
+        extras["drawn_held_share"] = self.drawn_counts["held"] / max(self.drawn_counts["pool"], 1)
+        tol = self._goal_torso_tol()
+        extras["goal_torso_tol"] = math.pi if tol is None else tol
         self.segment_ok[ids] = False  # an episode's first goal is a fresh draw
         self.invalidate_errors()
         extras.update(super().reset(env_ids))
@@ -1024,6 +1027,9 @@ class ArmTargetsCommand(CommandTerm):
         # candidates per env, the first whose arms don't collide with each other and share a pelvis drop the level
         # allows
         eligible, torso, allowed = self._eligible_rows()
+        # with the torso held (or its range still ramping in), only rows reached with the torso near its default
+        center = float(self._default_arm_q[0])
+        eligible, torso = torso_window(eligible, torso, center, self._goal_torso_tol())
         k = cfg.pair_retries + 1
         rows = draw_torso_pairs(eligible, torso, cfg.pair_torso_tol, (k, m))
         q_pair = self._combine_pool_q(self._pool_joints[0][rows[0]], self._pool_joints[1][rows[1]])
@@ -1037,6 +1043,13 @@ class ArmTargetsCommand(CommandTerm):
                                        self._pool_joints[1][rows[1][pick, cols]]).to(self.seed_q.dtype)
         # the pair's pelvis drop: the smallest both arms reach at (no common one: the larger of the two smallest)
         picked = [self._pool_masks[a][rows[a][pick, cols]] for a in range(self.num_arms)]
+        # drawn_held_share: the pool draws (not rest goals) whose rows both lie within warm_start_goal_torso_tol of
+        # the default torso angle
+        held = torch.ones(m, dtype=torch.bool, device=self.device)
+        for a in range(self.num_arms):
+            held &= (self._pool_joints[a][rows[a][pick, cols], 0] - center).abs() <= cfg.warm_start_goal_torso_tol
+        self.drawn_counts["pool"] += int((~rest).sum())
+        self.drawn_counts["held"] += int((held & ~rest).sum())
         both = common[pick, cols]
         drop = torch.where(both > 0, self._lowest_drop(both),
                            torch.maximum(self._lowest_drop(picked[0]), self._lowest_drop(picked[1])))
@@ -1102,6 +1115,12 @@ class ArmTargetsCommand(CommandTerm):
         built once at the start with the full ranges): the solve limits, the torso's range scaled about its default
         angle by torso_range_scale (0: held at its default)."""
         return torso_bounds(self._solve_low, self._solve_high, self._default_arm_q[0], self.torso_range_scale)
+
+    def _goal_torso_tol(self) -> float | None:
+        """The largest stored torso angle (from the default) of the pool rows a goal is drawn from now
+        (cfg.warm_start_goal_torso_tol, widening with torso_range_scale); None: every row."""
+        return goal_torso_tol(self.cfg.warm_start_goal_torso_tol, self.torso_range_scale, float(self._solve_low[0]),
+                              float(self._solve_high[0]), float(self._default_arm_q[0]))
 
     @property
     def torso_range_scale(self) -> float:
@@ -1246,6 +1265,14 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     learn to walk under the arms' motion without the torso's yaw swings between goals (up to ~2 rad), which slowed
     every tracking metric and the warm-start gate several-fold (15-DoF runs: the gate at 245k or never, vs ~45k).
     Training only: the full range outside training and after a resume past the ramp."""
+    warm_start_goal_torso_tol: float = 0.02
+    """While the torso's range is reduced (warm_start_torso_hold: through the warm start and its ramp), goals are drawn
+    only from pool rows whose stored torso angle is within max(this, torso_range_scale x the torso's range) of its
+    default (rad): the goals the arms reach with the torso where the base controller holds it. The pool is solved with
+    the torso free, and about half of its rows need it swung (a quarter by more than 0.78 rad): with the torso held the
+    base controller missed those by up to ~0.3 m, reaching far and low through the warm start. Rows within 0.02 rad are
+    about half of the pool, all reached within 1 cm / 5 deg with the torso held. <= 0: every row. Logged:
+    Metrics/arm_targets/drawn_held_share (pool draws within this), goal_torso_tol (rad; pi: every row)."""
     arm_goal_ramp_start: float = 0.1
     arm_goal_ramp_steps: int = 20000
     """Policy steps (200 s at 100 Hz): after the warm start the arms' residual ramps from 0 to its full gain over

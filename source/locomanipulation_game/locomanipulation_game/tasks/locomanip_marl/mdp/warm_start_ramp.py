@@ -29,3 +29,33 @@ def torso_bounds(low: torch.Tensor, high: torch.Tensor, default: torch.Tensor | 
     low[0] = mid + scale * (low[0] - mid)
     high[0] = mid + scale * (high[0] - mid)
     return low, high
+
+
+def goal_torso_tol(ws_tol: float, scale: float, low: float, high: float, default: float) -> float | None:
+    """The largest stored torso angle (rad, from the default) a drawn arm goal's pool rows may have now
+    (ArmTargetsCommandCfg.warm_start_goal_torso_tol): ws_tol while the torso is held (scale 0), widening with the
+    torso's range (scale x its larger side from the default, clamped into [low, high]); None (every row) once the
+    range is full (scale >= 1) or with ws_tol <= 0."""
+    if ws_tol <= 0.0 or scale >= 1.0:
+        return None
+    mid = min(max(float(default), low), high)
+    return max(ws_tol, max(float(scale), 0.0) * max(high - mid, mid - low))
+
+
+def torso_window(rows: list[torch.Tensor], torso: list[torch.Tensor], center: float,
+                 tol: float | None) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
+    """Per arm, the rows (sorted by their stored torso angle, with those angles: sort_by_torso) whose angle is within
+    tol of center: a slice, as the rows are sorted. tol None: the rows as they are. An arm with no row in the window
+    keeps all of its rows (draw_torso_pairs then pairs by the nearest angle)."""
+    if tol is None:
+        return rows, torso
+    out_rows, out_torso = [], []
+    for r, t in zip(rows, torso):
+        bounds = torch.tensor([center - tol, center + tol], dtype=t.dtype, device=t.device)
+        lo = int(torch.searchsorted(t, bounds[:1]).item())
+        hi = int(torch.searchsorted(t, bounds[1:], right=True).item())
+        if hi > lo:
+            r, t = r[lo:hi], t[lo:hi]
+        out_rows.append(r)
+        out_torso.append(t)
+    return out_rows, out_torso
