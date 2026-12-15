@@ -12,7 +12,9 @@ One step t of one env records (all float32 unless noted; N envs):
   a        (N, Da)  step t's joint action as the env received it (legs then arms, possible_agents order), pre-clip.
   xi       (N, Dxi) per-episode context, constant within an episode: the DR draws (friction, masses, actuator scales,
                     action delay, hip-roll drive params, payload, IMU calibration, encoder offsets, prepose/gantry), the
-                    lambdas, the episode length limit. Changes only at a reset.
+                    lambdas, the episode length limit. Changes only at a reset. By default the compact form
+                    (wm/xi.py: the draws as physical parameters, meta["xi_mode"] == "compact"); "raw" is the spec's
+                    xi buffers, for the round-trip test.
   exo      (N, De)  step t's exogenous random inputs: the values a random draw INSIDE step t wrote (command and goal
                     resamples, and their "resampled" flags). Zero with the flag 0 when nothing was drawn. The model never
                     predicts these; imagination supplies them (held, or resampled as XSoma does).
@@ -31,6 +33,9 @@ One step t of one env records (all float32 unless noted; N envs):
                     delay and the encoder offsets; term._processed_actions as the env left it before any reset).
   h_<agent>, c_<agent> (N, H) the agent's LSTM state (first layer) its actor acted from at step t (before act); zeros
                     for a random policy. Keys h_legs, c_legs, h_arms, c_arms.
+  golem    (N, 6)   step t's margins to GOLEM's e-stops, maxed over the step's physics substeps, per body (legs, arms)
+                    x [position excess (rad; > 0 trips), |dq| / threshold, |motor torque| / threshold (> 1 trips)]:
+                    the continuous quantities the golem trip flags threshold (meta["golem_margins"]).
   glob     (G,)     step t's non-per-env state, meta["globals"] order (the velocity-kernel stages, the arm-goal level,
                     the warm start, action_accel_scale, the step counter): curricula the env moves for all envs at once.
   ramp     ()       step t's arm-goal ramp (ArmTargetsCommand.goal_ramp) as the env's reward used it; compose() input.
@@ -109,4 +114,4 @@ class Schema:
 
 # On disk (wm/collect.py writes, wm/replay.py reads): <dir>/schema.json and <dir>/chunk_<i>.pt, each chunk a dict
 # {"s","a","xi","exo","r","d","o","a_applied","h_legs","c_legs","h_arms","c_arms": (T, N, D) float32 tensors,
-#  "reset": (T, N) bool, "glob": (T, G), "ramp": (T,)} of T consecutive steps.
+#  "golem": (T, N, 6), "reset": (T, N) bool, "glob": (T, G), "ramp": (T,)} of T consecutive steps.
