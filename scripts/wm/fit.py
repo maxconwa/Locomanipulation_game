@@ -25,6 +25,8 @@ for f in dataclasses.fields(FitCfg):
         p.add_argument("--" + f.name, action=argparse.BooleanOptionalAction, default=f.default)
 p.add_argument("--hidden", type=int, nargs="+", default=list(FitCfg.hidden))
 p.add_argument("--store_half", nargs="*", default=[], help="replay keys kept in bf16, e.g. o h_legs c_legs h_arms c_arms")
+p.add_argument("--datasets", nargs="*", default=[], metavar="PATH:SHARE[:MAX_ENVS]",
+               help="several datasets in one fit (the first one's layout is the model's; data_dir unused)")
 p.add_argument("--model", nargs="*", default=[], metavar="KEY=VALUE",
                help="WorldModel switches, e.g. drop_const=True in_clip=5 xi_noise=0.1 bool_loss=flip (WorldModel.DEFAULTS)")
 a = p.parse_args()
@@ -36,6 +38,9 @@ if a.synthetic:
     a.data_dir = a.synthetic
 a.model = {kv.split("=", 1)[0]: (lambda v: v if v.isalpha() and v not in ("True", "False") else eval(v))(kv.split("=", 1)[1])
            for kv in a.model}
+a.datasets = tuple(a.datasets)
+if a.datasets and not a.data_dir:
+    a.data_dir = a.datasets[0].split(":")[0]
 cfg = FitCfg(**{f.name: getattr(a, f.name) for f in dataclasses.fields(FitCfg) if hasattr(a, f.name)})
 fit(a.data_dir, a.out, cfg, a.device, log=lambda *x: print(*x, flush=True))
 print(f"report: {os.path.join(a.out, 'report.md')}")

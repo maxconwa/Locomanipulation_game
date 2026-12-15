@@ -208,3 +208,75 @@ class Replay:
             rb.extend(block)
         del heads
         return rb
+
+
+class MultiReplay:
+    """Several datasets as one replay in the first one's layout (the model's): each loaded by its own schema
+    (Replay.load) and remapped by group name (wm/remap.py, which raises on any mismatch), each with its own held-out
+    val envs (Replay.choose_envs), batches drawn per dataset in proportion to its share and concatenated. starts()
+    returns (M, 3) [dataset, t, env] rows for gather(). The Replay interface the fit and evaluation use."""
+
+    def __init__(self, specs: list, device="cuda", gpu_budget_gb: float = 0.0, store_half=(), keys=FIT_KEYS,
+                 val_frac: float = 0.1, seed: int = 0):
+        """specs: [(path, share, max_envs)]; max_envs 0: all."""
+        from .remap import remap_index
+        self.parts, self.shares, self.index, self.paths = [], [], [], []
+        for i, (path, share, max_envs) in enumerate(specs):
+            env_ids, val_ids = Replay.choose_envs(Replay.n_envs_of(path), int(max_envs), val_frac, seed)
+            rb = Replay.load(path, device, gpu_budget_gb, store_half, env_ids=env_ids, keys=keys)
+            rb.split_envs(val_ids=val_ids)
+            self.parts.append(rb)
+            self.shares.append(float(share))
+            self.paths.append(path)
+        self.schema = self.parts[0].schema
+        self.index = [remap_index(self.schema, rb.schema) for rb in self.parts]
+        total = sum(self.shares)
+        self.shares = [s / total for s in self.shares]
+        self.device = self.parts[0].device
+        self.storage = self.parts[0].storage
+        self.size = max(rb.size for rb in self.parts)
+        self.n_envs = sum(rb.n_envs for rb in self.parts)
+
+    @property
+    def nbytes(self) -> int:
+        return sum(rb.nbytes for rb in self.parts)
+
+    def split_envs(self, *args, **kwargs):
+        """(each dataset's val envs were chosen at load)"""
+
+    def describe(self) -> str:
+        return ", ".join(f"{os.path.basename(p.rstrip('/'))} {rb.n_envs} envs x {rb.size} steps, share {s:.2f}"
+                         for p, rb, s in zip(self.paths, self.parts, self.shares))
+
+    def starts(self, k: int, split: str = "train") -> torch.Tensor:
+        rows = [torch.cat([torch.full((len(st), 1), i, dtype=torch.long), st], 1)
+                for i, st in enumerate(rb.starts(k, split) for rb in self.parts)]
+        return torch.cat(rows)
+
+    def gather(self, starts: torch.Tensor, k: int) -> dict:
+        from .remap import remap_batch
+        out = []
+        for i, rb in enumerate(self.parts):
+            sel = starts[:, 0] == i
+            if sel.any():
+                out.append(remap_batch(rb.gather(starts[sel, 1:], k), self.index[i]))
+        keys = set.intersection(*(set(b) for b in out))
+        return {key: torch.cat([b[key] for b in out]) for key in keys}
+
+    def sample(self, batch: int, k: int, split: str = "train", generator: torch.Generator | None = None):
+        counts = torch.distributions.Multinomial(batch, torch.tensor(self.shares)).sample().long().tolist() \
+            if generator is None else _split_counts(batch, self.shares, generator)
+        rows = []
+        for i, (rb, n) in enumerate(zip(self.parts, counts)):
+            if n == 0:
+                continue
+            st = rb.starts(k, split)
+            pick = st[torch.randint(len(st), (n,), generator=generator)]
+            rows.append(torch.cat([torch.full((n, 1), i, dtype=torch.long), pick], 1))
+        return self.gather(torch.cat(rows), k)
+
+
+def _split_counts(batch: int, shares: list, generator: torch.Generator) -> list:
+    """batch split by shares (multinomial with the generator)."""
+    pick = torch.multinomial(torch.tensor(shares), batch, replacement=True, generator=generator)
+    return [int((pick == i).sum()) for i in range(len(shares))]

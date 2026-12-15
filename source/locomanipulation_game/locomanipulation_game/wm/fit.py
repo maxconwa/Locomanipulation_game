@@ -78,6 +78,8 @@ class FitCfg:
     model: dict = dataclasses.field(default_factory=dict)  # WorldModel switches (WorldModel.DEFAULTS), e.g.
     #                                  dict(drop_const=True, in_clip=5.0, xi_noise=0.1, bool_loss="flip")
     env_yaml: str = "/home/max/wm_data/ckpts/paperv2d_57600/params/env.yaml"  # the task cfg (kernel std lists)
+    datasets: tuple = ()             # > 0: several datasets, "path:share[:max_envs]" each (MultiReplay; the first one's
+    #                                  layout is the model's; data_dir is then unused)
     seed: int = 0
 
 
@@ -357,6 +359,15 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
     torch.manual_seed(cfg.seed)
     gen = torch.Generator().manual_seed(cfg.seed)
     val_gen = torch.Generator().manual_seed(cfg.seed + 1)  # (gen is used by the prefetch thread)
+    if rb is None and cfg.datasets:
+        from .replay import MultiReplay
+        specs = []
+        for spec in cfg.datasets:
+            parts = spec.split(":")
+            specs.append((parts[0], float(parts[1]) if len(parts) > 1 else 1.0, int(parts[2]) if len(parts) > 2 else 0))
+        rb = MultiReplay(specs, device, cfg.gpu_budget_gb, tuple(cfg.store_half), val_frac=cfg.val_frac, seed=cfg.seed)
+        log(f"datasets: {rb.describe()}")
+        data_dir = ";".join(s[0] for s in specs)
     if rb is None:  # the validation envs are a fixed val_frac of ALL the dataset's envs, whatever max_envs
         env_ids, val_ids = Replay.choose_envs(Replay.n_envs_of(data_dir), cfg.max_envs, cfg.val_frac, cfg.seed)
         rb = Replay.load(data_dir, device, cfg.gpu_budget_gb, tuple(cfg.store_half), env_ids=env_ids, keys=FIT_KEYS)

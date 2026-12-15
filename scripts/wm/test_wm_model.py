@@ -316,3 +316,27 @@ def test_exact_rewards():
         assert (ex(s0, s1, am, sched) - r[:, ex.cols]).abs().max() < 1e-4
     m = WorldModel(sch, hidden=(64,), exact_rewards=True, lin_vel_stds=bv["lin_vel_stds"], ang_vel_stds=bv["ang_vel_stds"])
     assert int((~m.r_keep).sum()) == 3
+
+
+def test_multi_replay():
+    """MultiReplay: several datasets in the first one's layout (remapped by name), shares respected, each dataset's own
+    val envs, the per-step globals carried."""
+    import pytest
+    from locomanipulation_game.wm.replay import MultiReplay
+    pv2 = "/home/max/wm_data/phase1_policy_v2"
+    if not all(os.path.exists(os.path.join(p, "chunk_0000.pt")) for p in (V3, pv2)):
+        pytest.skip("needs v3 and policy_v2")
+    rb = MultiReplay([(V3, 3.0, 16), (pv2, 1.0, 16)], "cpu", store_half=("o",))
+    assert rb.shares == [0.75, 0.25] and rb.schema.to_json() == rb.parts[0].schema.to_json()
+    b = rb.sample(400, 4, "train", torch.Generator().manual_seed(0))
+    assert b["s"].shape == (400, 5, rb.schema.state_dim) and b["glob"].shape[:2] == (400, 4)
+    st = rb.starts(4, "val")
+    assert set(st[:, 0].tolist()) == {0, 1}
+    for i, part in enumerate(rb.parts):
+        assert part.val_envs[st[st[:, 0] == i, 2]].all()
+    # a policy_v2 window, remapped: its mean_actions group sits where v3 keeps it
+    g = next(x for x in rb.schema.state_groups if x.name == "env.mean_actions.action")
+    gp = next(x for x in rb.parts[1].schema.state_groups if x.name == "env.mean_actions.action")
+    one = rb.gather(torch.tensor([[1, 5, 3]]), 2)
+    raw = rb.parts[1].gather(torch.tensor([[5, 3]]), 2)
+    assert torch.equal(one["s"][..., g.start:g.start + g.size], raw["s"][..., gp.start:gp.start + gp.size])
