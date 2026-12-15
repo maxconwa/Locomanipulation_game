@@ -157,6 +157,30 @@ def test_dls_exact_mode():
     assert m.exact_err.sum() == 45 and len(m.exact_cols) == 45
 
 
+def test_exact_buffers():
+    """exact_buffers: on the TRUE next state the reward-sample buffers' shift + new sample reproduce the recorded ones
+    (velocities ~1e-6, feet_pass from leg FK ~3e-5 m), counts exact; the model splices them in, off the loss, with
+    finite gradients. Skipped without the v3 data or the robot assets."""
+    import pytest
+    from locomanipulation_game.wm.exact_buffers import URDF, ExactBuffers
+    if not (os.path.exists(os.path.join(V3, "chunk_0003.pt")) and os.path.exists(URDF)):
+        pytest.skip("needs v3 data and CL_Assets")
+    sch = Schema.from_json(open(os.path.join(V3, "schema.json")).read())
+    c = torch.load(os.path.join(V3, "chunk_0003.pt"), mmap=True, map_location="cpu")
+    live = ~c["reset"][10, :512]
+    s0, s1 = c["s"][10, :512].float()[live].to(DEV), c["s"][11, :512].float()[live].to(DEV)
+    eb = ExactBuffers(sch).to(DEV)
+    eb.cols = eb.cols.to(DEV)
+    assert len(eb.groups) == 8
+    assert (eb.next(s0, s1) - s1[:, eb.cols]).abs().max() < 1e-4
+    m = WorldModel(sch, hidden=(64,), exact_buffers=True).to(DEV)
+    sx = s1.clone().requires_grad_(True)
+    out = m.buffers.next(s0, sx)
+    out.sum().backward()
+    assert torch.isfinite(sx.grad).all() and sx.grad.abs().sum() > 0
+    assert int(m.exact_err.sum()) == len(eb.cols)
+
+
 def test_kind_roundtrip():
     rb = Replay.load(_data(), DEV)
     m = WorldModel(rb.schema, hidden=(64,)).to(DEV)

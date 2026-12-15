@@ -290,12 +290,14 @@ class WorldModel(nn.Module):
     #               predicts seed_q's delta on the steps the task solves. "exact": believed_b, seed_q, seed_error and
     #               the arm action's _posture at t+1 are the task's own update (wm/dls_hint.exact_next) on the predicted root pose, not learned (no
     #               loss on them), differentiable (Max 2026-12-14)
+    #   exact_buffers  the reward-sample buffers and their counts at t+1 are computed (wm/exact_buffers.py: shift
+    #               + a new sample from the predicted s_{t+1}), not learned (no loss on them) (Max 2026-12-15)
     #   done_loss   "bce" | "balanced" | "focal" for the termination heads (balanced/focal logits are not calibrated
     #               probabilities: mind the soft survival in imagination)
     DEFAULTS = dict(hidden=(2048, 2048, 2048), bool_hidden=256, reward_hidden=128, done_hidden=128, obs_hidden=512,
                     bf16=False, drop_const=False, in_clip=0.0, xi_dropout=0.0, xi_noise=0.0, bool_loss="bce",
                     done_loss="bce", loss_cap=50.0, linear_skip=False, a_mean=None, golem_head=None, golem_flags=True,
-                    golem_scale=50.0, exo_overwrite=True, dls_hint=False)
+                    golem_scale=50.0, exo_overwrite=True, dls_hint=False, exact_buffers=False)
 
     def __init__(self, schema: Schema, **cfg):
         super().__init__()
@@ -334,6 +336,12 @@ class WorldModel(nn.Module):
             self.exact_err = torch.isin(L.err_group, torch.tensor(gidx))
             G = {g.name: g for g in schema.state_groups}
             self.exact_cols = torch.cat([torch.arange(G[n].start, G[n].start + G[n].size) for n in names])
+        self.buffers = None
+        if self.cfg["exact_buffers"]:
+            from .exact_buffers import ExactBuffers
+            self.buffers = ExactBuffers(schema)
+            gidx = [i for i, g in enumerate(schema.state_groups) if g.name in self.buffers.groups]
+            self.exact_err = self.exact_err | torch.isin(L.err_group, torch.tensor(gidx))
         if self.hint_mode == "next":  # a second stage for seed_q on the steps the task solves (dls_hint=next)
             self.seed_net = mlp(self.n_in + L.n_feat + 15, (self.cfg["bool_hidden"],) * 2, 15)
             seed_cols = set(range(self.hint.q0, self.hint.q0 + 15))
@@ -431,6 +439,8 @@ class WorldModel(nn.Module):
         if hasattr(self, "seed_pos"):
             self.seed_pos = self.seed_pos.to(dev)
         self.exact_err = self.exact_err.to(dev)
+        if self.buffers is not None:
+            self.buffers.to(dev)
         if hasattr(self, "exact_cols"):
             self.exact_cols = self.exact_cols.to(dev)
         if self.hint is not None and self.hint.low.device != dev:
@@ -563,6 +573,8 @@ class WorldModel(nn.Module):
             b1, q1, e1 = self.hint.exact_next(s, s_next, exact_grad)
             p1 = self.hint.posture_next(s)  # the clamp of the current seed_q (process_actions at step t)
             s_next = s_next.index_copy(-1, self.exact_cols, torch.cat([b1, q1, e1, p1], -1))
+        if self.buffers is not None:  # the reward-sample buffers: shift + the new sample from the predicted s_{t+1}
+            s_next = s_next.index_copy(-1, self.buffers.cols, self.buffers.next(s, s_next))
         ow_err = None
         if self.n_ow:  # drawn this step: the exo value is the next value
             f = (exo[..., self.ow_flags] > 0.5).to(s_next.dtype)
@@ -600,7 +612,7 @@ class WorldModel(nn.Module):
         L = self.layout
         tc, tb = L.targets(s0, s1)
         keep = (~p["ow_err"]).to(tc.dtype) if p.get("ow_err") is not None else torch.ones_like(tc[..., :1])
-        if self.hint_mode == "exact":  # computed exactly: not learned
+        if self.exact_err.any():  # computed exactly: not learned
             keep = keep * (~self.exact_err).to(tc.dtype)
         kc = keep[..., :L.n_out] if keep.shape[-1] > 1 else keep
         st = (_sq(p["y"] - self.norm_delta.norm(tc), huber) * kc).mean(-1)
