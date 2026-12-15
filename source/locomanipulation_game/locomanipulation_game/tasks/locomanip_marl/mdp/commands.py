@@ -1278,7 +1278,9 @@ def _frame_marker(prim_path: str, scale: float = 0.1) -> VisualizationMarkersCfg
 class GoalWidenCfg:
     """The warm start's goal set widened on the legs' record instead of a clock (goal_widening.py): every window_steps
     env steps the window's falls and new leg e-stop trips per env step, and the tracking cos, against a baseline
-    measured at the starting scale; up by step while they stay near it, down by back_step once they degrade."""
+    measured at the starting scale; up by step while they stay near it, down by back_step once they degrade. While
+    training, <log_dir>/goal_widen.yaml overrides any of these fields it names, read at each window's end, and its
+    set_scale: <s> / rebaseline: <n> set the scale or drop the baseline once per new value."""
 
     enabled: bool = False
     """Off: the set widens with torso_range_scale (or stays frozen with warm_start_goals_frozen, which wins)."""
@@ -1305,6 +1307,17 @@ class GoalWidenCfg:
     rate_floor: float = 1e-6
     """Per env step: the least baseline rate the ratios apply to (a baseline of 0 falls)."""
     max_scale: float = 1.0
+    warmup_age_tol: float = 0.05
+    """After the start and after a resume no window counts (none for the baseline, none judged) until the envs' mean
+    episode age has changed by at most this share of itself between warmup_stable_windows consecutive windows: a
+    resume restarts every env at once, and the windows of young episodes alone are not the legs' steady record.
+    < 0: no warm-up."""
+    warmup_stable_windows: int = 2
+    warmup_max_steps: int = 30000
+    """Env steps after which the warm-up ends whatever the age does."""
+    young_age_s: float = 30.0
+    """s: the episode age splitting the logged fall rates (Curriculum/goal_widen_fall_rate_young / _old: whether the
+    fall hazard depends on the episode's age); logged only."""
 
 
 @configclass

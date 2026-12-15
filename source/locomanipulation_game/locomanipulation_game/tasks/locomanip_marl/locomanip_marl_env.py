@@ -137,6 +137,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
         self._arm_command.goals_enabled = not self.cfg.training
         if not self.cfg.training:  # the whole goal set outside training, unless a saved state says otherwise
             self._arm_command.widening.scale = 1.0
+        elif getattr(self.cfg, "log_dir", None):  # its runtime overrides (GoalWidenCfg)
+            self._arm_command.widening.overrides_path = os.path.join(self.cfg.log_dir, "goal_widen.yaml")
         # the hip-roll drive's rigid share follows the arm goals' ramp: 1 through the warm start (training), its cfg
         # value after the ramp and outside training (cfg.hip_roll_drive.warm_start_rigid; drawn again at each reset)
         self._drive_ramped = self.hip_roll_drive is not None and self.cfg.hip_roll_drive.warm_start_rigid
@@ -526,9 +528,12 @@ class LocoManipMarlEnv(DirectMARLEnv):
         if not (widening.enabled and self.cfg.training):
             return
         eligible = arm.goals_enabled and arm.goal_ramp >= 1.0 and self.action_accel_scale >= 1.0
-        falls = self.termination_manager.get_term("fell").sum()
+        fell = self.termination_manager.get_term("fell")
         trips = new_leg_trips.sum() if new_leg_trips is not None else 0
-        judged = widening.observe(falls, trips, self.num_envs, self._sport_metrics.get("cos"), eligible)
+        age = self.episode_length_buf.float() * self.step_dt  # s, this step's (the done envs' at their end)
+        young = age < widening.cfg.young_age_s
+        judged = widening.observe(fell.sum(), trips, self.num_envs, self._sport_metrics.get("cos"), eligible,
+                                  age=age.mean(), falls_young=(fell & young).sum(), envs_young=young.sum())
         if judged:
             print(f"[INFO] goal widening at step {self.common_step_counter}: {widening.last},"
                   f" scale {widening.scale:.2f}, baseline {widening.baseline}")

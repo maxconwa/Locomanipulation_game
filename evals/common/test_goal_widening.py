@@ -38,17 +38,19 @@ BASE_FALLS, BASE_TRIPS, BASE_COS = 2, 20, 0.83  # per step
 def _cfg(**kw):
     c = dict(enabled=True, window_steps=WINDOW, step=0.05, back_step=0.05, skip_windows=1, baseline_windows=2,
              trip_ratio=1.5, fall_ratio=1.25, back_trip_ratio=2.0, back_fall_ratio=1.5, cos_margin=0.03,
-             back_cos_margin=0.06, rate_floor=1e-6, max_scale=1.0)
+             back_cos_margin=0.06, rate_floor=1e-6, max_scale=1.0, warmup_age_tol=-1.0, warmup_stable_windows=2,
+             warmup_max_steps=10**9, young_age_s=30.0)
     c.update(kw)
     return SimpleNamespace(**c)
 
 
-def _window(w, falls=BASE_FALLS, trips=BASE_TRIPS, cos=BASE_COS, eligible=True, tensors=False):
-    """One window of identical steps; the last step's return (judged)."""
+def _window(w, falls=BASE_FALLS, trips=BASE_TRIPS, cos=BASE_COS, eligible=True, tensors=False, age=None,
+            falls_young=None, envs_young=None):
+    """One window of identical steps; the last step's return (a window's end)."""
     judged = False
     for _ in range(WINDOW):
         f, t = (torch.tensor(falls), torch.tensor(trips)) if tensors else (falls, trips)
-        judged = w.observe(f, t, ENVS, cos, eligible)
+        judged = w.observe(f, t, ENVS, cos, eligible, age=age, falls_young=falls_young, envs_young=envs_young)
     return judged
 
 
@@ -174,6 +176,91 @@ def test_goal_set_scale_never_exceeds_the_torso_range_and_frozen_wins():
             assert s == min(torso, widen) <= torso
             assert W.goal_select_scale(torso, True, widen) == 0.0
         assert W.goal_select_scale(torso, False) == torso  # widening off: the torso's clock
+
+
+def test_warmup_waits_for_the_age_mix_then_skips_and_measures():
+    w = G.GoalWidening(_cfg(warmup_age_tol=0.05))
+    for age in (5.0, 20.0, 40.0, 60.0):  # still filling in
+        _window(w, falls=50, age=age)
+        assert w.last["warm"] == 1.0 and w.baseline is None
+    _window(w, falls=50, age=62.0)  # within 5 % of 60: 1 stable window
+    assert w.last["warm"] == 1.0
+    _window(w, falls=50, age=63.0)  # 2 stable windows: the warm-up ends with this one (not counted)
+    assert w.last["warm"] == 1.0
+    _window(w, age=63.0)  # skip_windows
+    assert w.last["warm"] == 0.0 and w.baseline is None
+    _window(w, age=63.0)
+    _window(w, age=63.0)
+    assert math.isclose(w.baseline["fall_rate"], BASE_FALLS / ENVS)  # the warm-up's 50 falls left out
+    _window(w, age=63.0)
+    assert w.scale == 0.05
+
+
+def test_warmup_cap_and_no_age():
+    w = G.GoalWidening(_cfg(warmup_age_tol=0.05, warmup_max_steps=3 * WINDOW))
+    for _ in range(3):  # no age given: never stable; the cap ends it
+        _window(w)
+    assert not w._warm
+    off = G.GoalWidening(_cfg(warmup_age_tol=-1.0))
+    assert not off._warm
+
+
+def test_resume_restarts_the_warmup_but_keeps_the_baseline():
+    w = G.GoalWidening(_cfg(warmup_age_tol=0.05, warmup_max_steps=2 * WINDOW))
+    for _ in range(2 + 1 + 2):  # warm-up (capped), skip, baseline
+        _window(w)
+    assert w.baseline is not None
+    state = w.state_dict()
+    r = G.GoalWidening(_cfg(warmup_age_tol=0.05, warmup_max_steps=2 * WINDOW))
+    r.load_state_dict(state)
+    assert r._warm and r.baseline == w.baseline
+    _window(r)
+    assert r.last["warm"] == 1.0
+
+
+def test_young_and_old_fall_rates():
+    w = G.GoalWidening(_cfg())
+    _window(w, falls=4, falls_young=3, envs_young=20, age=40.0)
+    assert math.isclose(w.last["fall_rate_young"], 3 / 20) and math.isclose(w.last["fall_rate_old"], 1 / 80)
+    assert math.isclose(w.last["age"], 40.0)
+    out = w.log(step_dt=0.01)
+    assert math.isclose(out["Curriculum/goal_widen_fall_rate_young"], 15.0)
+    _window(w)  # no split given: nan, not an error
+    assert math.isnan(w.last["fall_rate_young"]) and math.isnan(w.last["age"])
+
+
+def test_override_file(tmp_path=None):
+    import tempfile
+
+    import yaml
+    d = tmp_path or tempfile.mkdtemp()
+    path = os.path.join(str(d), "goal_widen.yaml")
+    w = _with_baseline()
+    w.overrides_path = path
+    yaml.safe_dump({"fall_ratio": 3.0, "set_scale": 0.4}, open(path, "w"))
+    _window(w, falls=5)  # read at this window's end: the scale set (and the window skipped), the ratio raised
+    assert w.cfg.fall_ratio == 3.0 and math.isclose(w.scale, 0.4) and w.last["judged"] == 0.0
+    _window(w, falls=5)  # 2.5x falls: within the new 3x (the back ratio 1.5 x still narrows)
+    assert math.isclose(w.scale, 0.35)
+    w.cfg.back_fall_ratio = 10.0
+    _window(w, falls=5)  # skipped after the move; set_scale not applied again
+    _window(w, falls=5)
+    assert math.isclose(w.scale, 0.4)
+    b = dict(w.baseline)
+    yaml.safe_dump({"rebaseline": 1}, open(path, "w"))
+    _window(w)
+    assert w.baseline is None
+    for _ in range(3):  # skip + 2 baseline windows
+        _window(w, falls=4)
+    assert w.baseline != b and math.isclose(w.baseline["fall_rate"], 4 / ENVS)
+    # a resume finds the same file: nothing applied again
+    r = G.GoalWidening(_cfg())
+    r.load_state_dict(w.state_dict())
+    r.overrides_path = path
+    _window(r)
+    assert r.baseline == w.baseline
+    yaml.safe_dump({"no_such_field": 1}, open(path, "w"))
+    _window(r)  # a warning, nothing else
 
 
 if __name__ == "__main__":
