@@ -1,0 +1,231 @@
+"""Collect world-model data: run the env with a policy, record each step with WMRecorder (wm/env_hooks.py) and write
+it in the schema's on-disk format (wm/schema.py): <dir>/schema.json and <dir>/chunk_<i>.pt.
+
+Used by scripts/wm/collect.py (which starts Isaac Sim); everything here runs after the app is up.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+
+import torch
+
+from .env_hooks import WMRecorder
+
+CHUNK_KEYS = ("s", "a", "xi", "exo", "r", "d", "o", "a_applied")
+
+
+def configure_cfg(env_cfg, *, num_envs: int, seed: int, noise_off: bool = False, training: bool = False,
+                  cache_dir: str | None = None, device: str = "cuda:0"):
+    """The task cfg as the world model collects it:
+    - pushes and wrist-contact events off (the Paper task has no push term; events.wrist_contact is the only interval
+      force), as wm_design.md drops them;
+    - training False by default: no warm start, the arm goals on from the start, their ramp at 1 (the full task);
+      training True gives the warm start's first phase (no goals, ramp 0);
+    - noise_off: every noise off (obs corruption, the IMU's bias / noise / vibration and its quaternion bias, the
+      encoder offsets), for the exactness tests and the noise-off dataset. The IMU's lag (a deterministic per-reset
+      draw) and every other domain randomization stay;
+    - the arm-goal pool cached in cache_dir (built once, ~1 min), no debug markers."""
+    env_cfg.scene.num_envs = num_envs
+    env_cfg.sim.device = device
+    env_cfg.seed = seed
+    env_cfg.training = training
+    if cache_dir:
+        os.makedirs(cache_dir, exist_ok=True)
+        env_cfg.log_dir = cache_dir
+    if getattr(env_cfg.events, "wrist_contact", None) is not None:
+        env_cfg.events.wrist_contact = None
+    for name in ("push_robot", "push", "pushes"):
+        if getattr(env_cfg.events, name, None) is not None:
+            setattr(env_cfg.events, name, None)
+    for term in ("base_velocity", "arm_targets"):
+        cmd = getattr(env_cfg.commands, term, None)
+        if cmd is not None:
+            cmd.debug_vis = False
+    if noise_off:
+        set_noise_off(env_cfg)
+    env_cfg.sync_derived()
+    return env_cfg
+
+
+def make_env(task: str = "LocoManip-Marl-Paper-v0", **kwargs):
+    """gym.make(task) with configure_cfg(**kwargs) on the task's default cfg (no Hydra overrides); returns the
+    unwrapped env, reset."""
+    import gymnasium as gym
+
+    import locomanipulation_game.tasks  # noqa: F401
+    from isaaclab_tasks.utils import parse_env_cfg
+
+    env_cfg = parse_env_cfg(task, device=kwargs.get("device", "cuda:0"), num_envs=kwargs["num_envs"])
+    configure_cfg(env_cfg, **kwargs)
+    env = gym.make(task, cfg=env_cfg).unwrapped
+    return env
+
+
+def set_noise_off(env_cfg):
+    """Every sensor noise of the task off (configure_cfg's noise_off)."""
+    for group in ("legs", "arms"):
+        g = getattr(env_cfg.observations, group, None)
+        if g is not None:
+            g.enable_corruption = False
+    imu = env_cfg.lowstate_imu
+    imu.quat_bias_deg = {k: (0.0, 0.0) for k in ("roll", "pitch", "yaw")}
+    imu.quat_noise_deg = 0.0
+    imu.gyro_bias_center = (0.0, 0.0, 0.0)
+    imu.gyro_bias = (0.0, 0.0, 0.0)
+    imu.gyro_noise = 0.0
+    imu.vibration_per_target_rate = 0.0
+    env_cfg.encoder_offset_rad = None
+
+
+"""
+Policies: policy(obs) -> actions dict; rnn_state() -> {"h_legs", "c_legs", "h_arms", "c_arms"} (N, H), the recurrent
+state the last call acted from; on_done(done) after each step.
+"""
+
+
+class RandomPolicy:
+    """Gaussian actions around zero, per env and agent a std drawn log-uniform in [std_min, std_max] at each reset
+    (per-env noise levels, wm_design's pitfall), optionally AR(1)-correlated in time (rho; 0: white)."""
+
+    def __init__(self, env, std_min: float = 0.05, std_max: float = 0.5, rho: float = 0.0, hidden: int = 64,
+                 generator: torch.Generator | None = None):
+        self.env, self.rho, self.hidden = env, rho, hidden
+        self.agents = list(env.cfg.possible_agents)
+        self.dims = {a: int(env.cfg.action_spaces[a]) for a in self.agents}
+        self.lo, self.hi = math.log(std_min), math.log(std_max)
+        self.g = generator
+        n, dev = env.num_envs, env.device
+        self.std = {a: torch.zeros(n, 1, device=dev) for a in self.agents}
+        self.prev = {a: torch.zeros(n, self.dims[a], device=dev) for a in self.agents}
+        self._draw(torch.ones(n, dtype=torch.bool, device=dev))
+
+    def _draw(self, mask):
+        ids = mask.nonzero(as_tuple=True)[0]
+        if len(ids) == 0:
+            return
+        for a in self.agents:
+            u = torch.rand(len(ids), 1, device=self.env.device, generator=self.g)
+            self.std[a][ids] = torch.exp(self.lo + (self.hi - self.lo) * u)
+            self.prev[a][ids] = 0.0
+
+    def __call__(self, obs) -> dict[str, torch.Tensor]:
+        out = {}
+        for a in self.agents:
+            eps = torch.randn(self.env.num_envs, self.dims[a], device=self.env.device, generator=self.g)
+            x = self.rho * self.prev[a] + math.sqrt(1.0 - self.rho ** 2) * eps
+            self.prev[a] = x
+            out[a] = x * self.std[a]
+        return out
+
+    def rnn_state(self) -> dict[str, torch.Tensor]:
+        n, dev = self.env.num_envs, self.env.device
+        return {f"{k}_{a}": torch.zeros(n, self.hidden, device=dev) for a in self.agents for k in ("h", "c")}
+
+    def on_done(self, done):
+        self._draw(done)
+
+
+class CheckpointPolicy:
+    """A PPO checkpoint's two LSTM actors (recurrent.RecurrentMAPPO through MarlRunner, as play.py loads them):
+    sampled actions, or their means with deterministic. Steps the skrl-wrapped env's obs; rnn_state() is the LSTM
+    state each actor used for the step (before act), first layer."""
+
+    def __init__(self, runner, wrapped_env, deterministic: bool = False):
+        self.runner, self.wrapped, self.deterministic = runner, wrapped_env, deterministic
+        self.agent = runner.agent
+        self.agents = list(wrapped_env.possible_agents)
+        self._rnn_before = None
+
+    def __call__(self, obs) -> dict[str, torch.Tensor]:
+        self._rnn_before = {uid: [s.clone() for s in self.agent._rnn_states[uid]] for uid in self.agents}
+        with torch.inference_mode():
+            actions, outputs = self.agent.act(obs, self.wrapped.state(), timestep=0, timesteps=0)
+        if self.deterministic:
+            actions = {a: outputs[a].get("mean_actions", actions[a]) for a in self.agents}
+        return {a: v.clone() for a, v in actions.items()}
+
+    def rnn_state(self) -> dict[str, torch.Tensor]:
+        out = {}
+        for uid in self.agents:
+            h, c = self._rnn_before[uid][:2]
+            out[f"h_{uid}"], out[f"c_{uid}"] = h[0].clone(), c[0].clone()
+        return out
+
+    def on_done(self, done):
+        self.agent.reset_rnn(done)
+
+
+"""
+Writing.
+"""
+
+
+class ChunkWriter:
+    """Buffers T steps on the GPU, writes each chunk to <out_dir>/chunk_<i>.pt as the schema's (T, N, D) tensors
+    (CPU, float32; reset bool)."""
+
+    def __init__(self, out_dir: str, chunk_steps: int, schema, extra: dict | None = None):
+        self.out_dir, self.chunk_steps = out_dir, chunk_steps
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, "schema.json"), "w") as f:
+            f.write(schema.to_json())
+        if extra:
+            with open(os.path.join(out_dir, "collect.json"), "w") as f:
+                json.dump(extra, f, indent=1)
+        self.buf: dict[str, list] = {}
+        self.index = 0
+        self.bytes = 0
+
+    def add(self, rec: dict[str, torch.Tensor]):
+        for k, v in rec.items():
+            self.buf.setdefault(k, []).append(v)
+        if len(self.buf["s"]) >= self.chunk_steps:
+            self.flush()
+
+    def flush(self):
+        if not self.buf or not self.buf.get("s"):
+            return
+        chunk = {k: torch.stack(v).cpu() for k, v in self.buf.items()}
+        path = os.path.join(self.out_dir, f"chunk_{self.index:04d}.pt")
+        torch.save(chunk, path)
+        self.bytes += os.path.getsize(path)
+        self.index += 1
+        self.buf = {}
+
+
+def collect(env, policy, recorder: WMRecorder, steps: int, writer: ChunkWriter | None, obs, log_every: int = 100,
+            step_fn=None) -> dict:
+    """Run `steps` env steps with `policy` and write each step's record. env is the unwrapped env (dict actions);
+    obs: the observations after the env's reset. step_fn(actions) -> obs overrides the stepping (the skrl-wrapped env
+    for a checkpoint policy). Returns timing."""
+    t0 = time.time()
+    resets = 0
+    for t in range(steps):
+        actions = policy(obs)
+        rnn = policy.rnn_state()  # the recurrent state the actors acted from
+        if step_fn is not None:
+            obs = step_fn(actions)
+        else:
+            obs = env.step(actions)[0]
+        rec = recorder.last
+        done = rec["reset"]
+        resets += int(done.sum())
+        policy.on_done(done)
+        if writer is not None:
+            row = {k: rec[k] for k in CHUNK_KEYS}
+            row["reset"] = done
+            row["glob"] = rec["glob"]
+            row["ramp"] = rec["ramp"]
+            row.update(rnn)
+            writer.add(row)
+        if log_every and (t + 1) % log_every == 0:
+            dt = time.time() - t0
+            print(f"[WM] step {t + 1}/{steps}: {(t + 1) * env.num_envs / dt:.0f} env-steps/s, resets {resets}",
+                  flush=True)
+    if writer is not None:
+        writer.flush()
+    return {"seconds": time.time() - t0, "steps": steps, "num_envs": env.num_envs, "resets": resets}
