@@ -535,11 +535,13 @@ class WorldModel(nn.Module):
         return x
 
     def forward(self, s, a, xi, exo, a_mean=None, detach_heads: bool = False, round_int: bool = False,
-                augment: bool = False, exact_grad: bool = True) -> dict:
+                augment: bool = False, exact_grad: bool = True, ramp=None) -> dict:
         """One step. Returns s_next, the trunk's normalised delta "y" and bool "logit", the reward terms "r" (and
         normalised "r_n"), the termination logits "done" (learned, or derived from the golem margins), the noise-free
         obs "o" (and normalised "o_n"), the golem margins "golem" (and normalised "g_n") if the head is on.
         augment: the fit's input augmentation (xi dropout / noise); off for evaluation and imagination.
+        ramp: the arm goals' ramp (a float or (B,): the exact arm update's torso bounds; the fit passes the data's
+        recorded glob, imagination the schedule's); None: 1.
         exact_grad: gradients through the exact arm update (dls_hint=exact); the fit turns it off (its gradient
         through the solve is ~200x the rest of the trunk's and took over the clipped step), imagination keeps it."""
         L = self.layout
@@ -570,7 +572,7 @@ class WorldModel(nn.Module):
             logit = logit.index_copy(-1, self.g_flag_pos, torch.cat([z, z.amax(-1, keepdim=True)], -1))
         s_next = L.apply(s, delta, logit, round_int)
         if self.hint_mode == "exact":  # the task's per-step update on the predicted root pose (differentiable)
-            b1, q1, e1 = self.hint.exact_next(s, s_next, exact_grad)
+            b1, q1, e1 = self.hint.exact_next(s, s_next, exact_grad, ramp)
             p1 = self.hint.posture_next(s)  # the clamp of the current seed_q (process_actions at step t)
             s_next = s_next.index_copy(-1, self.exact_cols, torch.cat([b1, q1, e1, p1], -1))
         if self.exact_buf is not None:  # the reward-sample buffers: shift + the new sample from the predicted s_{t+1}
@@ -596,10 +598,10 @@ class WorldModel(nn.Module):
             out.update(g_n=g_n, golem=self.norm_g.denorm(g_n))
         return out
 
-    def step(self, s, a, xi, exo, a_mean=None, round_int: bool = False):
+    def step(self, s, a, xi, exo, a_mean=None, round_int: bool = False, ramp=None):
         """Differentiable step for imagination: (s_next, r_terms (K, schema.reward_terms order), done_logits (the
         learned done terms, self.done_names order), o)."""
-        p = self.forward(s, a, xi, exo, a_mean, round_int=round_int)
+        p = self.forward(s, a, xi, exo, a_mean, round_int=round_int, ramp=ramp)
         return p["s_next"], p["r"], p["done"], p["o"]
 
     def losses(self, p: dict, s0, s1, r, d, o, live, golem=None, huber: float = 0.0) -> dict:

@@ -126,7 +126,10 @@ class PolicyTrainer:
         c = self.cfg
         j0, H = c.burn_in, c.imagine.horizon
         lam = b["xi"][:, j0, self.im.lam:self.im.lam + 2]
-        rew = self.compose(b["r"][:, j0:j0 + H], b["d"][:, j0:j0 + H], lam.unsqueeze(1), c.imagine.ramp)
+        names = self.wm.schema.meta.get("globals", [])
+        ramp = (b["glob"][:, j0:j0 + H, names.index("goal_ramp")] if "glob" in b and "goal_ramp" in names
+                else c.imagine.ramp)  # the data's own ramp (the recorded rewards were composed with it)
+        rew = self.compose(b["r"][:, j0:j0 + H], b["d"][:, j0:j0 + H], lam.unsqueeze(1), ramp)
         disc = c.imagine.gamma ** torch.arange(H, device=self.dev, dtype=rew.dtype)
         alive = torch.cumprod(torch.cat([torch.ones_like(b["live"][:, :1]), b["live"][:, j0:j0 + H - 1]], 1), 1)
         return {u: (rew[..., i] * disc * alive).sum(1) for i, u in enumerate(self.uids)}
