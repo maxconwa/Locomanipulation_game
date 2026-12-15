@@ -220,6 +220,9 @@ class ImagineCfg:
     min_height: float = 0.0       # > 0: a pelvis below this (env frame, m) counts as fallen (contact proxy)
     fall_temp: float = 0.05       # the straight-through hard check's surrogate sigmoid temperature
     ramp: float = 1.0             # the arm goals' ramp (compose)
+    detach_flags: str = "state"   # (Max 2026-12-15: "state" is the default) the bool flags' straight-through gradients (the derived golem trip flags amplify
+    #                               ~50x): "none"; "state": not through the state they feed back into the next step;
+    #                               "state_reward": nor into this step's heads' inputs and the trip terms' penalties
     exact_grad: bool = True       # gradients through the exact arm update (False: its value only)
     sched: dict | None = None     # the exact reward terms' {"lin_std", "ang_std", "accel_scale"} (set from the schedule)
     obs_noise: bool = True        # re-add the actors' observation noise (ObsNoise; needs meta["obs_noise"])
@@ -276,6 +279,10 @@ class Imaginer:
         self.fell = wm.done_names.index("fell") if "fell" in wm.done_names else None
         self.other = {self.uids[0]: self.uids[1], self.uids[1]: self.uids[0]} if len(self.uids) == 2 else {}
         self.keep_actions = None  # a list: rollout keeps each step's actions with their gradients (diagnostic)
+        L = wm.layout
+        self.bool_cols = L.bool.cpu() if L.n_bool else None
+        trips = [i for i, n in enumerate(wm.done_names) if n.startswith("golem_trip_new")]
+        self.trip_pos = torch.tensor(trips, dtype=torch.long) if trips else None
 
     def _o(self, o, u):
         a, n = self.obs[u]
@@ -302,10 +309,14 @@ class Imaginer:
         if self.keep_actions is not None:  # the gradient-reach diagnostic: dJ/da_t per step (no step checkpointing)
             a.retain_grad()
             self.keep_actions.append(a)
-        p = self.wm(s, a, xi, exo, ramp=self.cfg.ramp, sched=self.cfg.sched, exact_grad=self.cfg.exact_grad)
+        p = self.wm(s, a, xi, exo, ramp=self.cfg.ramp, sched=self.cfg.sched, exact_grad=self.cfg.exact_grad,
+                    detach_flags_heads=self.cfg.detach_flags == "state_reward")
         s1, o1 = p["s_next"], p["o"]
         d = torch.zeros(*s.shape[:-1], self.done_full, device=s.device, dtype=s.dtype)
-        d = d.index_copy(-1, self.learned_pos.to(s.device), torch.sigmoid(p["done"]))
+        pd = torch.sigmoid(p["done"])
+        if self.cfg.detach_flags == "state_reward" and self.trip_pos is not None:  # the trip terms' penalties
+            pd = pd.index_copy(-1, self.trip_pos.to(s.device), pd[..., self.trip_pos.to(s.device)].detach())
+        d = d.index_copy(-1, self.learned_pos.to(s.device), pd)
         hard = self._hard_fall(s1)
         if self.fell is not None:  # the learned fell head or the hard check, whichever is larger
             fi = int(self.learned_pos[self.fell])
@@ -369,6 +380,8 @@ class Imaginer:
                 o_in = self.sensor(o_in, s)
             res = checkpoint(f, s, o_in, *flat_h, use_reentrant=False) if c.ckpt_steps else f(s, o_in, *flat_h)
             s, o, rew, term = res[:4]
+            if c.detach_flags in ("state", "state_reward") and self.bool_cols is not None:  # flags fed back as values
+                s = s.index_copy(-1, self.bool_cols.to(s.device), s[..., self.bool_cols.to(s.device)].detach())
             nh = res[4:4 + 2 * len(self.uids)]
             h = {u: (nh[2 * i], nh[2 * i + 1]) for i, u in enumerate(self.uids)}
             pr = res[4 + 2 * len(self.uids):]
