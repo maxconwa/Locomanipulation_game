@@ -598,8 +598,11 @@ class LocoManipMarlEnv(DirectMARLEnv):
         DirectMARLEnv.step resets envs without updating the kinematics, so the IMU would show the previous
         episode's orientation and a lin_acc of (old velocity) / dt in an episode's first observation. Imu.reset
         also zeroes its previous velocity: the first reading is set to the accelerometer at rest, gravity only.
+
+        Only the kinematics: no scene.write_data_to_sim(), whose actuator models would run (a stateful one, the hip
+        rolls' series drive, advanced every env's rotors a physics step: the reset ones off what place() set), and
+        whose joint commands and wrenches the next step writes anyway.
         """
-        self.scene.write_data_to_sim()
         self.sim.forward()
         imu = self.scene["imu"]
         data = imu.data  # recomputes the reset envs from the refreshed view and stores their velocity

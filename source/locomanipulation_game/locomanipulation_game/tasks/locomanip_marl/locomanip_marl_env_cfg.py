@@ -62,6 +62,7 @@ from locomanipulation_game.assets.h1_2 import (
     COLLISION_LINK_NAMES,
     FINGER_LINK_NAMES,
     FOOT_LINK_NAMES,
+    GRIPPER_JOINTS,
     KNEE_LINK_NAMES,
     LEGS_ACTION_SCALE,
     LOWER_JOINT_NAMES,
@@ -601,6 +602,11 @@ class MarlEventCfg:
     reset_joints = EventTerm(func=mdp.reset_joints_by_offset, mode="reset", params={
         "asset_cfg": SceneEntityCfg("robot", joint_names=LOWER_JOINT_NAMES + UPPER_JOINT_NAMES, preserve_order=True),
         "position_range": (-0.05, 0.05), "velocity_range": (-0.1, 0.1)})
+    # the grippers' passive hinges at their default, still: reset_joints leaves them, and they carried the last
+    # episode's motion into the reset state
+    reset_gripper_joints = EventTerm(func=mdp.reset_joints_by_offset, mode="reset", params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=GRIPPER_JOINTS),
+        "position_range": (0.0, 0.0), "velocity_range": (0.0, 0.0)})
     # a share of the resets (PREPOSE_PROB) redrawn from the states the deploy hands the real robot to the policy in:
     # its pre-pose, settled or not, on the floor, sagged under a hoist or hung from it (mdp/prepose.py). After
     # reset_base and reset_joints, whose draws it overrides
@@ -629,6 +635,14 @@ class MarlEventCfg:
         params={"asset_cfg": SceneEntityCfg("robot", body_names=["head_camera_link", "imu_link", "livox_link", "logo_link"]),
                 "mass_distribution_params": (0.01, 0.01), "operation": "abs"},
     )
+    # the arm links' masses scaled 0.8-1.35 per env at startup, while the base controller's gravity offset keeps the
+    # URDF's: in the MuJoCo plant the offset falls 25-35% short of the gravity load (skill replay, integral frozen),
+    # and the real arms' masses are not known better, so the residual learns to close a gravity mismatch of either
+    # sign instead of leaving it to the slow integral. Before hand_payload, which adds to the scaled wrist mass
+    # (randomize_rigid_body_mass sets default x scale: after it, it dropped the payload)
+    arm_link_mass = EventTerm(func=mdp.randomize_rigid_body_mass, mode="startup", params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=r"(left|right)_(shoulder_(pitch|roll|yaw)|elbow|wrist_(roll|pitch|yaw))_link"),
+        "mass_distribution_params": (0.8, 1.35), "operation": "scale"})
     # an object in each gripper, drawn once per env at startup as the torso mass is: none in half, else U(0, 1) kg
     hand_payload = EventTerm(func=mdp.add_hand_payload, mode="startup", params={
         "asset_cfg": SceneEntityCfg("robot", body_names=[LEFT_EE_BODY, RIGHT_EE_BODY], preserve_order=True),
@@ -640,13 +654,6 @@ class MarlEventCfg:
         "asset_cfg": SceneEntityCfg("robot", body_names=[LEFT_EE_BODY, RIGHT_EE_BODY], preserve_order=True),
         "command_name": ARM_COMMAND, "rate_per_min": 3.0, "duration_range": (1.0, 3.0), "force_range": (2.0, 15.0),
         "down_prob": 0.8, "down_cone_deg": 30.0, "offset": GRASP_OFFSET})
-    # the arm links' masses scaled 0.8-1.35 per env at startup, while the base controller's gravity offset keeps the
-    # URDF's: in the MuJoCo plant the offset falls 25-35% short of the gravity load (skill replay, integral frozen),
-    # and the real arms' masses are not known better, so the residual learns to close a gravity mismatch of either
-    # sign instead of leaving it to the slow integral
-    arm_link_mass = EventTerm(func=mdp.randomize_rigid_body_mass, mode="startup", params={
-        "asset_cfg": SceneEntityCfg("robot", body_names=r"(left|right)_(shoulder_(pitch|roll|yaw)|elbow|wrist_(roll|pitch|yaw))_link"),
-        "mass_distribution_params": (0.8, 1.35), "operation": "scale"})
 
 
 @configclass

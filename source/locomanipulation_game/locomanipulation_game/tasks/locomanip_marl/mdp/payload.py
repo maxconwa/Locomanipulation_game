@@ -18,14 +18,20 @@ def add_hand_payload(env: ManagerBasedEnv, env_ids: torch.Tensor | None, asset_c
     of 0 kg with zero_prob, else U(mass_range) kg, added at offset (m, the body's frame: the pinch point): the body's
     mass grows by it, its centre of mass moves toward offset, its inertia scales with the mass. Written through
     PhysX's CPU view, as Isaac Lab's mass randomization is (too slow per reset). The arms' base controller's gravity
-    offset knows the URDF's masses only: its integral and the residual carry the payload."""
+    offset knows the URDF's masses only: its integral and the residual carry the payload.
+
+    It adds to the body's mass as PhysX holds it: a mass randomization of these bodies (mdp.randomize_rigid_body_mass,
+    which sets default x scale) must come before it. env.hand_payload (num_envs, bodies) records the drawn payloads."""
     asset = env.scene[asset_cfg.name]
     view = asset.root_physx_view
     ids = torch.arange(env.scene.num_envs) if env_ids is None else env_ids.cpu()
     masses, coms, inertias = view.get_masses(), view.get_coms(), view.get_inertias()
     point = torch.tensor(offset, dtype=masses.dtype)
-    for body in asset_cfg.body_ids:
+    if getattr(env, "hand_payload", None) is None:
+        env.hand_payload = torch.zeros(env.scene.num_envs, len(asset_cfg.body_ids), device=env.device)
+    for k, body in enumerate(asset_cfg.body_ids):
         add = torch.empty(len(ids)).uniform_(*mass_range) * (torch.rand(len(ids)) >= zero_prob).float()
+        env.hand_payload[ids.to(env.device), k] = add.to(env.device)
         m0 = masses[ids, body]
         m1 = m0 + add
         coms[ids, body, :3] = (m0.unsqueeze(1) * coms[ids, body, :3] + add.unsqueeze(1) * point) / m1.unsqueeze(1)
@@ -34,7 +40,6 @@ def add_hand_payload(env: ManagerBasedEnv, env_ids: torch.Tensor | None, asset_c
     view.set_masses(masses, ids)
     view.set_coms(coms, ids)
     view.set_inertias(inertias, ids)
-    env.hand_payload = masses[:, asset_cfg.body_ids].to(env.device) - asset.data.default_mass[:, asset_cfg.body_ids].to(env.device)
 
 
 class wrist_contact_forces(ManagerTermBase):
