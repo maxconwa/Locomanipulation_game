@@ -48,7 +48,9 @@ def make_schema() -> Schema:
                   action_dims=dict(ACTION_DIMS), reward_terms=list(REWARDS), reward_weights=dict(REWARDS),
                   share_terms={"legs": ["legs/track_vel"], "arms": ["arms/upright"]}, done_terms=list(DONES),
                   obs_groups={"legs": [0, 19], "arms": [19, 9], "critic": [28, 30]}, step_dt=DT,
-                  termination_penalty=-200.0, golem_estop_penalty=-1.0, meta={"synthetic": True, "quat": "wxyz"})
+                  termination_penalty=-200.0, golem_estop_penalty=-1.0,
+                  meta={"synthetic": True, "quat": "wxyz",  # a resample's new command IS the next cmd/value
+                        "exo_overwrites": [dict(exo="cmd/new_value", state="cmd/value", flag="cmd/resampled")]})
 
 
 def _quat_mul(a, b):

@@ -4,6 +4,9 @@ Loss (SuperMimic eq. 1): k-step autoregressive windows seeded at the logged s_0 
 xi, exo); the sum over the k steps of the state loss + per-term reward + termination BCE + obs (WorldModel.losses).
 The trunk, the bool stage and the heads have separate Adam optimisers and separate grad-norm clips, and (detach_heads) the head losses
 do not reach the trunk: a rare large reward term cannot starve the dynamics (the November pitfall).
+Long fits: lr_schedule="cosine" with warmup; ckpt_every saves a resumable ckpt.pt (model, optimisers, sampler, history)
+and evaluates the val continuous 1-step nMSE, keeping the best in model_best.pt (the report's model); patience stops
+early; resume=True continues from ckpt.pt.
 
 Report (evaluate / write_report), on a validation split held out BY ENV (a fixed 10% of ALL the dataset's envs, so
 runs on different env subsets compare on the same envs), with the train split's 1-step numbers beside it:
@@ -62,6 +65,12 @@ class FitCfg:
     lr_schedule: str = "const"       # "const" | "cosine": linear warm-up over warmup updates, then cosine to lr_final x lr
     warmup: int = 0
     lr_final: float = 0.03           # (SuperMimic decays to 0.03x)
+    ckpt_every: int = 0              # > 0: every ckpt_every updates save ckpt.pt (resumable) and evaluate the val
+    #                                  continuous 1-step nMSE (ckpt_windows windows); the best goes to model_best.pt
+    ckpt_windows: int = 4096
+    patience: int = 0                # > 0: stop after this many checkpoints without a 1% gain (the report uses the best)
+    resume: bool = False             # continue from <out_dir>/ckpt.pt if it exists
+    head_weight_decay: float = 0.0   # > 0: AdamW decay on the heads only (they overfit across envs; the trunk does not)
     weight_decay: float = 0.0        # > 0: AdamW with this decoupled weight decay (all groups)
     model: dict = dataclasses.field(default_factory=dict)  # WorldModel switches (WorldModel.DEFAULTS), e.g.
     #                                  dict(drop_const=True, in_clip=5.0, xi_noise=0.1, bool_loss="flip")
@@ -168,7 +177,7 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
     gen = torch.Generator().manual_seed(seed)
     st = rb.starts(k, split)
     st = st[torch.randperm(len(st), generator=gen)[:n_windows]]
-    e1, d1, ek, dk, x1, xk = _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc()
+    e1, d1, ek, dk, x1, xk, e1n = _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc()
     r1, rk, rv, o1, ok, ov, g1, gv = _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc()
     logits, labels, bprob, btgt, bcur = [], [], [], [], []
     for i in range(0, len(st), 2048):
@@ -182,6 +191,7 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
                 gv.add(b["golem"][:, j].clamp(-5, 5))
             err = L.diff(s1, tf["s_next"])
             e1.add(err, live)
+            e1n.add(err, live * (~model.draw_fired(b["exo"][:, j])).to(live.dtype))  # steps without a draw
             x1.add((err.abs() < 0.5).float(), live)  # exact match (for the rounded int counters)
             d1.add(L.diff(s0, s1), live)
             r1.add(tf["r"] - b["r"][:, j])
@@ -224,7 +234,7 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
     for gi, g in enumerate(sch.state_groups):
         idx = (L.err_group == gi).nonzero().squeeze(1).to(e1.mse.device)
         row = dict(group=g.name, kind=g.kind, size=g.size, source=g.source,
-                   nmse_1=nmse(e1, d1, idx), rmse_1=rmse(e1, idx), nmse_k=nmse(ek, dk, idx), rmse_k=rmse(ek, idx),
+                   nmse_1=nmse(e1, d1, idx), nmse_1_nodraw=nmse(e1n, d1, idx), rmse_1=rmse(e1, idx), nmse_k=nmse(ek, dk, idx), rmse_k=rmse(ek, idx),
                    delta_std_1=float(d1.var[idx].mean().sqrt()))
         if g.kind == "bool":
             bi = (bool_group == gi).nonzero().squeeze(1)
@@ -308,16 +318,26 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
     fit_normalisers(model, rb, cfg.norm_windows, gen)
     groups = model.param_groups()
     lrs = dict(trunk=cfg.lr, bools=cfg.lr_bools, heads=cfg.lr_heads)
-    opt = (lambda ps, lr: torch.optim.AdamW(ps, lr=lr, weight_decay=cfg.weight_decay)) if cfg.weight_decay > 0 \
-        else (lambda ps, lr: torch.optim.Adam(ps, lr=lr))
-    opts = {g: opt(ps, lrs[g]) for g, ps in groups.items()}
+    wds = dict(trunk=cfg.weight_decay, bools=cfg.weight_decay, heads=cfg.head_weight_decay or cfg.weight_decay)
+    opts = {g: torch.optim.AdamW(ps, lr=lrs[g], weight_decay=wds[g]) if wds[g] > 0 else torch.optim.Adam(ps, lr=lrs[g])
+            for g, ps in groups.items()}
     loss_fn = torch.compile(window_loss, dynamic=False) if cfg.compile else window_loss
     hist, t0, n_win, t_w = [], time.time(), 0, None
+    ck_path, best_path = os.path.join(out_dir, "ckpt.pt"), os.path.join(out_dir, "model_best.pt")
+    start, best, stale, ck_hist = 1, float("inf"), 0, []
+    if cfg.resume and os.path.exists(ck_path):  # model, optimisers, sampler, history, best so far
+        ck = torch.load(ck_path, map_location=device, weights_only=False)
+        model.load_state_dict(ck["model"])
+        for g, o in opts.items():
+            o.load_state_dict(ck["opts"][g])
+        gen.set_state(ck["gen"].cpu())
+        start, best, stale, hist, ck_hist = ck["update"] + 1, ck["best"], ck["stale"], ck["hist"], ck["ck_hist"]
+        log(f"resumed at update {start} (best val cont nMSE {best:.4g})")
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     pool = ThreadPoolExecutor(1)  # gathers the next batch (CPU indexing + copy) while the GPU trains on this one
     nxt = pool.submit(rb.sample, cfg.batch, cfg.k, "train", gen)
-    for u in range(1, cfg.updates + 1):
+    for u in range(start, cfg.updates + 1):
         acc = {}
         scale = lr_scale(cfg, u)
         for g, o in opts.items():
@@ -335,10 +355,10 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
                 o.step()
             for key, v in {**parts, **gn}.items():
                 acc[key] = acc.get(key, 0.0) + float(v) / cfg.batches_per_update
-        if u == 2:  # throughput from the 3rd update on (after compile / warm-up)
+        if u == start + 1:  # throughput from the 3rd update on (after compile / warm-up)
             torch.cuda.synchronize() if torch.cuda.is_available() else None
             t_w, n_win = time.time(), 0
-        elif u > 2:
+        elif u > start + 1:
             n_win += cfg.batch * cfg.batches_per_update
         row = dict(update=u, time=time.time() - t0, **acc)
         if u % cfg.eval_every == 0 or u == cfg.updates:
@@ -348,6 +368,25 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
             row.update({f"val_{k}": float(v) for k, v in vp.items()})
             log(" ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in row.items()))
         hist.append(row)
+        if cfg.ckpt_every and (u % cfg.ckpt_every == 0 or u == cfg.updates):
+            metric = evaluate(model, rb, cfg.k, cfg.ckpt_windows, open_loop=False)["summary"]["cont_nmse_1_mean"]
+            ck_hist.append(dict(update=u, val_cont_nmse_1=metric))
+            if metric < best * 0.99:
+                best, stale = metric, 0
+                model.save(best_path, extra=dict(cfg=dataclasses.asdict(cfg), data_dir=data_dir, update=u))
+            else:
+                stale += 1
+            torch.save(dict(model=model.state_dict(), opts={g: o.state_dict() for g, o in opts.items()},
+                            gen=gen.get_state(), update=u, best=best, stale=stale, hist=hist, ck_hist=ck_hist),
+                       ck_path + ".tmp")
+            os.replace(ck_path + ".tmp", ck_path)
+            log(f"checkpoint {u}: val cont nMSE {metric:.4g} (best {best:.4g}, {stale} without a gain)")
+            if cfg.patience and stale >= cfg.patience:
+                log(f"early stop at update {u}")
+                break
+    nxt.cancel()
+    if cfg.ckpt_every and os.path.exists(best_path):  # report the best checkpoint
+        model.load_state_dict(torch.load(best_path, map_location=device, weights_only=False)["state_dict"])
     torch.cuda.synchronize() if torch.cuda.is_available() else None
     perf = dict(windows_per_s=n_win / max(time.time() - t_w, 1e-9) if t_w else float("nan"),
                 peak_gpu_gb=torch.cuda.max_memory_allocated() / 2**30 if torch.cuda.is_available() else 0.0,
@@ -364,7 +403,7 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
             tr["nmse_1"], tr.get("flip_recall", float("nan")), tr.get("exact_1", float("nan"))
     report["summary_train"] = train["summary"]
     report["loss"] = dict(train=mean_loss(model, rb, cfg, "train"), val=mean_loss(model, rb, cfg, "val"))
-    report.update(perf=perf, cfg=dataclasses.asdict(cfg), data_dir=data_dir)
+    report.update(perf=perf, cfg=dataclasses.asdict(cfg), data_dir=data_dir, checkpoints=ck_hist)
     log(f"final loss: {report['loss']}  summary val: {report['summary']}  train: {report['summary_train']}")
     with open(os.path.join(out_dir, "log.json"), "w") as f:
         json.dump(hist, f)
@@ -453,12 +492,13 @@ def write_report(report: dict, hist: list, out_dir: str, floor: dict | None = No
             "sorted by val - floor." if floor else "No round-trip floor file given."), "",
            "With noise off every group should be ~0 at 1 step. Val high and train ~0: overfitting across envs; both "
            "high: missing state (or not fitted yet).", "",
-           f"| group | kind | dims | val nMSE 1-step |{fh} train nMSE 1-step | val nMSE {k}-step | val RMSE 1-step | "
-           f"val RMSE {k}-step | delta std |", f"|---|---|---|---|{fs}---|---|---|---|---|"]
+           f"| group | kind | dims | val nMSE 1-step |{fh} val no-draw | train nMSE 1-step | val nMSE {k}-step | "
+           f"val RMSE 1-step | val RMSE {k}-step | delta std |", f"|---|---|---|---|{fs}---|---|---|---|---|---|"]
     for r in cont:
         f_ = fl("state", r["group"])
         fc = f" {_f(f_)} | {ratio(r['nmse_1'], f_)} |" if floor else ""
-        md.append(f"| {r['group']} | {r['kind']} | {r['size']} | {_f(r['nmse_1'])} |{fc} {_f(r.get('train_nmse_1'))} "
+        md.append(f"| {r['group']} | {r['kind']} | {r['size']} | {_f(r['nmse_1'])} |{fc} {_f(r.get('nmse_1_nodraw'))} | "
+                  f"{_f(r.get('train_nmse_1'))} "
                   f"| {_f(r['nmse_k'])} | {_f(r['rmse_1'])} | {_f(r['rmse_k'])} | {_f(r['delta_std_1'])} |")
     md += ["", "## State groups: int counters (rounded)", "",
            f"| group | dims | val exact 1-step | train exact 1-step | val exact {k}-step | val RMSE 1-step | "

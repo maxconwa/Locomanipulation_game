@@ -13,8 +13,8 @@ t..t+k-2: a reset AT the last step t+k-1 is allowed (that is where the terminati
 mask is 0 there (s_{t+k} and o_{t+k-1} belong to the next episode, so the state and obs targets of that step are masked).
 
 Memory: the buffer holds 4 bytes x (Ds + Da + Dxi + De + K + Dd + Do + extras) per step and env (`nbytes`), e.g. 1000
-steps x 4096 envs x 1300 floats = 21 GB: pinned CPU RAM (31 GB on the 5070), not the GPU. `store_half` keys (e.g. the obs
-and the LSTM states) are kept in bf16 to halve them. Storage is on the GPU when it fits `gpu_budget_gb`, else pinned
+steps x 4096 envs x 1300 floats = 21 GB: CPU RAM (31 GB on the 5070), not the GPU. `store_half` keys (e.g. the obs
+and the LSTM states) are kept in bf16 to halve them. Storage is on the GPU when it fits `gpu_budget_gb`, else plain
 CPU, and batches are gathered where the data lives and moved to `device`.
 """
 
@@ -40,16 +40,13 @@ class Replay:
                  store_half=(), schema: Schema | None = None):
         self.n_envs, self.capacity, self.device, self.schema = n_envs, capacity, torch.device(device), schema
         storage = torch.device(storage or device)
-        pin = storage.type == "cpu" and torch.cuda.is_available() and self.device.type == "cuda"
+        # CPU storage is plain (pageable) memory, NOT pinned: torch's pinned allocator rounds each block up to a power
+        # of two (s at 2048 envs x 1000 steps: 9.0 GB -> 16 GB locked), and a batch is a new tensor gathered on the
+        # CPU anyway, so pinning the store would not speed its copy (the prefetch thread hides the copy instead)
         self.data = {}
         for key, shape in shapes.items():
             dtype = torch.bool if key == "reset" else (torch.bfloat16 if key in store_half else torch.float32)
-            size = (capacity, n_envs, *shape)
-            try:
-                buf = torch.zeros(size, dtype=dtype, device=storage, pin_memory=pin)
-            except RuntimeError:  # page-locking that much RAM failed: plain (slower to copy) CPU memory
-                pin, buf = False, torch.zeros(size, dtype=dtype, device=storage)
-            self.data[key] = buf
+            self.data[key] = torch.zeros((capacity, n_envs, *shape), dtype=dtype, device=storage)
         self.storage, self.head, self.size = storage, 0, 0  # head: the physical index of the next write
         self.env_ids = torch.arange(n_envs)  # the dataset's env index of each stored env
         self.cols, self._src_cols = {}, {}  # key -> (stored columns, full-width row with the constants) (load)
@@ -161,7 +158,7 @@ class Replay:
     def load(path: str, device="cuda", gpu_budget_gb: float = 4.0, store_half=(), capacity: int | None = None,
              max_envs: int = 0, env_ids=None, keys=None, drop_const=("xi",)):
         """Every chunk_<i>.pt of a dataset dir (in index order, consecutive in time) into one buffer. Storage is the GPU
-        if the data fits gpu_budget_gb, else (pinned) CPU. Keys that are not per env (a chunk's "glob" (T, G) and
+        if the data fits gpu_budget_gb, else CPU. Keys that are not per env (a chunk's "glob" (T, G) and
         "ramp" (T,)) are left out.
           env_ids     the dataset envs to load (default: all, or the first max_envs if max_envs > 0); rb.env_ids
           keys        the keys to load (default: every per-env key; the fit needs only FIT_KEYS: the actors' LSTM states

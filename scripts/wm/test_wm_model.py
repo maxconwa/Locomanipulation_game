@@ -105,6 +105,23 @@ def test_load_subsets_and_switches():
     assert m.trunk.skip.weight.grad is not None
 
 
+def test_exo_overwrite():
+    """On a step whose draw flag fired, the overwritten group's next value is the exo value exactly, with no loss."""
+    rb = Replay.load(_data(), DEV)
+    m = WorldModel(rb.schema, hidden=(64,)).to(DEV)
+    assert m.n_ow == 1 and m.ow_names[0][1] == "cmd/value"
+    st = rb.starts(1, "all")
+    b = rb.gather(st, 1)
+    flag = b["exo"][:, 0, 3] > 0.5
+    assert flag.sum() > 10
+    b = {k: v[flag] for k, v in b.items()}
+    p = m(b["s"][:, 0], b["a"][:, 0], b["xi"][:, 0], b["exo"][:, 0])
+    g = next(g for g in rb.schema.state_groups if g.name == "cmd/value")
+    live = b["live"][:, 0] > 0
+    assert torch.equal(p["s_next"][live, g.start:g.start + 3], b["s"][live, 1, g.start:g.start + 3])
+    assert p["ow_err"].sum(-1).eq(3).all() and m.draw_fired(b["exo"][:, 0]).all()
+
+
 def test_kind_roundtrip():
     rb = Replay.load(_data(), DEV)
     m = WorldModel(rb.schema, hidden=(64,)).to(DEV)
