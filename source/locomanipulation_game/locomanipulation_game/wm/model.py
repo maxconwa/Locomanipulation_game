@@ -261,6 +261,51 @@ def exo_overwrite_map(schema: Schema) -> list[dict]:
     return out
 
 
+class ExactRewards:
+    """The schedule-dependent legs reward terms by the task's formulas (mdp/rewards.py), per second times weight as
+    the recorded r:
+      track_lin_vel_xy  track_velocity_cycle_exp: exp(-|cmd_xy - mean(buffer)|^2 / lin_std^2): the gait-cycle buffer
+                        and its count at t+1, the command the term reads (vel_command_filtered as of t: the rewards
+                        come before the command's update in the step; checked on v3 / policy_v2 to 5e-7)
+      track_ang_vel_z   the same for the yaw rate with ang_std
+      action_accel      action_term_accel_l2: |a - 2 prev + prev2|^2 x (seen >= 2) x action_accel_scale, a the legs'
+                        mean action (smoothness_on_mean_action), the history as of t (5e-8)
+    sched: {"lin_std", "ang_std", "accel_scale"}, floats or (B,)."""
+
+    TERMS = ("legs/track_lin_vel_xy", "legs/track_ang_vel_z", "legs/action_accel")
+
+    def __init__(self, schema: Schema):
+        G = {g.name: g for g in schema.state_groups}
+        R = {n: i for i, n in enumerate(schema.reward_terms)}
+        self.cols = [R[n] for n in self.TERMS]
+        self.cols_t = torch.tensor(self.cols, dtype=torch.long)
+        self.w = [float(schema.reward_weights[n]) for n in self.TERMS]
+        S = lambda n: G[n].start  # noqa: E731
+        self.cmd = S("env.command_manager._terms[base_velocity].vel_command_filtered")
+        lin, ang = "env.reward_managers[legs]@track_lin_vel_xy", "env.reward_managers[legs]@track_ang_vel_z"
+        self.lin_buf, self.lin_cnt, self.ang_buf, self.ang_cnt = (S(lin + "._samples"), S(lin + "._count"),
+                                                                  S(ang + "._samples"), S(ang + "._count"))
+        acc = "env.reward_managers[legs]@action_accel._accel."
+        self.prev, self.prev2, self.seen = S(acc + "_prev"), S(acc + "_prev2"), S(acc + "_seen")
+        self.legs = schema.action_dims[schema.meta["possible_agents"][0]] if "legs" not in schema.action_dims \
+            else schema.action_dims["legs"]
+
+    def __call__(self, s, s_next, a_mean, sched: dict):
+        def std(x):
+            return x if not torch.is_tensor(x) else x.reshape(-1)
+        cmd = s[..., self.cmd:self.cmd + 3]
+        lin = s_next[..., self.lin_buf:self.lin_buf + 140].reshape(*s.shape[:-1], 70, 2).sum(-2) \
+            / s_next[..., self.lin_cnt:self.lin_cnt + 1].clamp(min=1.0)
+        ang = s_next[..., self.ang_buf:self.ang_buf + 70].sum(-1, keepdim=True) \
+            / s_next[..., self.ang_cnt:self.ang_cnt + 1].clamp(min=1.0)
+        r_lin = torch.exp(-((cmd[..., :2] - lin) ** 2).sum(-1) / std(sched["lin_std"]) ** 2)
+        r_ang = torch.exp(-((cmd[..., 2:3] - ang) ** 2).sum(-1) / std(sched["ang_std"]) ** 2)
+        a = a_mean[..., :self.legs]
+        acc = ((a - 2 * s[..., self.prev:self.prev + self.legs] + s[..., self.prev2:self.prev2 + self.legs]) ** 2).sum(-1)
+        r_acc = acc * (s[..., self.seen] >= 2).to(acc.dtype) * std(sched["accel_scale"])
+        return torch.stack([r_lin * self.w[0], r_ang * self.w[1], r_acc * self.w[2]], -1)
+
+
 class WorldModel(nn.Module):
     """The world model of a Schema (see the module docstring); `cfg` holds the sizes and switches, saved with it."""
 
@@ -292,12 +337,16 @@ class WorldModel(nn.Module):
     #               loss on them), differentiable (Max 2026-12-14)
     #   exact_buffers  the reward-sample buffers and their counts at t+1 are computed (wm/exact_buffers.py: shift
     #               + a new sample from the predicted s_{t+1}), not learned (no loss on them) (Max 2026-12-15)
+    #   exact_rewards  legs/track_lin_vel_xy, legs/track_ang_vel_z and legs/action_accel computed (ExactRewards), off
+    #               the reward loss; the kernel stds / accel scale come in as forward(sched=...). lin_vel_stds /
+    #               ang_vel_stds: the task's kernel std lists (the fit maps a window's recorded stages through them)
     #   done_loss   "bce" | "balanced" | "focal" for the termination heads (balanced/focal logits are not calibrated
     #               probabilities: mind the soft survival in imagination)
     DEFAULTS = dict(hidden=(2048, 2048, 2048), bool_hidden=256, reward_hidden=128, done_hidden=128, obs_hidden=512,
                     bf16=False, drop_const=False, in_clip=0.0, xi_dropout=0.0, xi_noise=0.0, bool_loss="bce",
                     done_loss="bce", loss_cap=50.0, linear_skip=False, a_mean=None, golem_head=None, golem_flags=True,
-                    golem_scale=50.0, exo_overwrite=True, dls_hint=False, exact_buffers=False)
+                    golem_scale=50.0, exo_overwrite=True, dls_hint=False, exact_buffers=False, exact_rewards=False,
+                    lin_vel_stds=None, ang_vel_stds=None)
 
     def __init__(self, schema: Schema, **cfg):
         super().__init__()
@@ -337,6 +386,10 @@ class WorldModel(nn.Module):
             G = {g.name: g for g in schema.state_groups}
             self.exact_cols = torch.cat([torch.arange(G[n].start, G[n].start + G[n].size) for n in names])
         self.exact_buf = None
+        self.exact_rw = ExactRewards(schema) if self.cfg["exact_rewards"] else None
+        self.r_keep = torch.ones(len(schema.reward_terms), dtype=torch.bool)
+        if self.exact_rw is not None:
+            self.r_keep[self.exact_rw.cols] = False
         if self.cfg["exact_buffers"]:
             from .exact_buffers import ExactBuffers
             self.exact_buf = ExactBuffers(schema)
@@ -439,6 +492,7 @@ class WorldModel(nn.Module):
         if hasattr(self, "seed_pos"):
             self.seed_pos = self.seed_pos.to(dev)
         self.exact_err = self.exact_err.to(dev)
+        self.r_keep = self.r_keep.to(dev)
         if self.exact_buf is not None:
             self.exact_buf.to(dev)
         if hasattr(self, "exact_cols"):
@@ -535,7 +589,7 @@ class WorldModel(nn.Module):
         return x
 
     def forward(self, s, a, xi, exo, a_mean=None, detach_heads: bool = False, round_int: bool = False,
-                augment: bool = False, exact_grad: bool = True, ramp=None) -> dict:
+                augment: bool = False, exact_grad: bool = True, ramp=None, sched: dict | None = None) -> dict:
         """One step. Returns s_next, the trunk's normalised delta "y" and bool "logit", the reward terms "r" (and
         normalised "r_n"), the termination logits "done" (learned, or derived from the golem margins), the noise-free
         obs "o" (and normalised "o_n"), the golem margins "golem" (and normalised "g_n") if the head is on.
@@ -592,16 +646,20 @@ class WorldModel(nn.Module):
         if z is not None:  # golem_trip_new_<body>: a trip now that was not one at the previous step
             new = torch.where(s[..., self.g_state_col] > 0.5, torch.full_like(z, -20.0), z)
             done = done.index_copy(-1, self.g_done_pos, new)
-        out = dict(s_next=s_next, ow_err=ow_err, y=y, logit=logit, r_n=r_n, r=self.norm_r.denorm(r_n), done=done, o_n=o_n,
+        r = self.norm_r.denorm(r_n)
+        if self.exact_rw is not None and sched is not None:  # the task's formulas on the (exact) next state
+            am = a if a_mean is None else a_mean
+            r = r.index_copy(-1, self.exact_rw.cols_t.to(r.device), self.exact_rw(s, s_next, am, sched).to(r.dtype))
+        out = dict(s_next=s_next, ow_err=ow_err, y=y, logit=logit, r_n=r_n, r=r, done=done, o_n=o_n,
                    o=self.norm_o.denorm(o_n))
         if g_n is not None:
             out.update(g_n=g_n, golem=self.norm_g.denorm(g_n))
         return out
 
-    def step(self, s, a, xi, exo, a_mean=None, round_int: bool = False, ramp=None):
+    def step(self, s, a, xi, exo, a_mean=None, round_int: bool = False, ramp=None, sched=None):
         """Differentiable step for imagination: (s_next, r_terms (K, schema.reward_terms order), done_logits (the
         learned done terms, self.done_names order), o)."""
-        p = self.forward(s, a, xi, exo, a_mean, round_int=round_int, ramp=ramp)
+        p = self.forward(s, a, xi, exo, a_mean, round_int=round_int, ramp=ramp, sched=sched)
         return p["s_next"], p["r"], p["done"], p["o"]
 
     def losses(self, p: dict, s0, s1, r, d, o, live, golem=None, huber: float = 0.0) -> dict:
@@ -622,7 +680,8 @@ class WorldModel(nn.Module):
             kb = keep[..., L.n_out:] if keep.shape[-1] > 1 else keep
             st = st + (self._bce(p["logit"], tb, self.cfg["bool_loss"], self.norm_s.mean[L.bool],
                                  self.norm_flip.mean, s0[..., L.bool]) * kb).mean(-1)
-        rw = ((p["r_n"] - self.norm_r.norm(r)) ** 2).mean(-1)
+        rw = ((p["r_n"] - self.norm_r.norm(r)) ** 2)
+        rw = rw[..., self.r_keep.to(rw.device)].mean(-1) if self.exact_rw is not None else rw.mean(-1)
         dn = self._bce(p["done"], d[..., self.done_idx], self.cfg["done_loss"], self.norm_d.mean[:self.n_done]).mean(-1) \
             if self.n_done else torch.zeros_like(rw)
         ob = _sq(p["o_n"] - self.norm_o.norm(o), huber).mean(-1)

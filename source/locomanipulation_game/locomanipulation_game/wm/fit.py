@@ -77,6 +77,7 @@ class FitCfg:
     weight_decay: float = 0.0        # > 0: AdamW with this decoupled weight decay (all groups)
     model: dict = dataclasses.field(default_factory=dict)  # WorldModel switches (WorldModel.DEFAULTS), e.g.
     #                                  dict(drop_const=True, in_clip=5.0, xi_noise=0.1, bool_loss="flip")
+    env_yaml: str = "/home/max/wm_data/ckpts/paperv2d_57600/params/env.yaml"  # the task cfg (kernel std lists)
     seed: int = 0
 
 
@@ -89,6 +90,27 @@ def batch_ramp(model: WorldModel, b: dict):
     g = b["glob"][..., names.index("goal_ramp")]
     first = float(g.reshape(-1)[0])
     return first if bool(torch.all(g == first)) else g
+
+
+def batch_sched(model: WorldModel, b: dict):
+    """The window batch's schedule for the exact reward terms (exact_rewards): {"lin_std", "ang_std",
+    "accel_scale"} from its recorded globals (the kernel stages through the model's std lists), each a float when the
+    batch has one value, else (B, k); None without globals or without exact rewards."""
+    names = model.schema.meta.get("globals", []) if isinstance(model.schema.meta, dict) else []
+    if model.exact_rw is None or "glob" not in b:
+        return None
+    g = b["glob"]
+
+    def one(x):
+        first = float(x.reshape(-1)[0])
+        return first if bool(torch.all(x == first)) else x
+    lin = torch.tensor(model.cfg["lin_vel_stds"], device=g.device)[g[..., names.index("lin_kernel_stage")].long()]
+    ang = torch.tensor(model.cfg["ang_vel_stds"], device=g.device)[g[..., names.index("ang_kernel_stage")].long()]
+    return {"lin_std": one(lin), "ang_std": one(ang), "accel_scale": one(g[..., names.index("action_accel_scale")])}
+
+
+def _sched(sched, j: int):
+    return None if sched is None else {k: (v[:, j] if torch.is_tensor(v) else v) for k, v in sched.items()}
 
 
 def _ramp(ramp, j: int):
@@ -112,7 +134,7 @@ def lr_scale(cfg: "FitCfg", u: int) -> float:
 
 
 def window_loss(model: WorldModel, b: dict, k: int, detach_heads: bool, weights: dict, huber: float = 0.0,
-                window_cap: float = 0.0, ramp=None):
+                window_cap: float = 0.0, ramp=None, sched=None):
     """The k-step autoregressive loss of a window batch: (total, {part: mean summed over steps}). huber / window_cap:
     the robust variants (FitCfg); the reported parts are the uncapped per-part means."""
     s_hat = b["s"][:, 0]
@@ -122,7 +144,7 @@ def window_loss(model: WorldModel, b: dict, k: int, detach_heads: bool, weights:
     per_window = 0.0  # (B,) the weighted total of each window
     for j in range(k):
         p = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), detach_heads=detach_heads,
-                  augment=True, exact_grad=False, ramp=_ramp(ramp, j))
+                  augment=True, exact_grad=False, ramp=_ramp(ramp, j), sched=_sched(sched, j))
         lj = model.losses(p, s_hat, b["s"][:, j + 1], b["r"][:, j], b["d"][:, j], b["o"][:, j], b["live"][:, j],
                           _at(b, "golem", j), huber)
         for key in parts:
@@ -208,12 +230,12 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
     logits, labels, bprob, btgt, bcur = [], [], [], [], []
     for i in range(0, len(st), 2048):
         b = rb.gather(st[i:i + 2048], k)
-        br = batch_ramp(model, b)
+        br, bs = batch_ramp(model, b), batch_sched(model, b)
         s_hat = b["s"][:, 0]
         for j in range(k):
             s0, s1, live = b["s"][:, j], b["s"][:, j + 1], b["live"][:, j]
             tf = model(s0, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), round_int=True,
-                       ramp=_ramp(br, j))  # teacher forced
+                       ramp=_ramp(br, j), sched=_sched(bs, j))  # teacher forced
             if "golem" in tf and "golem" in b:
                 g1.add(tf["golem"] - b["golem"][:, j].clamp(-5, 5))
                 gv.add(b["golem"][:, j].clamp(-5, 5))
@@ -234,7 +256,7 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
             bcur.append(s0[..., L.bool][m])
             if open_loop:
                 ol = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), round_int=True,
-                           ramp=_ramp(br, j))
+                           ramp=_ramp(br, j), sched=_sched(bs, j))
                 s_hat = ol["s_next"]
         if open_loop:
             live_k = b["live"][:, k - 1]
@@ -343,7 +365,12 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
         rb.split_envs(cfg.val_frac, cfg.seed)
     log(f"replay: {rb.size} steps x {rb.n_envs} envs, {rb.nbytes / 2**30:.2f} GB on {rb.storage}, "
         f"{len(rb.starts(cfg.k, 'train'))} train / {len(rb.starts(cfg.k, 'val'))} val windows")
-    model = WorldModel(rb.schema, hidden=tuple(cfg.hidden), bf16=cfg.bf16, **cfg.model).to(device)
+    mcfg = dict(cfg.model)
+    if mcfg.get("exact_rewards") and mcfg.get("lin_vel_stds") is None:  # the task's kernel std lists, from the run cfg
+        from .schedule import load_env_yaml
+        bv = load_env_yaml(cfg.env_yaml)["commands"]["base_velocity"]
+        mcfg.update(lin_vel_stds=list(bv["lin_vel_stds"]), ang_vel_stds=list(bv["ang_vel_stds"]))
+    model = WorldModel(rb.schema, hidden=tuple(cfg.hidden), bf16=cfg.bf16, **mcfg).to(device)
     fit_normalisers(model, rb, cfg.norm_windows, gen)
     groups = model.param_groups()
     lrs = dict(trunk=cfg.lr, bools=cfg.lr_bools, heads=cfg.lr_heads)
@@ -376,7 +403,7 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
             b = nxt.result()
             nxt = pool.submit(rb.sample, cfg.batch, cfg.k, "train", gen)
             total, parts = loss_fn(model, b, cfg.k, cfg.detach_heads, cfg.weights, cfg.huber, cfg.window_cap,
-                                   batch_ramp(model, b))
+                                   batch_ramp(model, b), batch_sched(model, b))
             for o in opts.values():
                 o.zero_grad(set_to_none=True)
             total.backward()
