@@ -267,8 +267,7 @@ class MultiReplay:
         return {key: torch.cat([b[key] for b in out]) for key in keys}
 
     def sample(self, batch: int, k: int, split: str = "train", generator: torch.Generator | None = None):
-        counts = torch.distributions.Multinomial(batch, torch.tensor(self.shares)).sample().long().tolist() \
-            if generator is None else _split_counts(batch, self.shares, generator)
+        counts = _fixed_counts(batch, self.shares)  # fixed per dataset: torch.compile sees the same sub-batch shapes
         rows = []
         for i, (rb, n) in enumerate(zip(self.parts, counts)):
             if n == 0:
@@ -277,6 +276,17 @@ class MultiReplay:
             pick = st[torch.randint(len(st), (n,), generator=generator)]
             rows.append(torch.cat([torch.full((n, 1), i, dtype=torch.long), pick], 1))
         return self.gather(torch.cat(rows), k)
+
+
+def _fixed_counts(batch: int, shares: list) -> list:
+    """batch split by shares, the same every call (floors, the remainder to the largest fractional parts): with
+    random counts the fit's ramp-constant sub-batches changed shape every step and torch.compile recompiled until its
+    limit (then ran eagerly, 5x slower, with 13 GB of cached graphs)."""
+    raw = [s * batch for s in shares]
+    counts = [int(x) for x in raw]
+    for i in sorted(range(len(raw)), key=lambda i: raw[i] - counts[i], reverse=True)[:batch - sum(counts)]:
+        counts[i] += 1
+    return counts
 
 
 def _split_counts(batch: int, shares: list, generator: torch.Generator) -> list:
