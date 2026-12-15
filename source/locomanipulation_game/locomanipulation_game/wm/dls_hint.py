@@ -204,6 +204,8 @@ class DLSHint:
         self.low = torch.tensor(self.cfg.low, device=device)
         self.high = torch.tensor(self.cfg.high, device=device)
         self.p_low, self.p_high = (b.to(device) for b in posture_bounds(self.cfg, UPPER_JOINTS))
+        from .schedule import _ramp_module
+        self._torso_bounds, self._bounds_cache = _ramp_module().torso_bounds, {}
         self.posture0 = G["env.action_manager._terms[arm_pos]._posture"].start if \
             "env.action_manager._terms[arm_pos]._posture" in G else None
 
@@ -215,10 +217,14 @@ class DLSHint:
 
     def bounds(self, ramp: float = 1.0):
         """ArmTargetsCommand._step_bounds: the solve bounds with the torso's range scaled about its default angle by
-        torso_range_scale = the arm goals' ramp (warm_start_torso_hold; mdp/warm_start_ramp.torso_bounds, imported by
-        file); ramp >= 1: the full range."""
-        from .schedule import _ramp_module
-        return _ramp_module().torso_bounds(self.low, self.high, self.cfg.torso_q, float(ramp))
+        torso_range_scale = the arm goals' ramp (warm_start_torso_hold; mdp/warm_start_ramp.torso_bounds, loaded once
+        at construction); ramp >= 1: the full range. Cached per value (torch.compile then sees constants)."""
+        ramp = float(ramp)
+        if ramp >= 1.0:
+            return self.low, self.high
+        if ramp not in self._bounds_cache:
+            self._bounds_cache[ramp] = self._torso_bounds(self.low, self.high, self.cfg.torso_q, ramp)
+        return self._bounds_cache[ramp]
 
     def solve_ramped(self, believed_b, seed_q, ramp=None, kin=None):
         """The solve with the torso range at ramp: None / a float for the batch, or a (B,) tensor (one solve per
