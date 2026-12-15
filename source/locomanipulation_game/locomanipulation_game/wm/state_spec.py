@@ -63,8 +63,6 @@ SPEC: dict[str, str] = {
     'env.lowstate_imu.vib_gain': 'xi',  # reset-only, 1 dims, torch.float32
     'env.lowstate_imu.vib_hz': 'xi',  # reset-only, 1 dims, torch.float32
     'env.lowstate_imu.vib_phase': 'xi',  # reset-only, 3 dims, torch.float32
-    'env.mean_actions.action': 's',  # static-constant, 27 dims, torch.float32; the policy's last two mean actions (the legs' smoothness terms charge them: smoothness_on_mean_action)
-    'env.mean_actions.prev_action': 's',  # static-constant, 27 dims, torch.float32; the policy's last two mean actions (the legs' smoothness terms charge them: smoothness_on_mean_action)
     'env.obs_dict[legs]': "deny: the step's outputs",  # evolving, 94 dims, torch.float32
     'env.obs_dict[arms]': "deny: the step's outputs",  # evolving, 119 dims, torch.float32
     'env.reward_dict[legs]': "deny: the step's outputs",  # evolving, 1 dims, torch.float32
@@ -665,13 +663,17 @@ SPEC: dict[str, str] = {
     'env.scene._sensors[self_contact_rg_left_finger]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 3 dims, torch.float32
     'env.scene._sensors[self_contact_rg_left_finger]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_rg_left_finger]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
-    'env.encoder_offset': 'xi',  # not discovered (noise off); the encoders' per-reset offsets (None in the noise-off cfg)
-    'env._encoder_offset_range': 'static: constant over envs and time',  # not discovered (noise off); the offsets' ranges
-    'env.event_manager@startup/physics_material.material_buckets': 'deny: not per env: the 64 friction buckets (seen as per-env only when num_envs = 64)',  # not discovered (noise off); num_buckets
+    'env.encoder_offset': 'xi',  # not discovered in this cfg; the encoders' per-reset offsets (None in the noise-off cfg)
+    'env._encoder_offset_range': 'static: constant over envs and time',  # not discovered in this cfg; the offsets' ranges
+    'env.mean_actions.action': 's',  # not discovered in this cfg; the policy's last mean action (zeros without smoothness_on_mean_action)
+    'env.mean_actions.prev_action': 's',  # not discovered in this cfg; the one before (zeros without smoothness_on_mean_action)
+    'env.event_manager@startup/physics_material.material_buckets': 'deny: not per env: the 64 friction buckets (seen as per-env only when num_envs = 64)',  # not discovered in this cfg; num_buckets
 }
 
 TRANSFORMS: dict[str, str] = {
     "env.encoder_offset": "zeros_like:physics/joint_pos",
+    "env.mean_actions.action": "zeros_like:env.action_manager._action",
+    "env.mean_actions.prev_action": "zeros_like:env.action_manager._action",
     "env.command_manager._terms[base_velocity].pose_target": "minus_origin:2",
     "env.command_manager._terms[base_velocity].pose_start": "minus_origin:2",
     "env.event_manager@reset/prepose.anchor": "minus_origin:3",

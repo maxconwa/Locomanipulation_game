@@ -18,6 +18,7 @@ import sys
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--test", choices=["compose", "nochange"], default=None)
 parser.add_argument("--task", default="LocoManip-Marl-Paper-v0")
+parser.add_argument("--env", nargs="*", default=[], help="Env cfg overrides key=value (e.g. smoothness_on_mean_action=[]).")
 parser.add_argument("--num_envs", type=int, default=64)
 parser.add_argument("--steps", type=int, default=2000)
 parser.add_argument("--seed", type=int, default=7)
@@ -65,7 +66,7 @@ def lambdas(rec, schema, xi):
 
 
 def test_compose():
-    env = make_env(args_cli.task, num_envs=args_cli.num_envs, seed=args_cli.seed, noise_off=True,
+    env = make_env(args_cli.task, overrides=args_cli.env, num_envs=args_cli.num_envs, seed=args_cli.seed, noise_off=True,
                    training=args_cli.training, cache_dir="/home/max/wm_data/cache")
     obs, _ = env.reset()
     rec = WMRecorder(env)
@@ -168,7 +169,7 @@ def test_compose():
 
 
 def test_nochange():
-    env = make_env(args_cli.task, num_envs=args_cli.num_envs, seed=args_cli.seed, noise_off=True,
+    env = make_env(args_cli.task, overrides=args_cli.env, num_envs=args_cli.num_envs, seed=args_cli.seed, noise_off=True,
                    training=args_cli.training, cache_dir="/home/max/wm_data/cache")
     obs, _ = env.reset()
     rec = WMRecorder(env) if args_cli.record else None

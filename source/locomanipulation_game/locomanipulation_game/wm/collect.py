@@ -18,6 +18,22 @@ from .env_hooks import WMRecorder
 CHUNK_KEYS = ("s", "a", "xi", "exo", "r", "d", "o", "a_applied", "a_mean", "golem")
 
 
+def apply_overrides(env_cfg, overrides: list[str] | None):
+    """Hydra-style env overrides ("smoothness_on_mean_action=[]", "hip_roll_drive.enabled=false"; a leading "env."
+    is dropped), values parsed as YAML, for the scripts that build the cfg without Hydra."""
+    import yaml
+
+    for item in overrides or []:
+        key, value = item.split("=", 1)
+        key = key[4:] if key.startswith("env.") else key
+        node, *path = key.split(".")
+        parent, attr = env_cfg, node
+        for name in path:
+            parent, attr = getattr(parent, attr), name
+        setattr(parent, attr, yaml.safe_load(value))
+        print(f"[WM] env override: {key} = {getattr(parent, attr)!r}")
+
+
 def configure_cfg(env_cfg, *, num_envs: int, seed: int, noise_off: bool = False, training: bool = False,
                   cache_dir: str | None = None, device: str = "cuda:0"):
     """The task cfg as the world model collects it:
@@ -51,7 +67,7 @@ def configure_cfg(env_cfg, *, num_envs: int, seed: int, noise_off: bool = False,
     return env_cfg
 
 
-def make_env(task: str = "LocoManip-Marl-Paper-v0", **kwargs):
+def make_env(task: str = "LocoManip-Marl-Paper-v0", overrides: list[str] | None = None, **kwargs):
     """gym.make(task) with configure_cfg(**kwargs) on the task's default cfg (no Hydra overrides); returns the
     unwrapped env, reset."""
     import gymnasium as gym
@@ -60,6 +76,7 @@ def make_env(task: str = "LocoManip-Marl-Paper-v0", **kwargs):
     from isaaclab_tasks.utils import parse_env_cfg
 
     env_cfg = parse_env_cfg(task, device=kwargs.get("device", "cuda:0"), num_envs=kwargs["num_envs"])
+    apply_overrides(env_cfg, overrides)
     configure_cfg(env_cfg, **kwargs)
     env = gym.make(task, cfg=env_cfg).unwrapped
     return env

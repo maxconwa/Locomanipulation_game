@@ -91,6 +91,10 @@ FORCE = [
 EXPLICIT_ENV = [
     ("env.encoder_offset", "xi", "the encoders' per-reset offsets (None in the noise-off cfg)"),
     ("env._encoder_offset_range", "static: constant over envs and time", "the offsets' ranges"),
+    # the policies' mean actions exist only with smoothness_on_mean_action (PaperV2d trains without): zeros then, so
+    # the layout of s is the same for both cfgs
+    ("env.mean_actions.action", "s", "the policy's last mean action (zeros without smoothness_on_mean_action)"),
+    ("env.mean_actions.prev_action", "s", "the one before (zeros without smoothness_on_mean_action)"),
     ("env.event_manager@startup/physics_material.material_buckets",
      "deny: not per env: the 64 friction buckets (seen as per-env only when num_envs = 64)", "num_buckets"),
 ]
@@ -108,6 +112,8 @@ EXO = {
 
 TRANSFORMS_EXTRA = {
     "env.encoder_offset": "zeros_like:physics/joint_pos",
+    "env.mean_actions.action": "zeros_like:env.action_manager._action",
+    "env.mean_actions.prev_action": "zeros_like:env.action_manager._action",
     # world positions, relative to the env's origin
     "env.command_manager._terms[base_velocity].pose_target": "minus_origin:2",
     "env.command_manager._terms[base_velocity].pose_start": "minus_origin:2",
@@ -202,11 +208,12 @@ def main():
         lines.append(f"    {p!r}: {d!r},  # {note}")
         if row.get("transform") and d == "s":
             transforms[p] = row["transform"]
-    transforms = {p: t for p, t in transforms.items() if p in {r["path"] for r in rows} or p.startswith("env.enc")}
+    keep = {r["path"] for r in rows} | {p for p, _, _ in EXPLICIT_ENV}
+    transforms = {p: t for p, t in transforms.items() if p in keep}
     seen = {row["path"] for row in rows}
     for p, d, why in EXPLICIT_ENV:
         if p not in seen:
-            lines.append(f"    {p!r}: {d!r},  # not discovered (noise off); {why}")
+            lines.append(f"    {p!r}: {d!r},  # not discovered in this cfg; {why}")
     lines.append("}")
     lines.append("")
     lines.append("TRANSFORMS: dict[str, str] = " + json.dumps(transforms, indent=4))
