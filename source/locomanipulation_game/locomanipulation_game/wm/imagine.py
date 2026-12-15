@@ -209,6 +209,8 @@ def _lower_joint_names() -> list:
 @dataclasses.dataclass
 class ImagineCfg:
     horizon: int = 100            # H (wm_design: 1.0 s at 100 Hz; 64 / 32 as fallbacks)
+    trunc: int = 32               # BPTT window (Max 2026-12-15, option b): the rollout's state and LSTM states are
+    #                               detached every trunc steps, each window bootstrapped by the critic at its end; 0: none
     gamma: float = 0.99
     gae_lambda: float = 0.95
     sample_actions: bool = True   # reparameterised Gaussian actions (False: the mean)
@@ -312,11 +314,27 @@ class Imaginer:
         term = d.index_select(-1, self.compose.term_cols.to(s.device)).amax(-1)
         return s1, o1, new_h, rew, term, parts
 
+    def _bootstrap(self, o, lam, value_clamp):
+        """{uid: (B,)} agent i's value of the state whose observations are o: V_own_i + lambda_i V_track_j (the
+        reward share's critic heads), clamped."""
+        crit = self._o(o, "critic")
+        V = {u: self.agents[u].values(crit) for u in self.uids}
+        if value_clamp is not None:
+            V = {u: v.clamp(*value_clamp) for u, v in V.items()}
+        out = {}
+        for u in self.uids:
+            j = self.other.get(u)
+            out[u] = V[u][..., 0] + (lam[..., self.lam_order.index(u)] * V[j][..., 1] if j else 0.0)
+        return out
+
     def rollout(self, s, o, xi, rnn: dict | None = None, exo=None, boot_weight: float = 1.0,
                 value_clamp: tuple | None = None):
         """Imagine H steps from states s (B, Ds) whose current observations are o (B, Do) (the recorded obs after the
         step that led to s), with context xi (B, Dxi). Returns a dict: "J" {uid: (B,) objective with bootstrap},
         "rewards" {uid: (H, B)}, "alive" (H+1, B), "own"/"track" {body: (H, B)} (detached), "states" (H+1, B, Ds)
+        J is the sum over the BPTT windows (cfg.trunc) of c_w [sum_t gamma^(t-t_w) alive_t/alive_t_w r_t + gamma^L_w
+        alive_end/alive_t_w V(s_end)], c_w = gamma^t_w alive_t_w (a constant): each window a short-horizon problem
+        with the critic at its end, gradients only inside it (SHAC); trunc = 0: one window, the whole rollout.
         and "obs" (H+1, B, Do) (detached, for the critics), "lam" (B, 2). boot_weight scales the critic bootstrap (0
         through the critics' warm-up); value_clamp (lo, hi) clamps the bootstrap values."""
         c, B, dev = self.cfg, s.shape[0], s.device
@@ -325,9 +343,15 @@ class Imaginer:
         h = rnn or {u: self.agents[u].initial_state(B, dev) for u in self.uids}
         if self.sensor is not None:
             self.sensor.start(B)
-        alive = torch.ones(B, device=dev)
+        alive = torch.ones(B, device=dev)  # survival from the rollout's start (detached: stats, critic targets)
         disc = 1.0
-        J = {u: torch.zeros(B, device=dev) for u in self.uids}
+        J = {u: torch.zeros(B, device=dev) for u in self.uids}  # the objective: the windows' sum
+        J_noboot = {u: torch.zeros(B, device=dev) for u in self.uids}
+        # the current BPTT window: its weight c_w = gamma^t0 alive_t0 (a constant), its own discount and survival
+        # relative to its start (with gradients inside the window), its reward sum
+        c_w = torch.ones(B, device=dev)
+        disc_w, alive_w = 1.0, torch.ones(B, device=dev)
+        J_w = {u: torch.zeros(B, device=dev) for u in self.uids}
         out = {"rewards": {u: [] for u in self.uids}, "alive": [alive.detach()], "own": {}, "track": {},
                "states": [s.detach()], "obs": [o.detach()], "lam": lam}
         for t in range(c.horizon):
@@ -353,22 +377,28 @@ class Imaginer:
                 out["own"].setdefault(b, []).append(pr[i].detach())
                 out["track"].setdefault(b, []).append(pr[nb + i].detach())
             for k, u in enumerate(self.uids):
-                J[u] = J[u] + disc * alive * rew[..., k]
+                J_w[u] = J_w[u] + disc_w * alive_w * rew[..., k]
+                J_noboot[u] = J_noboot[u] + disc * alive * rew[..., k].detach()
                 out["rewards"][u].append(rew[..., k].detach())
-            alive = alive * (1.0 - term)
+            alive = alive * (1.0 - term.detach())
+            alive_w = alive_w * (1.0 - term)
             disc *= c.gamma
+            disc_w *= c.gamma
             out["alive"].append(alive.detach())
             out["states"].append(s.detach())
             out["obs"].append(o.detach())
-        crit = self._o(o, "critic")
-        V = {u: self.agents[u].values(crit) for u in self.uids}
-        if value_clamp is not None:
-            V = {u: v.clamp(*value_clamp) for u, v in V.items()}
-        for k, u in enumerate(self.uids):
-            j = self.other.get(u)
-            boot = V[u][..., 0] + (lam[..., self.lam_order.index(u)] * V[j][..., 1] if j else 0.0)
-            out.setdefault("J_noboot", {})[u] = J[u].detach()
-            J[u] = J[u] + boot_weight * disc * alive * boot
+            last = t + 1 == c.horizon
+            if last or (c.trunc > 0 and (t + 1) % c.trunc == 0):  # close the window: bootstrap at its end
+                boot = self._bootstrap(o, lam, value_clamp)
+                for u in self.uids:
+                    J[u] = J[u] + c_w * (J_w[u] + boot_weight * disc_w * alive_w * boot[u])
+                if not last:  # the next window starts here, its state and LSTM states detached
+                    c_w = c_w * disc_w * alive_w.detach()
+                    disc_w, alive_w = 1.0, torch.ones(B, device=dev)
+                    J_w = {u: torch.zeros(B, device=dev) for u in self.uids}
+                    s, o = s.detach(), o.detach()
+                    h = {u: tuple(x.detach() for x in h[u]) for u in self.uids}
+        out["J_noboot"] = J_noboot
         out["J"] = J
         out["rnn_end"] = {u: tuple(x.detach() for x in h[u]) for u in self.uids}
         for key in ("states", "obs", "alive"):

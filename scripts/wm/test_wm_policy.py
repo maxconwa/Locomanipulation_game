@@ -88,3 +88,46 @@ def test_sensor_noise():
     assert tilt.max() < 2.0 and tilt.mean() > 0.05  # ~1 deg bias plus 0.05 deg noise
     enc = y[:, 23:35]
     assert enc.abs().max() <= 0.04 + 1e-6 and enc[:, 4].abs().max() > 0.02 and torch.all(y[:, 213:] == 0)
+
+
+def _imaginer(H, trunc, keep=False):
+    from locomanipulation_game.wm.actors import build_agents
+    from locomanipulation_game.wm.imagine import ImagineCfg, Imaginer
+    from locomanipulation_game.wm.model import WorldModel
+    from locomanipulation_game.wm.schedule import load_env_yaml, termination_cfg
+    wm = WorldModel.load(WM, "cpu").eval()
+    torch.manual_seed(0)
+    agents = build_agents(wm.schema, 4, "cpu")
+    env = load_env_yaml(os.path.join(RUN, "params", "env.yaml"))
+    cfg = ImagineCfg(horizon=H, trunc=trunc, sample_actions=False, obs_noise=False, sensor_noise=False,
+                     ckpt_steps=False)
+    im = Imaginer(wm, agents, cfg, None, termination_cfg(env), env)
+    if keep:
+        im.keep_actions = []
+    return im
+
+
+WM = "/home/max/Locomanipulation_game_wm/logs/wm/v3_exact_long/model_best.pt"
+
+
+def test_truncated_bptt_windows():
+    """The BPTT windows: without the bootstrap, the windows' sum is the plain discounted, survival-weighted return
+    (c_w x the in-window survival = the survival from the start); the gradient at step 0 comes from the first window
+    only (the state and LSTM states are detached at each cut)."""
+    _need(WM, os.path.join(V3, "chunk_0001.pt"), os.path.join(RUN, "params", "env.yaml"))
+    c = torch.load(os.path.join(V3, "chunk_0001.pt"), mmap=True, map_location="cpu")
+    s, o, xi = c["s"][5, :4].float(), c["o"][4, :4].float(), c["xi"][5, :4].float()
+    out_full = _imaginer(6, 0).rollout(s, o, xi, boot_weight=0.0)
+    out_win = _imaginer(6, 2).rollout(s, o, xi, boot_weight=0.0)
+    for u in out_full["J"]:
+        assert torch.allclose(out_full["J"][u], out_win["J"][u], atol=1e-5)
+        assert torch.allclose(out_win["J"][u], out_win["J_noboot"][u], atol=1e-5)
+    im = _imaginer(6, 2, keep=True)
+    out = im.rollout(s, o, xi, boot_weight=0.0)
+    sum(out["J"][u].sum() for u in out["J"]).backward()
+    g_win = im.keep_actions[0].grad.clone()
+    assert im.keep_actions[2].grad is not None  # the second window's first action gets its own window's gradient
+    im2 = _imaginer(2, 0, keep=True)  # the first window alone
+    out2 = im2.rollout(s, o, xi, boot_weight=0.0)
+    sum(out2["J"][u].sum() for u in out2["J"]).backward()
+    assert torch.allclose(g_win, im2.keep_actions[0].grad, atol=1e-5)

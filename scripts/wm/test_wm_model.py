@@ -370,3 +370,33 @@ def test_exact_arm_target_and_feet_pass():
         sched = {"lin_std": 0.5, "ang_std": 1.5, "accel_scale": 1.0}  # not checked here (test_exact_rewards)
         fp = er(s0, s1, c["a_mean"][:-1, :256].float()[live], sched)[:, -1]
         assert (fp - r[:, er.cols[-1]]).abs().max() < 1e-5
+
+
+def test_dls_implicit_gradient():
+    """The exact arm update's implicit gradient: finite, and the per-step map dq1/dq0 does not amplify (top singular
+    value <= 1), unlike the unrolled iterations; the value is the task's solve."""
+    import pytest
+    from locomanipulation_game.wm.dls_hint import ArmIKCfg, DLSHint, _ImplicitSolve
+    if not (os.path.exists(os.path.join(V3, "chunk_0004.pt")) and os.path.exists(ArmIKCfg.urdf)):
+        pytest.skip("needs v3 data and CL_Assets")
+    sch = Schema.from_json(open(os.path.join(V3, "schema.json")).read())
+    h = DLSHint(sch, "cpu")
+    c = torch.load(os.path.join(V3, "chunk_0004.pt"), mmap=True, map_location="cpu")
+    s0, s1 = c["s"][10, :512].float(), c["s"][11, :512].float()
+    on = (s0[:, h.arm] > 0.5) & (s0[:, h.rest] < 0.5)
+    b, q = s1[on][:64, h.b0:h.b0 + 14], s0[on][:64, h.q0:h.q0 + 15]
+    v = torch.randn_like(q)
+    for _ in range(20):
+        qq = q.clone().requires_grad_(True)
+        with torch.no_grad():
+            qv = h.solve(b, qq)
+        out = _ImplicitSolve.apply(b, qq, qv, h, None)
+        assert torch.equal(out, qv)
+        g, = torch.autograd.grad((out * v).sum(), qq)
+        n = g.norm(dim=-1, keepdim=True)
+        v = g / n.clamp(min=1e-12)
+    assert torch.isfinite(g).all() and float(n.max()) <= 1.0 + 1e-3
+    bb = b.clone().requires_grad_(True)
+    out = _ImplicitSolve.apply(bb, q, h.solve(b, q), h, None)
+    out.sum().backward()
+    assert torch.isfinite(bb.grad).all() and bb.grad.abs().sum() > 0
