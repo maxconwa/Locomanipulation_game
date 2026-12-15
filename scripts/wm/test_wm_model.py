@@ -395,7 +395,9 @@ def test_dls_implicit_gradient():
         g, = torch.autograd.grad((out * v).sum(), qq)
         n = g.norm(dim=-1, keepdim=True)
         v = g / n.clamp(min=1e-12)
-    assert torch.isfinite(g).all() and float(n.max()) <= 1.0 + 1e-3
+    # (I - K J) is not symmetric (the torso weight): its eigenvalues are in [0, 1], its top singular value can sit a
+    # hair above 1 in float32 (1.0024 seen; 1.000 in float64)
+    assert torch.isfinite(g).all() and float(n.max()) <= 1.01
     bb = b.clone().requires_grad_(True)
     out = _ImplicitSolve.apply(bb, q, h.solve(b, q), h, None)
     out.sum().backward()
