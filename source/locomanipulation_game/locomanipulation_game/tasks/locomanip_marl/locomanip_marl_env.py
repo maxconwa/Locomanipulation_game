@@ -44,6 +44,7 @@ from isaaclab.utils.math import quat_apply_inverse
 from .golem_safety import GolemEstopMonitor
 from .hip_roll_drive import HIP_ROLL_GROUP, reported_joint_state
 from .imu_filter import GyroLowpass
+from .mdp.warm_start_ramp import drive_rigid_prob
 from .joint_noise import per_joint
 from .lowstate_imu import LowstateImu
 from .smoothness import MeanActions
@@ -134,6 +135,9 @@ class LocoManipMarlEnv(DirectMARLEnv):
 
         self._arm_command = self.command_manager.get_term(ARM_COMMAND)
         self._arm_command.goals_enabled = not self.cfg.training
+        # the hip-roll drive's rigid share follows the arm goals' ramp: 1 through the warm start (training), its cfg
+        # value after the ramp and outside training (cfg.hip_roll_drive.warm_start_rigid; drawn again at each reset)
+        self._drive_ramped = self.hip_roll_drive is not None and self.cfg.hip_roll_drive.warm_start_rigid
         if self.cfg.state_checkpoint_path:
             print(f"[INFO] Curriculum state: {self.cfg.state_checkpoint_path}")
             self._load_state(torch.load(self.cfg.state_checkpoint_path, map_location=self.device, weights_only=False)["env_state"])
@@ -325,6 +329,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
             steps = torch.ceil(seconds / self.step_dt)
             self.episode_limit[ids] = steps.clamp(max=self.max_episode_length).long()
         if self.hip_roll_drive is not None:  # the reset events wrote the joints; the first observation reads the rotors
+            if self._drive_ramped:  # the rigid flags drawn again from the warm start's share (place() follows)
+                self.hip_roll_drive.redraw_rigid(env_ids, self.hip_roll_rigid_prob)
             ids = self.hip_roll_drive.joint_indices
             self.hip_roll_drive.place(env_ids, self._robot.data.joint_pos[env_ids][:, ids],
                                       self._robot.data.joint_vel[env_ids][:, ids])
@@ -501,6 +507,17 @@ class LocoManipMarlEnv(DirectMARLEnv):
             print(f"[INFO] Warm start over at step {self.common_step_counter}{' (deadline)' if not sport else ''}:"
                   f" tracking metrics {metrics or 'none yet'}; the arms' residual and the legs' share ramp in")
         self._warm_start_log["Curriculum/arm_goals_enabled"] = torch.tensor(float(arm.goals_enabled), device=self.device)
+        if self.hip_roll_drive is not None:
+            self._warm_start_log["Curriculum/hip_roll_rigid_prob"] = torch.tensor(
+                self.hip_roll_rigid_prob if self._drive_ramped else self.cfg.hip_roll_drive.rigid_prob,
+                device=self.device)
+            self._warm_start_log["Curriculum/hip_roll_rigid_share"] = self.hip_roll_drive.rigid.float().mean()
+
+    @property
+    def hip_roll_rigid_prob(self) -> float:
+        """The share of envs whose hip rolls are drawn rigid at a reset now (cfg.hip_roll_drive.warm_start_rigid): 1
+        through the warm start, down to cfg.hip_roll_drive.rigid_prob with the arm goals' goal_ramp after it."""
+        return drive_rigid_prob(self.cfg.hip_roll_drive.rigid_prob, self._arm_command.goal_ramp)
 
     def _sport_gate(self) -> bool:
         """Every cfg.warm_start_sport_every steps, the velocity command's tracking metrics (training's own commands,

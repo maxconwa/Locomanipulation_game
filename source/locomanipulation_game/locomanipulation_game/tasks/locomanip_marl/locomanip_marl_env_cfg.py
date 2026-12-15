@@ -812,7 +812,7 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     encoder_offset_rad: dict[str, float] | None = ENCODER_OFFSET_RAD
     """rad: each named joint's encoder offset, uniform +- per reset (joint name pattern -> range; joint_noise.py): the
     actors' joint_pos reads angle + offset and the joint settles at target - offset. None: none."""
-    hip_roll_drive: HipRollDriveCfg = HipRollDriveCfg(enabled=True, damping_range=(5.0, 20.0))
+    hip_roll_drive: HipRollDriveCfg = HipRollDriveCfg(enabled=True, damping_range=(5.0, 20.0), warm_start_rigid=True)
     """The hip rolls' series elasticity (hip_roll_drive.py, GOLEM sim's drive): the PD on a rotor sprung to the link,
     the encoders reading the rotor, each env's spring (1500-2600 N m/rad), damper (5-20 N m s/rad) or, in 20% of the
     envs, a rigid joint drawn at startup. Off from the command line with env.hip_roll_drive.enabled=false."""

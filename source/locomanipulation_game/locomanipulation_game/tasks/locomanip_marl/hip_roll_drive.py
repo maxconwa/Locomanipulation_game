@@ -75,6 +75,15 @@ class SeriesElasticActuator(IdealPDActuator):
         """Unplace the rotors of env_ids: place() (the env's reset) or the next compute puts them on their links."""
         self.placed[env_ids] = False
 
+    def redraw_rigid(self, env_ids, prob: float):
+        """Draw env_ids' rigid flags again, each rigid with prob (HipRollDriveCfg.warm_start_rigid, at an env's
+        reset): their rotors are unplaced, so place() or the next compute puts them on their links, the springs
+        unloaded, whichever way the flag went."""
+        from .mdp.warm_start_ramp import redraw_rigid  # here: mdp's package imports this module
+
+        redraw_rigid(self.rigid, env_ids, prob)
+        self.placed[env_ids] = False
+
     def place(self, env_ids, joint_pos: torch.Tensor, joint_vel: torch.Tensor):
         """Put the rotors of env_ids on their links (joint_pos, joint_vel: those envs' rows of this group's joints),
         the springs unloaded."""
@@ -158,6 +167,12 @@ class HipRollDriveCfg:
     """N m s/rad, per env and joint."""
     rigid_prob: float = 0.2
     """Each env's chance of rigid hip rolls."""
+    warm_start_rigid: bool = False
+    """Training: every env rigid through the warm start, then the rigid share ramps down to rigid_prob with the arm
+    goals' goal_ramp after the gate (mdp.warm_start_ramp.drive_rigid_prob); each env's flag is drawn again at its
+    reset from the share then, its rotors put back on the links. The legs learn to stand and walk on rigid hip rolls
+    first, as every run that left the warm start by ~45k did, and meet the spring once they do. Off: the startup draw
+    at rigid_prob for good. Logged: Curriculum/hip_roll_rigid_prob, Curriculum/hip_roll_rigid_share."""
 
 
 def _for_joints(value, joints: list[str]):

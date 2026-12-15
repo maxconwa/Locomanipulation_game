@@ -101,3 +101,17 @@ def filter_rows(rows: list[torch.Tensor], torso: list[torch.Tensor],
         out_rows.append(r)
         out_torso.append(t)
     return out_rows, out_torso
+
+
+def drive_rigid_prob(rigid_prob: float, ramp: float) -> float:
+    """The hip-roll drive's share of rigid envs now (HipRollDriveCfg.warm_start_rigid): 1 through the warm start (ramp
+    0), then down to rigid_prob as ramp (the arm goals' goal_ramp) goes 0 -> 1."""
+    ramp = min(max(float(ramp), 0.0), 1.0)
+    return 1.0 - ramp * (1.0 - float(rigid_prob))
+
+
+def redraw_rigid(rigid: torch.Tensor, env_ids, prob: float, generator: torch.Generator | None = None) -> torch.Tensor:
+    """rigid (num_envs,) with the flags of env_ids drawn again, each rigid with prob (in place; returned)."""
+    ids = torch.as_tensor(env_ids, device=rigid.device, dtype=torch.long)
+    rigid[ids] = torch.rand(len(ids), device=rigid.device, generator=generator) < prob
+    return rigid
