@@ -74,6 +74,51 @@ def configure_cfg(env_cfg, *, num_envs: int, seed: int, noise_off: bool = False,
     return env_cfg
 
 
+def hold_curriculum_state(env_cfg, path: str):
+    """Restore a run's curriculum state (<run>/curriculum/state_<step>.pt: the velocity kernels' stages, the arm goal
+    curriculum's level, whether the warm start had ended) the way a resumed run does: cfg.state_checkpoint_path, read in
+    LocoManipMarlEnv.__init__ (_load_state), with training's warm start (training True: the arm goals' ramp, the
+    torso hold and the warm-start goal subset follow goals_enabled). Held for the collection: the warm-start gate never
+    passes (no deadline, an unreachable streak), so a state from before the gate stays in the warm start, and nothing
+    is saved (no log_dir state saves)."""
+    env_cfg.training = True
+    env_cfg.state_checkpoint_path = path
+    env_cfg.warm_start_sport_checks = 10 ** 9
+    env_cfg.warm_start_deadline_steps = 0
+    env_cfg.state_save_every = 10 ** 12
+
+
+def curriculum_report(env, path: str) -> dict:
+    """What the env runs with after hold_curriculum_state, against the file: printed and returned."""
+    state = torch.load(path, map_location="cpu", weights_only=False)["env_state"]
+    vel, arm = env.command_manager.get_term("base_velocity"), env.command_manager.get_term("arm_targets")
+    masks = arm._warm_start_masks() if hasattr(arm, "_warm_start_masks") else None
+    rows = [int(m.sum()) if m is not None else len(p) for m, p in zip(masks, arm._pool_poses)] if masks else None
+    tol = arm._goal_torso_tol() if hasattr(arm, "_goal_torso_tol") else None
+    held = [int((torch.abs(j[:, 0] - arm._default_arm_q[0]) <= tol).sum()) for j in arm._pool_joints] \
+        if tol is not None else None
+    out = {
+        "file": path,
+        "file_state": {"lin_kernel_stage": int(state["base_velocity"]["lin_kernel_stage"]),
+                       "ang_kernel_stage": int(state["base_velocity"]["ang_kernel_stage"]),
+                       "arm_goals_enabled": bool(state["arm_goals_enabled"]),
+                       "action_accel_started": bool(state.get("action_accel_started", False)),
+                       "arm_level": int((state.get("arm_targets") or {}).get("curriculum_level", 1))},
+        "env": {"lin_kernel_stage": vel.lin_kernel_stage, "ang_kernel_stage": vel.ang_kernel_stage,
+                "arm_goals_enabled": arm.goals_enabled, "arm_level": arm.level, "goal_ramp": arm.goal_ramp,
+                "torso_range_scale": arm.torso_range_scale, "action_accel_scale": env.action_accel_scale,
+                "training": env.cfg.training, "goals_drawn": arm.goals_drawn,
+                "pool_rows_per_arm": [len(p) for p in arm._pool_poses],
+                "warm_start_cone_box_rows_per_arm": rows, "goal_torso_tol_rad": tol,
+                "held_torso_rows_per_arm": held},
+    }
+    f, e = out["file_state"], out["env"]
+    out["matches"] = (f["lin_kernel_stage"] == e["lin_kernel_stage"] and f["ang_kernel_stage"] == e["ang_kernel_stage"]
+                      and f["arm_goals_enabled"] == e["arm_goals_enabled"] and f["arm_level"] == e["arm_level"])
+    print("[WM] curriculum state:", json.dumps(out, indent=1, default=str), flush=True)
+    return out
+
+
 def make_env(task: str = "LocoManip-Marl-Paper-v0", overrides: list[str] | None = None, **kwargs):
     """gym.make(task) with configure_cfg(**kwargs) on the task's default cfg (no Hydra overrides); returns the
     unwrapped env, reset."""
