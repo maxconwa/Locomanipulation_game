@@ -80,6 +80,8 @@ FORCE = [
     # (regex, decision, reason): state the random rollout never moved, but a policy does
     (r"\[arm_targets\]\.(goal_reached|just_reached)$", "s", "the goal's reach flags (goal_reached pays once)"),
     (r"_terms\[arm_pos\]\._frozen$", "s", "the residual's freeze latch"),
+    (r"^env\.mean_actions\.(action|prev_action)$", "s",
+     "the policy's last two mean actions (the legs' smoothness terms charge them: smoothness_on_mean_action)"),
     (r"_data\._body_com_pose_b\.data$", "xi", "every body's centre of mass in its link frame (per env: the payloads')"),
     (r"lowstate_imu\.(gyro_bias|bias_quat)$", "xi", "the IMU's per-reset bias draws (0 in the noise-off cfg)"),
 ]
@@ -95,10 +97,16 @@ EXPLICIT_ENV = [
 EXO = {
     "base_velocity": ["vel_command_b", "time_left", "is_standing_env", "mode"],
     "arm_targets": ["arm_mode", "believed_b", "goal_v", "seed_q", "rest_goal", "needs_legs", "z_offset", "time_left",
-                    "held"],
+                    "held", "segment_goal", "segment_ok", "goal_age"],
 }
 
-TRANSFORMS_EXTRA = {"env.encoder_offset": "zeros_like:physics/joint_pos"}
+TRANSFORMS_EXTRA = {
+    "env.encoder_offset": "zeros_like:physics/joint_pos",
+    # world positions, relative to the env's origin
+    "env.command_manager._terms[base_velocity].pose_target": "minus_origin:2",
+    "env.command_manager._terms[base_velocity].pose_start": "minus_origin:2",
+    "env.event_manager@reset/prepose.anchor": "minus_origin:3",
+}
 
 HEADER = '''"""The audited state spec: what of the env's per-env tensors goes into the world model's state s, its context xi,
 or is left out, and why. WRITTEN by scripts/wm/write_spec.py from a discovery run (scripts/wm/discover.py) and its
@@ -136,7 +144,8 @@ EXPLICIT = [
     ("physics/joint_vel", "s", "every joint's velocity"),
     ("physx/masses", "xi", "every body's mass as PhysX holds it (torso mass, payloads: startup draws)"),
     ("physx/materials", "xi", "every shape's static / dynamic friction and restitution (startup draws)"),
-    ("scene/env_origins", "xi", "the env's origin on the terrain grid"),
+    ("scene/env_origins", "deny: the env's origin: an env id, nothing the dynamics depend on (world positions are "
+     "stored relative to it)", ""),
 ]
 
 
@@ -170,7 +179,7 @@ def main():
     rows = json.load(open(a.discovery))
     lines = [HEADER, "SPEC: dict[str, str] = {"]
     for p, d, why in EXPLICIT:
-        lines.append(f"    {p!r}: {d!r},  # {why}")
+        lines.append(f"    {p!r}: {d!r},  # {why}" if why else f"    {p!r}: {d!r},")
     transforms = dict(TRANSFORMS_EXTRA)
     counts = {}
     for row in rows:
@@ -187,6 +196,7 @@ def main():
         lines.append(f"    {p!r}: {d!r},  # {note}")
         if row.get("transform") and d == "s":
             transforms[p] = row["transform"]
+    transforms = {p: t for p, t in transforms.items() if p in {r["path"] for r in rows} or p.startswith("env.enc")}
     seen = {row["path"] for row in rows}
     for p, d, why in EXPLICIT_ENV:
         if p not in seen:

@@ -121,11 +121,12 @@ def _walkable(obj) -> bool:
     return any(mod.startswith(m) for m in _WALK_MODULES)
 
 
-def discover(env, max_depth: int = 9) -> "OrderedDict[str, torch.Tensor]":
-    """Every torch tensor reachable from env whose leading dim is env.num_envs, by path (first path found, breadth
-    first, attributes in sorted order; each object walked once)."""
+def walk(env, max_depth: int = 9) -> tuple["OrderedDict[str, torch.Tensor]", "OrderedDict[str, Any]"]:
+    """(every torch tensor reachable from env whose leading dim is env.num_envs, by path; every object walked, by
+    path). Breadth first, attributes in sorted order, each object once (its first path)."""
     n = env.num_envs
     found: OrderedDict[str, torch.Tensor] = OrderedDict()
+    objects: OrderedDict[str, Any] = OrderedDict([("env", env)])
     seen: set[int] = {id(env.sim)} if hasattr(env, "sim") else set()
     queue: list[tuple[str, Any, int]] = [("env", env, 0)]
     seen.add(id(env))
@@ -155,8 +156,14 @@ def discover(env, max_depth: int = 9) -> "OrderedDict[str, torch.Tensor]":
                 continue
             if isinstance(value, (dict, list, tuple)) or _walkable(value):
                 seen.add(id(value))
+                objects[child_path] = value
                 queue.append((child_path, value, depth + 1))
-    return found
+    return found, objects
+
+
+def discover(env, max_depth: int = 9) -> "OrderedDict[str, torch.Tensor]":
+    """Every torch tensor reachable from env whose leading dim is env.num_envs, by path (walk)."""
+    return walk(env, max_depth)[0]
 
 
 """
@@ -211,14 +218,16 @@ class WMRecorder:
         ... env.step(actions) as ever; after each step rec.last holds the step's {"s", "a", ..., "env_reward"}
 
     `spec` is wm/state_spec.SPEC (path -> "s" | "xi" | "deny: <reason>" | "static: <reason>"), `transforms`
-    state_spec.TRANSFORMS (path -> "ring:<slot attribute>": a ring buffer stored oldest first; "zeros_like:<path>":
-    zeros of that path's shape where the cfg leaves the tensor None), `exo_fields`
+    state_spec.TRANSFORMS (path -> "ring:<slot attribute>": a ring buffer stored oldest first; "minus_origin:<k>":
+    world positions, the first k columns relative to the env's origin; "zeros_like:<path>": zeros of that path's
+    shape where the cfg leaves the tensor None), `exo_fields`
     state_spec.EXO (command term -> its attributes a mid-episode draw writes). check=False skips the spec check
-    (the discovery script).
+    (the discovery script). xi_mode "compact" (default): xi is wm/xi.compact_xi, the draws as physical parameters;
+    "raw": the spec's xi paths and PhysX buffers (what the round-trip test writes).
     """
 
     def __init__(self, env, spec: dict | None = None, transforms: dict | None = None, exo_fields: dict | None = None,
-                 check: bool = True, globals_spec: dict | None = None):
+                 check: bool = True, globals_spec: dict | None = None, xi_mode: str = "compact"):
         from . import state_spec
 
         self.env = env
@@ -226,6 +235,9 @@ class WMRecorder:
         self.transforms = state_spec.TRANSFORMS if transforms is None else transforms
         self.exo_fields = state_spec.EXO if exo_fields is None else exo_fields
         self.globals_spec = state_spec.GLOBALS if globals_spec is None else globals_spec
+        if xi_mode not in ("compact", "raw"):
+            raise ValueError(f"xi_mode {xi_mode!r}: 'compact' or 'raw'")
+        self.xi_mode = xi_mode
         self.discovered = discover(env)
         if check:
             self.check_spec()
@@ -272,11 +284,50 @@ class WMRecorder:
             if how.startswith("zeros_like:"):
                 return torch.zeros_like(self._get(how[len("zeros_like:"):]))
             raise SpecError(f"{path} is not in the env")
-        if how and how.startswith("ring:"):
+        if how.startswith("ring:"):
             owner = resolve(self.env, self._tokens[path][:-1])
             slot = getattr(owner, how[5:])
             t = t.roll(-int(slot), dims=1)  # oldest first, newest last
+        elif how.startswith("minus_origin:"):  # world positions relative to the env's origin
+            k = int(how.split(":")[1])
+            t = t.clone().float()
+            t[:, :k] -= self.env.scene.env_origins[:, :k]
         return t
+
+    def set_path(self, path: str, env_ids: torch.Tensor, value: torch.Tensor):
+        """Write a group's values (len(env_ids), size), as _get gives them, back into its attribute for env_ids: the
+        inverse of the transforms (ring order, origin), bools and ints restored. Physics groups: write_physics."""
+        if path.startswith("physics/") or not path.startswith("env"):
+            raise ValueError(f"{path}: not an attribute (physics: write_physics; PhysX context: set by the caller)")
+        how = self.transforms.get(path, "")
+        try:
+            t = resolve(self.env, self._tokens[path])
+        except (AttributeError, KeyError, IndexError, TypeError):
+            t = None
+        if t is None:
+            return  # a tensor the cfg leaves None (zeros_like)
+        v = value.reshape(len(env_ids), *t.shape[1:]).to(t.device)
+        if how.startswith("ring:"):
+            owner = resolve(self.env, self._tokens[path][:-1])
+            v = v.roll(int(getattr(owner, how[5:])), dims=1)
+        elif how.startswith("minus_origin:"):
+            k = int(how.split(":")[1])
+            v = v.clone()
+            v[:, :k] += self.env.scene.env_origins[env_ids, :k]
+        if t.dtype == torch.bool:
+            v = v > 0.5
+        elif not t.is_floating_point():
+            v = v.round()
+        t[env_ids] = v.to(t.dtype)
+
+    def write_physics(self, env_ids: torch.Tensor, values: dict[str, torch.Tensor]):
+        """Write the physics groups (values: physics/* -> (len(env_ids), size)) into PhysX for env_ids."""
+        robot, origins = self.env.scene["robot"], self.env.scene.env_origins
+        pose = torch.cat([values["physics/root_pos_env"] + origins[env_ids], values["physics/root_quat_w"]], dim=1)
+        robot.write_root_link_pose_to_sim(pose, env_ids=env_ids)
+        robot.write_root_com_velocity_to_sim(
+            torch.cat([values["physics/root_lin_vel_w"], values["physics/root_ang_vel_w"]], dim=1), env_ids=env_ids)
+        robot.write_joint_state_to_sim(values["physics/joint_pos"], values["physics/joint_vel"], env_ids=env_ids)
 
     def _gather(self, paths: list[str]) -> torch.Tensor:
         n = self.env.num_envs
@@ -290,6 +341,26 @@ class WMRecorder:
             t = self._get(p)
             size = _flat(t).shape[1]
             groups.append(Group(name=p, start=start, size=size, kind=_kind(p, t), source=p))
+            start += size
+        return groups
+
+    def xi_now(self) -> torch.Tensor:
+        """(N, Dxi): the compact xi (wm/xi.py), or the spec's raw xi paths with xi_mode="raw"."""
+        if self.xi_mode == "raw":
+            return self._gather(self.xi_paths)
+        from .xi import compact_xi
+
+        return torch.cat([v.reshape(self.env.num_envs, -1) for v in compact_xi(self.env).values()], dim=1)
+
+    def _xi_groups(self) -> list[Group]:
+        if self.xi_mode == "raw":
+            return self._groups(self.xi_paths)
+        from .xi import compact_xi
+
+        groups, start = [], 0
+        for name, v in compact_xi(self.env).items():
+            size = v.reshape(self.env.num_envs, -1).shape[1]
+            groups.append(Group(name=name, start=start, size=size, kind="float", source=f"wm/xi.py {name}"))
             start += size
         return groups
 
@@ -343,16 +414,19 @@ class WMRecorder:
             "reward_share_ramp_agents": list(cfg.reward_share_ramp_agents),
             "warm_start_ramp_bodies": list(cfg.warm_start_ramp_bodies),
             "lambda_agents": list(env.reward_share.cfg.agents),
-            "lambda_group": "env.command_manager._terms[reward_share].lambdas",
+            "lambda_group": ("lambdas" if self.xi_mode == "compact"
+                             else "env.command_manager._terms[reward_share].lambdas"),
+            "xi_mode": self.xi_mode,
             "terminated_terms": terminated,
             "time_out_terms": [n for n in tm._term_names if n not in terminated],
             "globals": list(self.globals_spec),
             "applied_action_terms": list(env.action_manager.active_terms),
-            "chunk_keys_extra": ["a_applied", "glob", "ramp", "h_legs", "c_legs", "h_arms", "c_arms"],
+            "chunk_keys_extra": ["a_applied", "a_mean", "golem", "glob", "ramp", "h_legs", "c_legs", "h_arms", "c_arms"],
+            "golem_margins": [f"{b}/{q}" for b in ("legs", "arms") for q in ("pos_excess", "vel_ratio", "tau_ratio")],
         }
         return Schema(
             state_groups=self._groups(self.state_paths),
-            xi_groups=self._groups(self.xi_paths),
+            xi_groups=self._xi_groups(),
             exo_groups=exo_groups,
             action_dims=action_dims,
             reward_terms=reward_terms,
@@ -380,11 +454,39 @@ class WMRecorder:
         self._in_compute = False
         for name, term in env.command_manager._terms.items():
             self._wrap_term(name, term)
+        self._golem = None
+        self._wrap_golem(env.golem_monitor)
+
+    def _wrap_golem(self, monitor):
+        """GolemEstopMonitor.update, wrapped: each check's margins to GOLEM's e-stops, maxed over the step's checks (its
+        physics substeps), per body ("golem": (N, 6), legs then arms, each [position excess in rad (> 0 trips), |dq|
+        over its threshold, |motor torque| over its threshold (> 1 trips)]). The trip flags are thresholds of these
+        substep-level peaks; the margins are their continuous version."""
+        orig = monitor.update
+        rec = self
+
+        def update():
+            if rec.enabled and rec._golem is not None:
+                data, ids = monitor.robot.data, monitor.joint_ids
+                q = data.joint_pos[:, ids]
+                pos = torch.maximum(monitor.q_low - q, q - monitor.q_high)
+                vel = data.joint_vel[:, ids].abs() / monitor.dq_max
+                tau = monitor._motor_torque().abs() / monitor.tau_max * (~monitor._skip_torque).unsqueeze(1).float()
+                cols = []
+                for agent in ("legs", "arms"):
+                    mask = monitor._agent_joints[agent]
+                    cols += [pos[:, mask].amax(dim=1), vel[:, mask].amax(dim=1), tau[:, mask].amax(dim=1)]
+                rec._golem = torch.maximum(rec._golem, torch.stack(cols, dim=1))
+            return orig()
+
+        monitor.update = update
 
     def detach(self):
         env = self.env
         del env.step
         del env._get_rewards
+        if "update" in env.golem_monitor.__dict__:
+            del env.golem_monitor.update
         for term in env.command_manager._terms.values():
             for attr in ("compute", "_resample"):
                 if attr in term.__dict__:
@@ -435,15 +537,25 @@ class WMRecorder:
         env = self.env
         rec = {
             "s": self._gather(self.state_paths),
-            "xi": self._gather(self.xi_paths),
+            "xi": self.xi_now(),
             "a": torch.cat([actions[a].to(env.device).float() for a in env.cfg.possible_agents], dim=1),
             "glob": self.globals_now(),
         }
         self._exo = torch.zeros(env.num_envs, self._exo_dim, device=env.device)
+        self._golem = torch.full((env.num_envs, 6), -1.0e9, device=env.device)
         out = self._orig_step(actions)
         rec["exo"] = self._exo
         self._exo = None
         rec.update(self._reward_rec)
+        rec["golem"] = self._golem
+        self._golem = None
+        # the actions the smoothness terms charged: the policy's mean where the env got one (smoothness_on_mean_action)
+        clip = env.cfg.clip_actions
+        mean = getattr(env, "mean_actions", None)
+        a_mean = rec["a"].clamp(-clip, clip)
+        if mean is not None and mean.fresh:
+            a_mean = torch.where(mean.mask, mean.action, a_mean)
+        rec["a_mean"] = a_mean
         rec["o"] = self.clean_observations()
         rec["reset"] = env.reset_buf.clone().bool()
         rec["env_reward"] = torch.stack([out[1][a] for a in env.cfg.possible_agents], dim=1).float()

@@ -15,7 +15,7 @@ import torch
 
 from .env_hooks import WMRecorder
 
-CHUNK_KEYS = ("s", "a", "xi", "exo", "r", "d", "o", "a_applied")
+CHUNK_KEYS = ("s", "a", "xi", "exo", "r", "d", "o", "a_applied", "a_mean", "golem")
 
 
 def configure_cfg(env_cfg, *, num_envs: int, seed: int, noise_off: bool = False, training: bool = False,
@@ -88,18 +88,25 @@ state the last call acted from; on_done(done) after each step.
 
 
 class RandomPolicy:
-    """Gaussian actions around zero, per env and agent a std drawn log-uniform in [std_min, std_max] at each reset
-    (per-env noise levels, wm_design's pitfall), optionally AR(1)-correlated in time (rho; 0: white)."""
+    """Gaussian actions around zero, AR(1) in time, per env and agent: a std drawn log-uniform in [std_min, std_max]
+    (per-env noise levels, wm_design's pitfall; calm_share of the envs from [std_min, calm_max] instead, so a share
+    stays upright) and a correlation rho uniform in [rho, rho_max] (rho_max None: rho for all), redrawn at each reset.
+    Its `means` (the conditional mean rho x the last action) go to the env as the policy's mean actions."""
 
     def __init__(self, env, std_min: float = 0.05, std_max: float = 0.5, rho: float = 0.0, hidden: int = 64,
-                 generator: torch.Generator | None = None):
-        self.env, self.rho, self.hidden = env, rho, hidden
+                 generator: torch.Generator | None = None, rho_max: float | None = None, calm_share: float = 0.0,
+                 calm_max: float = 0.1):
+        self.env, self.hidden = env, hidden
         self.agents = list(env.cfg.possible_agents)
         self.dims = {a: int(env.cfg.action_spaces[a]) for a in self.agents}
         self.lo, self.hi = math.log(std_min), math.log(std_max)
+        self.calm_hi, self.calm_share = math.log(max(calm_max, std_min)), calm_share
+        self.rho_lo, self.rho_hi = rho, rho if rho_max is None else rho_max
         self.g = generator
         n, dev = env.num_envs, env.device
         self.std = {a: torch.zeros(n, 1, device=dev) for a in self.agents}
+        self.rho = {a: torch.zeros(n, 1, device=dev) for a in self.agents}
+        self.means = None
         self.prev = {a: torch.zeros(n, self.dims[a], device=dev) for a in self.agents}
         self._draw(torch.ones(n, dtype=torch.bool, device=dev))
 
@@ -107,18 +114,26 @@ class RandomPolicy:
         ids = mask.nonzero(as_tuple=True)[0]
         if len(ids) == 0:
             return
+        dev = self.env.device
+        calm = torch.rand(len(ids), 1, device=dev, generator=self.g) < self.calm_share
         for a in self.agents:
-            u = torch.rand(len(ids), 1, device=self.env.device, generator=self.g)
-            self.std[a][ids] = torch.exp(self.lo + (self.hi - self.lo) * u)
+            u = torch.rand(len(ids), 1, device=dev, generator=self.g)
+            hi = torch.where(calm, torch.full_like(u, self.calm_hi), torch.full_like(u, self.hi))
+            self.std[a][ids] = torch.exp(self.lo + (hi - self.lo) * u)
+            r = torch.rand(len(ids), 1, device=dev, generator=self.g)
+            self.rho[a][ids] = self.rho_lo + (self.rho_hi - self.rho_lo) * r
             self.prev[a][ids] = 0.0
 
     def __call__(self, obs) -> dict[str, torch.Tensor]:
-        out = {}
+        out, self.means = {}, {}
         for a in self.agents:
             eps = torch.randn(self.env.num_envs, self.dims[a], device=self.env.device, generator=self.g)
-            x = self.rho * self.prev[a] + math.sqrt(1.0 - self.rho ** 2) * eps
+            rho = self.rho[a]
+            mean = rho * self.prev[a]
+            x = mean + torch.sqrt(1.0 - rho ** 2) * eps
             self.prev[a] = x
             out[a] = x * self.std[a]
+            self.means[a] = mean * self.std[a]  # the conditional mean: what a Gaussian policy's mean would be
         return out
 
     def rnn_state(self) -> dict[str, torch.Tensor]:
@@ -207,6 +222,8 @@ def collect(env, policy, recorder: WMRecorder, steps: int, writer: ChunkWriter |
     for t in range(steps):
         actions = policy(obs)
         rnn = policy.rnn_state()  # the recurrent state the actors acted from
+        if getattr(policy, "means", None) is not None:  # the checkpoint's learner sends its own (RecurrentMAPPO.act)
+            env.set_policy_mean_actions(policy.means)
         if step_fn is not None:
             obs = step_fn(actions)
         else:

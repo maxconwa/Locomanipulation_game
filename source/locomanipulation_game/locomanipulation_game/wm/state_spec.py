@@ -20,7 +20,7 @@ SPEC: dict[str, str] = {
     'physics/joint_vel': 's',  # every joint's velocity
     'physx/masses': 'xi',  # every body's mass as PhysX holds it (torso mass, payloads: startup draws)
     'physx/materials': 'xi',  # every shape's static / dynamic friction and restitution (startup draws)
-    'scene/env_origins': 'xi',  # the env's origin on the terrain grid
+    'scene/env_origins': "deny: the env's origin: an env id, nothing the dynamics depend on (world positions are stored relative to it)",
     'env._delay_steps': 'xi',  # reset-only, 1 dims, torch.int64
     'env._golem_tripped_prev': 's',  # evolving, 1 dims, torch.bool
     'env._prev_leg_target': 's',  # evolving, 12 dims, torch.float32
@@ -63,6 +63,8 @@ SPEC: dict[str, str] = {
     'env.lowstate_imu.vib_gain': 'xi',  # reset-only, 1 dims, torch.float32
     'env.lowstate_imu.vib_hz': 'xi',  # reset-only, 1 dims, torch.float32
     'env.lowstate_imu.vib_phase': 'xi',  # reset-only, 3 dims, torch.float32
+    'env.mean_actions.action': 's',  # static-constant, 27 dims, torch.float32; the policy's last two mean actions (the legs' smoothness terms charge them: smoothness_on_mean_action)
+    'env.mean_actions.prev_action': 's',  # static-constant, 27 dims, torch.float32; the policy's last two mean actions (the legs' smoothness terms charge them: smoothness_on_mean_action)
     'env.obs_dict[legs]': "deny: the step's outputs",  # evolving, 94 dims, torch.float32
     'env.obs_dict[arms]': "deny: the step's outputs",  # evolving, 119 dims, torch.float32
     'env.reward_dict[legs]': "deny: the step's outputs",  # evolving, 1 dims, torch.float32
@@ -77,9 +79,9 @@ SPEC: dict[str, str] = {
     'env.termination_manager._truncated_buf': "deny: the step's termination outputs (recorded as d)",  # static-constant, 1 dims, torch.bool
     'env.time_out_dict[legs]': "deny: the step's outputs",  # static-constant, 1 dims, torch.bool
     'env.time_out_dict[arms]': "deny: the step's outputs",  # static-constant, 1 dims, torch.bool
-    'env._actuator_nominal[legs][0]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 8 dims, torch.float32
-    'env._actuator_nominal[legs][1]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 8 dims, torch.float32
-    'env._actuator_nominal[legs][2]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 8 dims, torch.float32
+    'env._actuator_nominal[legs][0]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 6 dims, torch.float32
+    'env._actuator_nominal[legs][1]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 6 dims, torch.float32
+    'env._actuator_nominal[legs][2]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 6 dims, torch.float32
     'env._actuator_nominal[feet][0]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 4 dims, torch.float32
     'env._actuator_nominal[feet][1]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 4 dims, torch.float32
     'env._actuator_nominal[feet][2]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 4 dims, torch.float32
@@ -89,6 +91,9 @@ SPEC: dict[str, str] = {
     'env._actuator_nominal[arms][0]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 14 dims, torch.float32
     'env._actuator_nominal[arms][1]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 14 dims, torch.float32
     'env._actuator_nominal[arms][2]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 14 dims, torch.float32
+    'env._actuator_nominal[hip_roll][0]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 2 dims, torch.float32
+    'env._actuator_nominal[hip_roll][1]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 2 dims, torch.float32
+    'env._actuator_nominal[hip_roll][2]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 2 dims, torch.float32
     'env.event_manager._reset_term_last_triggered_once[0]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # static-constant, 1 dims, torch.bool
     'env.event_manager._reset_term_last_triggered_once[1]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # static-constant, 1 dims, torch.bool
     'env.event_manager._reset_term_last_triggered_once[2]': 'deny: event bookkeeping (only min_step_count_between_reset reads it)',  # static-constant, 1 dims, torch.bool
@@ -122,9 +127,9 @@ SPEC: dict[str, str] = {
     'env.lowstate_imu.gyro_lowpass._y': 's',  # evolving, 3 dims, torch.float64
     'env.lowstate_imu.gyro_lowpass.output': 's',  # evolving, 3 dims, torch.float32
     'env.reward_managers[legs]._reward_buf': "deny: the step's reward outputs (recorded as r)",  # evolving, 1 dims, torch.float32
-    'env.reward_managers[legs]._step_reward': "deny: the step's reward outputs (recorded as r)",  # evolving, 35 dims, torch.float32
+    'env.reward_managers[legs]._step_reward': "deny: the step's reward outputs (recorded as r)",  # evolving, 40 dims, torch.float32
     'env.reward_managers[arms]._reward_buf': "deny: the step's reward outputs (recorded as r)",  # evolving, 1 dims, torch.float32
-    'env.reward_managers[arms]._step_reward': "deny: the step's reward outputs (recorded as r)",  # evolving, 31 dims, torch.float32
+    'env.reward_managers[arms]._step_reward': "deny: the step's reward outputs (recorded as r)",  # evolving, 38 dims, torch.float32
     'env.scene._terrain.env_origins': "deny: the env's origin: scene/env_origins",  # static-per-env, 3 dims, torch.float32
     'env.scene._terrain.terrain_levels': 'deny: flat terrain: nothing reads them',  # static-constant, 1 dims, torch.int64
     'env.scene._terrain.terrain_types': 'deny: flat terrain: nothing reads them',  # static-per-env, 1 dims, torch.int64
@@ -151,7 +156,7 @@ SPEC: dict[str, str] = {
     'env.action_manager._terms[arm_pos]._residual': 's',  # evolving, 15 dims, torch.float32
     'env.action_manager._terms[arm_pos]._rest': 'static: constant over envs and time',  # static-constant, 15 dims, torch.float32
     'env.action_manager._terms[arm_pos]._scale': 'static: constant over envs and time',  # static-constant, 15 dims, torch.float32
-    'env.action_manager._terms[arm_pos]._settled_steps': 'static: constant over envs and time',  # static-constant, 1 dims, torch.int64
+    'env.action_manager._terms[arm_pos]._settled_steps': 's',  # evolving, 1 dims, torch.int64
     'env.action_manager._terms[arm_pos]._traj_v': 's',  # evolving, 15 dims, torch.float32
     'env.action_manager._terms[arm_pos]._upper': 'static: constant over envs and time',  # static-constant, 15 dims, torch.float32
     'env.command_manager._terms[base_velocity]._cmd_samples': 'deny: feeds only the sport metrics (logging / the warm-start gate)',  # evolving, 210 dims, torch.float32
@@ -201,6 +206,7 @@ SPEC: dict[str, str] = {
     'env.command_manager._terms[arm_targets].arm_mode': 's',  # evolving, 1 dims, torch.bool; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].believed_b': 's',  # evolving, 14 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].command_counter': 'deny: count of resamples; nothing reads it',  # evolving, 1 dims, torch.int64
+    'env.command_manager._terms[arm_targets].goal_age': 's',  # evolving, 1 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].goal_best_error': "deny: feeds only the goal curriculum's level (global, in glob) and its log",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[arm_targets].goal_reached': 's',  # static-constant, 1 dims, torch.bool; the goal's reach flags (goal_reached pays once)
     'env.command_manager._terms[arm_targets].goal_v': 's',  # evolving, 14 dims, torch.float32; written by the command's resample (exo); held between resamples
@@ -213,6 +219,8 @@ SPEC: dict[str, str] = {
     'env.command_manager._terms[arm_targets].rest_goal': 's',  # evolving, 1 dims, torch.bool; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].seed_error': 's',  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[arm_targets].seed_q': 's',  # evolving, 15 dims, torch.float32; written by the command's resample (exo); held between resamples
+    'env.command_manager._terms[arm_targets].segment_goal': 's',  # static-constant, 1 dims, torch.bool; written by the command's resample (exo); held between resamples
+    'env.command_manager._terms[arm_targets].segment_ok': 's',  # evolving, 1 dims, torch.bool; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].time_left': 's',  # evolving, 1 dims, torch.float32; written by the command's resample (exo); held between resamples
     'env.command_manager._terms[arm_targets].walked': "deny: feeds only the goal curriculum's level (global, in glob) and its log",  # evolving, 1 dims, torch.bool
     'env.command_manager._terms[arm_targets].z_offset': 's',  # static-constant, 1 dims, torch.float32; written by the command's resample (exo); held between resamples
@@ -269,6 +277,7 @@ SPEC: dict[str, str] = {
     'env.reward_managers[legs]._episode_sums[track_ang_vel_z]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[legs]._episode_sums[pose_target]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[legs]._episode_sums[pose_target_linear]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[legs]._episode_sums[heading_hold]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[legs]._episode_sums[feet_swing_height_tracking]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[legs]._episode_sums[contact]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[legs]._episode_sums[sport_gait]': "deny: logging: a reward manager's episode sums",  # static-constant, 1 dims, torch.float32
@@ -300,6 +309,10 @@ SPEC: dict[str, str] = {
     'env.reward_managers[legs]._episode_sums[golem_position_standing]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[legs]._episode_sums[golem_velocity]': "deny: logging: a reward manager's episode sums",  # static-constant, 1 dims, torch.float32
     'env.reward_managers[legs]._episode_sums[golem_torque]': "deny: logging: a reward manager's episode sums",  # static-constant, 1 dims, torch.float32
+    'env.reward_managers[legs]._episode_sums[ankle_roll_margin]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[legs]._episode_sums[stance_height]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[legs]._episode_sums[stance_symmetry]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[legs]._episode_sums[stance_pitch]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[legs]@track_lin_vel_xy._count': 's',  # evolving, 1 dims, torch.float32
     'env.reward_managers[legs]@track_lin_vel_xy._samples': 's',  # evolving, 140 dims, torch.float32
     'env.reward_managers[legs]@track_ang_vel_z._count': 's',  # evolving, 1 dims, torch.float32
@@ -336,9 +349,16 @@ SPEC: dict[str, str] = {
     'env.reward_managers[arms]._episode_sums[alive]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[dof_pos_limits]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[self_collision]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
-    'env.reward_managers[arms]._episode_sums[golem_position]': "deny: logging: a reward manager's episode sums",  # static-constant, 1 dims, torch.float32
-    'env.reward_managers[arms]._episode_sums[golem_velocity]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[golem_position]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[golem_velocity]': "deny: logging: a reward manager's episode sums",  # static-constant, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[golem_torque]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[settle]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[settle_early]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[near_goal_velocity]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[near_goal_action_rate]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[near_goal_residual]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[near_goal_torso]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[near_goal_residual_aged]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]@target_rate._fresh': 's',  # evolving, 1 dims, torch.bool
     'env.reward_managers[arms]@target_rate._prev': 's',  # evolving, 15 dims, torch.float32
     'env.scene._sensors[contact_forces]._is_outdated': 'deny: sensor update bookkeeping (updated every substep / every step)',  # evolving, 1 dims, torch.bool
@@ -433,6 +453,8 @@ SPEC: dict[str, str] = {
     'env.command_manager._terms[base_velocity]._pose_sums[stand_yaw]': 'deny: logging: pose-target metric sums',  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._pose_sums[walkstop_n]': 'deny: logging: pose-target metric sums',  # static-constant, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._pose_sums[walkstop_travel]': 'deny: logging: pose-target metric sums',  # static-constant, 1 dims, torch.float32
+    'env.command_manager._terms[base_velocity]._pose_sums[heading_n]': 'deny: logging: pose-target metric sums',  # evolving, 1 dims, torch.float32
+    'env.command_manager._terms[base_velocity]._pose_sums[heading_yaw]': 'deny: logging: pose-target metric sums',  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity].metrics[error_vel_xy]': "deny: logging: a command term's metrics (logged at reset)",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity].metrics[error_vel_yaw]': "deny: logging: a command term's metrics (logged at reset)",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[arm_targets]._errors_cache[0]': 'deny: cache: ArmTargetsCommand.errors(), recomputed every physics step',  # evolving, 2 dims, torch.float32
@@ -450,18 +472,18 @@ SPEC: dict[str, str] = {
     'env.golem_monitor.robot._data._joint_vel.data': 'deny: PhysX cache or finite-difference buffer, recomputed from the root and joint state (physics/* groups) at every substep',  # evolving, 39 dims, torch.float32
     'env.golem_monitor.robot._data._root_com_vel_w.data': 'deny: PhysX cache or finite-difference buffer, recomputed from the root and joint state (physics/* groups) at every substep',  # evolving, 6 dims, torch.float32
     'env.golem_monitor.robot._data._root_link_pose_w.data': 'deny: PhysX cache or finite-difference buffer, recomputed from the root and joint state (physics/* groups) at every substep',  # evolving, 7 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].applied_effort': "deny: the actuator's outputs, recomputed at every substep",  # evolving, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].armature': 'static: constant over envs and time',  # static-constant, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].computed_effort': "deny: the actuator's outputs, recomputed at every substep",  # evolving, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].damping': 'xi',  # reset-only, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].dynamic_friction': 'static: constant over envs and time',  # static-constant, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].effort_limit': 'xi',  # reset-only, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].effort_limit_sim': 'static: constant over envs and time',  # static-constant, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].friction': 'static: constant over envs and time',  # static-constant, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].stiffness': 'xi',  # reset-only, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].velocity_limit': 'static: constant over envs and time',  # static-constant, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].velocity_limit_sim': 'static: constant over envs and time',  # static-constant, 8 dims, torch.float32
-    'env.golem_monitor.robot.actuators[legs].viscous_friction': 'static: constant over envs and time',  # static-constant, 8 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].applied_effort': "deny: the actuator's outputs, recomputed at every substep",  # evolving, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].armature': 'static: constant over envs and time',  # static-constant, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].computed_effort': "deny: the actuator's outputs, recomputed at every substep",  # evolving, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].damping': 'xi',  # reset-only, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].dynamic_friction': 'static: constant over envs and time',  # static-constant, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].effort_limit': 'xi',  # reset-only, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].effort_limit_sim': 'static: constant over envs and time',  # static-constant, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].friction': 'static: constant over envs and time',  # static-constant, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].stiffness': 'xi',  # reset-only, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].velocity_limit': 'static: constant over envs and time',  # static-constant, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].velocity_limit_sim': 'static: constant over envs and time',  # static-constant, 6 dims, torch.float32
+    'env.golem_monitor.robot.actuators[legs].viscous_friction': 'static: constant over envs and time',  # static-constant, 6 dims, torch.float32
     'env.golem_monitor.robot.actuators[feet].applied_effort': "deny: the actuator's outputs, recomputed at every substep",  # evolving, 4 dims, torch.float32
     'env.golem_monitor.robot.actuators[feet].armature': 'static: constant over envs and time',  # static-constant, 4 dims, torch.float32
     'env.golem_monitor.robot.actuators[feet].computed_effort': "deny: the actuator's outputs, recomputed at every substep",  # evolving, 4 dims, torch.float32
@@ -510,6 +532,25 @@ SPEC: dict[str, str] = {
     'env.golem_monitor.robot.actuators[grippers].velocity_limit': 'static: constant over envs and time',  # static-constant, 12 dims, torch.float32
     'env.golem_monitor.robot.actuators[grippers].velocity_limit_sim': 'static: constant over envs and time',  # static-constant, 12 dims, torch.float32
     'env.golem_monitor.robot.actuators[grippers].viscous_friction': 'static: constant over envs and time',  # static-constant, 12 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].applied_effort': "deny: the actuator's outputs, recomputed at every substep",  # evolving, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].armature': 'static: constant over envs and time',  # static-constant, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].computed_effort': "deny: the actuator's outputs, recomputed at every substep",  # evolving, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].damping': 'xi',  # reset-only, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].dynamic_friction': 'static: constant over envs and time',  # static-constant, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].effort_limit': 'xi',  # reset-only, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].effort_limit_sim': 'static: constant over envs and time',  # static-constant, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].friction': 'static: constant over envs and time',  # static-constant, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].nominal_effort_limit': 'static: constant over envs and time',  # static-constant, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].placed': 'static: constant over envs and time',  # static-constant, 1 dims, torch.bool
+    'env.golem_monitor.robot.actuators[hip_roll].rigid': 'xi',  # static-per-env, 1 dims, torch.bool
+    'env.golem_monitor.robot.actuators[hip_roll].rotor_pos': 's',  # evolving, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].rotor_vel': 's',  # evolving, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].spring_c': 'xi',  # static-per-env, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].spring_k': 'xi',  # static-per-env, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].stiffness': 'xi',  # reset-only, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].velocity_limit': 'static: constant over envs and time',  # static-constant, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].velocity_limit_sim': 'static: constant over envs and time',  # static-constant, 2 dims, torch.float32
+    'env.golem_monitor.robot.actuators[hip_roll].viscous_friction': 'static: constant over envs and time',  # static-constant, 2 dims, torch.float32
     'env.reward_managers[legs]@action_accel._accel._prev': 's',  # evolving, 12 dims, torch.float32
     'env.reward_managers[legs]@action_accel._accel._prev2': 's',  # evolving, 12 dims, torch.float32
     'env.reward_managers[legs]@action_accel._accel._seen': 's',  # evolving, 1 dims, torch.int64
@@ -568,8 +609,8 @@ SPEC: dict[str, str] = {
     'env.scene._sensors[self_contact_left_shoulder_pitch_link]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 3 dims, torch.float32
     'env.scene._sensors[self_contact_left_shoulder_roll_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 42 dims, torch.float32
     'env.scene._sensors[self_contact_left_shoulder_roll_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 42 dims, torch.float32
-    'env.scene._sensors[self_contact_left_shoulder_roll_link]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 3 dims, torch.float32
-    'env.scene._sensors[self_contact_left_shoulder_roll_link]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 3 dims, torch.float32
+    'env.scene._sensors[self_contact_left_shoulder_roll_link]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
+    'env.scene._sensors[self_contact_left_shoulder_roll_link]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_left_shoulder_yaw_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 39 dims, torch.float32
     'env.scene._sensors[self_contact_left_shoulder_yaw_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 39 dims, torch.float32
     'env.scene._sensors[self_contact_left_shoulder_yaw_link]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
@@ -629,6 +670,9 @@ SPEC: dict[str, str] = {
 
 TRANSFORMS: dict[str, str] = {
     "env.encoder_offset": "zeros_like:physics/joint_pos",
+    "env.command_manager._terms[base_velocity].pose_target": "minus_origin:2",
+    "env.command_manager._terms[base_velocity].pose_start": "minus_origin:2",
+    "env.event_manager@reset/prepose.anchor": "minus_origin:3",
     "env.command_manager._terms[base_velocity]._vel_samples": "ring:_slot",
     "env.reward_managers[legs]@track_lin_vel_xy._samples": "ring:_slot",
     "env.reward_managers[legs]@track_ang_vel_z._samples": "ring:_slot",
@@ -651,7 +695,10 @@ EXO: dict[str, list[str]] = {
         "needs_legs",
         "z_offset",
         "time_left",
-        "held"
+        "held",
+        "segment_goal",
+        "segment_ok",
+        "goal_age"
     ]
 }
 

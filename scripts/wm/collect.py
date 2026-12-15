@@ -25,7 +25,10 @@ parser.add_argument("--noise_off", action="store_true")
 parser.add_argument("--training", action="store_true", help="The warm start's cfg (no arm goals, ramp 0).")
 parser.add_argument("--std_min", type=float, default=0.02)
 parser.add_argument("--std_max", type=float, default=0.5)
-parser.add_argument("--rho", type=float, default=0.0, help="AR(1) correlation of the random actions.")
+parser.add_argument("--rho", type=float, default=0.0, help="AR(1) correlation of the random actions (its low end).")
+parser.add_argument("--rho_max", type=float, default=None, help="Per-env rho uniform in [rho, rho_max].")
+parser.add_argument("--calm_share", type=float, default=0.0, help="Share of envs with std in [std_min, calm_max].")
+parser.add_argument("--calm_max", type=float, default=0.1)
 parser.add_argument("--warmup", type=int, default=0, help="Steps run before recording starts.")
 parser.add_argument("--out", default=None, help="Default: no data written (timing / VRAM runs).")
 AppLauncher.add_app_launcher_args(parser)
@@ -80,6 +83,7 @@ def main(env_cfg, agent_cfg: dict):
     else:
         gen = torch.Generator(device=env.device).manual_seed(args_cli.seed)
         policy = RandomPolicy(env, std_min=args_cli.std_min, std_max=args_cli.std_max, rho=args_cli.rho,
+                              rho_max=args_cli.rho_max, calm_share=args_cli.calm_share, calm_max=args_cli.calm_max,
                               generator=gen)
         obs, _ = env.reset()
         step_fn = None
