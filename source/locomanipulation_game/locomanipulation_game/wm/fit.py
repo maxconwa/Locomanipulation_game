@@ -422,6 +422,11 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
     wds = dict(trunk=cfg.weight_decay, bools=cfg.weight_decay, heads=cfg.head_weight_decay or cfg.weight_decay)
     opts = {g: torch.optim.AdamW(ps, lr=lrs[g], weight_decay=wds[g]) if wds[g] > 0 else torch.optim.Adam(ps, lr=lrs[g])
             for g, ps in groups.items()}
+    if cfg.compile:  # the window's steps, the ramp sub-batches and the step-0 state make a few dozen small graphs:
+        # past the default limit of 8 dynamo fell back to eager (5x slower)
+        import torch._dynamo as dynamo
+        dynamo.config.recompile_limit = max(dynamo.config.recompile_limit, 128)
+        dynamo.config.cache_size_limit = max(dynamo.config.cache_size_limit, 128)
     loss_fn = torch.compile(window_loss, dynamic=False) if cfg.compile else window_loss
     hist, t0, n_win, t_w = [], time.time(), 0, None
     ck_path, best_path = os.path.join(out_dir, "ckpt.pt"), os.path.join(out_dir, "model_best.pt")

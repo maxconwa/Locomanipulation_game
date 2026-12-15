@@ -328,6 +328,8 @@ def test_multi_replay():
         pytest.skip("needs v3 and policy_v2")
     rb = MultiReplay([(V3, 3.0, 16), (pv2, 1.0, 16)], "cpu", store_half=("o",))
     assert rb.shares == [0.75, 0.25] and rb.schema.to_json() == rb.parts[0].schema.to_json()
+    from locomanipulation_game.wm.replay import _fixed_counts
+    assert _fixed_counts(2048, [0.5, 0.25, 0.25]) == [1024, 512, 512] and sum(_fixed_counts(1001, [0.3, 0.7])) == 1001
     b = rb.sample(400, 4, "train", torch.Generator().manual_seed(0))
     assert b["s"].shape == (400, 5, rb.schema.state_dim) and b["glob"].shape[:2] == (400, 4)
     st = rb.starts(4, "val")
