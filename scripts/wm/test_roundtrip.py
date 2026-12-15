@@ -33,6 +33,7 @@ from isaaclab.app import AppLauncher
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--task", default="LocoManip-Marl-Paper-v0")
+parser.add_argument("--env", nargs="*", default=[], help="Env cfg overrides key=value (e.g. smoothness_on_mean_action=[]).")
 parser.add_argument("--num_envs", type=int, default=256)
 parser.add_argument("--rounds", type=int, default=4)
 parser.add_argument("--horizon", type=int, default=8)
@@ -220,7 +221,7 @@ def kinds(env):
 
 
 def main():
-    env = make_env(args_cli.task, num_envs=args_cli.num_envs, seed=args_cli.seed, noise_off=True, training=False,
+    env = make_env(args_cli.task, overrides=args_cli.env, num_envs=args_cli.num_envs, seed=args_cli.seed, noise_off=True, training=False,
                    cache_dir="/home/max/wm_data/cache")
     obs, _ = env.reset()
     if args_cli.integral_off:
