@@ -5,8 +5,9 @@ xi, exo); the sum over the k steps of the state loss + per-term reward + termina
 The trunk, the bool stage and the heads have separate Adam optimisers and separate grad-norm clips, and (detach_heads) the head losses
 do not reach the trunk: a rare large reward term cannot starve the dynamics (the November pitfall).
 Long fits: lr_schedule="cosine" with warmup; ckpt_every saves a resumable ckpt.pt (model, optimisers, sampler, history)
-and evaluates the val continuous 1-step nMSE, keeping the best in model_best.pt (the report's model); patience stops
-early; resume=True continues from ckpt.pt.
+and evaluates the checkpoint metric (guarded_metric: per dataset, the mean over continuous groups of the POOLED group
+1-step nMSE, then share-weighted; a near-static dim cannot dominate it as it did the per-dim mean), keeping the best in
+model_best.pt (the report's model); patience stops early; resume=True continues from ckpt.pt.
 
 Report (evaluate / write_report), on a validation split held out BY ENV (a fixed 10% of ALL the dataset's envs, so
 runs on different env subsets compare on the same envs), with the train split's 1-step numbers beside it:
@@ -20,7 +21,7 @@ runs on different env subsets compare on the same envs), with the train split's 
   reward terms  1-step and k-step nMSE (MSE / variance of the term; n/a where the split has none) and raw RMSE
   done terms    BCE, accuracy, AUC, precision, recall, positive rate (1-step)
   obs groups    1-step and k-step nMSE and RMSE
-  loss          the window loss parts on fixed train and val batches; a summary (mean / median continuous nMSE, mean
+  loss          the window loss parts on fixed train and val batches; a summary (pooled and per-dim mean / median continuous nMSE, per dataset; mean
                 flip recall, mean int exact match) for comparing settings
 """
 
@@ -306,6 +307,14 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
         keep = var[idx] > 1e-12
         return float((acc.mse[idx][keep] / var[idx][keep]).mean()) if keep.any() else nan
 
+    def nmse_pooled(acc, ref, idx):  # the group's MSE / the group's variance (summed over its non-constant dims): a
+        # near-static dim (variance ~1e-10) cannot blow the group up on a negligible absolute error
+        if not isinstance(acc.s2, torch.Tensor):
+            return nan
+        var = ref.var
+        keep = var[idx] > 1e-12
+        return float(acc.mse[idx][keep].sum() / var[idx][keep].sum()) if keep.any() else nan
+
     def rmse(acc, idx):
         return float(acc.mse[idx].mean().sqrt()) if isinstance(acc.s2, torch.Tensor) else nan
 
@@ -315,7 +324,8 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
     for gi, g in enumerate(sch.state_groups):
         idx = (L.err_group == gi).nonzero().squeeze(1).to(e1.mse.device)
         row = dict(group=g.name, kind=g.kind, size=g.size, source=g.source,
-                   nmse_1=nmse(e1, d1, idx), nmse_1_nodraw=nmse(e1n, d1, idx), rmse_1=rmse(e1, idx), nmse_k=nmse(ek, dk, idx), rmse_k=rmse(ek, idx),
+                   nmse_1=nmse(e1, d1, idx), nmse_1_pooled=nmse_pooled(e1, d1, idx),
+                   nmse_k_pooled=nmse_pooled(ek, dk, idx), nmse_1_nodraw=nmse(e1n, d1, idx), rmse_1=rmse(e1, idx), nmse_k=nmse(ek, dk, idx), rmse_k=rmse(ek, idx),
                    delta_std_1=float(d1.var[idx].mean().sqrt()))
         if g.kind == "bool":
             bi = (bool_group == gi).nonzero().squeeze(1)
@@ -350,7 +360,10 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
                   std=float(gv.var[i].sqrt()))
              for i, m in enumerate(sch.meta.get("golem_margins", []))] if isinstance(g1.s2, torch.Tensor) else []
     cont = [r["nmse_1"] for r in groups if r["kind"] in ("float", "quat", "angle") and not math.isnan(r["nmse_1"])]
-    summary = dict(cont_nmse_1_mean=sum(cont) / max(len(cont), 1),
+    pooled = [r["nmse_1_pooled"] for r in groups
+              if r["kind"] in ("float", "quat", "angle") and not math.isnan(r["nmse_1_pooled"])]
+    summary = dict(cont_nmse_1_pooled=sum(pooled) / max(len(pooled), 1),
+                   cont_nmse_1_mean=sum(cont) / max(len(cont), 1),
                    cont_nmse_1_median=sorted(cont)[len(cont) // 2] if cont else nan,
                    bool_flip_recall_mean=_mean([r["flip_recall"] for r in groups if r["kind"] == "bool"]),
                    int_exact_1_mean=_mean([r["exact_1"] for r in groups if r["kind"] == "int"]))
@@ -366,6 +379,23 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
 def _mean(xs):
     xs = [x for x in xs if not math.isnan(x)]
     return sum(xs) / len(xs) if xs else float("nan")
+
+
+METRIC = "cont_nmse_1_pooled/share"  # the checkpoint / early-stop metric (stored in ckpt.pt: resume re-baselines on a change)
+
+
+def guarded_metric(model: WorldModel, rb, k: int, n_windows: int, split: str = "val", seed: int = 1) -> dict:
+    """The checkpoint metric: each dataset's mean over continuous groups of the pooled group nMSE (group MSE / group
+    variance, so a near-static dim cannot dominate as it does the per-dim mean), evaluated on that dataset's own val
+    envs with windows in proportion to its share (at least 256), and the share-weighted mean over the datasets.
+    {"value", "per_dataset": {name: summary}}; a single Replay is one dataset."""
+    parts = rb.views() if hasattr(rb, "views") else [("data", 1.0, rb)]
+    per, value = {}, 0.0
+    for name, share, view in parts:
+        sv = evaluate(model, view, k, max(256, round(n_windows * share)), split, seed, open_loop=False)["summary"]
+        per[name] = dict(share=share, **sv)
+        value += share * sv["cont_nmse_1_pooled"]
+    return dict(value=value, per_dataset=per)
 
 
 @torch.no_grad()
@@ -438,7 +468,11 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
             o.load_state_dict(ck["opts"][g])
         gen.set_state(ck["gen"].cpu())
         start, best, stale, hist, ck_hist = ck["update"] + 1, ck["best"], ck["stale"], ck["hist"], ck["ck_hist"]
-        log(f"resumed at update {start} (best val cont nMSE {best:.4g})")
+        if ck.get("metric") != METRIC:  # best was measured with another metric: not comparable, start over
+            log(f"resume: checkpoint metric was {ck.get('metric', 'cont_nmse_1_mean')}, now {METRIC}: best and "
+                f"patience re-baselined (model_best.pt is replaced at the next checkpoint)")
+            best, stale = float("inf"), 0
+        log(f"resumed at update {start} (best val {METRIC} {best:.4g})")
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     pool = ThreadPoolExecutor(1)  # gathers the next batch (CPU indexing + copy) while the GPU trains on this one
@@ -484,18 +518,25 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
             log(" ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in row.items()))
         hist.append(row)
         if cfg.ckpt_every and (u % cfg.ckpt_every == 0 or u == cfg.updates):
-            metric = evaluate(model, rb, cfg.k, cfg.ckpt_windows, open_loop=False)["summary"]["cont_nmse_1_mean"]
-            ck_hist.append(dict(update=u, val_cont_nmse_1=metric))
+            gm = guarded_metric(model, rb, cfg.k, cfg.ckpt_windows)
+            metric = gm["value"]
+            ck_hist.append(dict(update=u, metric=METRIC, val_metric=metric,
+                                per_dataset={n: {key: d[key] for key in ("cont_nmse_1_pooled", "cont_nmse_1_mean",
+                                                                         "cont_nmse_1_median")}
+                                             for n, d in gm["per_dataset"].items()}))
             if metric < best * 0.99:
                 best, stale = metric, 0
                 model.save(best_path, extra=dict(cfg=dataclasses.asdict(cfg), data_dir=data_dir, update=u))
             else:
                 stale += 1
             torch.save(dict(model=model.state_dict(), opts={g: o.state_dict() for g, o in opts.items()},
-                            gen=gen.get_state(), update=u, best=best, stale=stale, hist=hist, ck_hist=ck_hist),
+                            gen=gen.get_state(), update=u, best=best, stale=stale, hist=hist, ck_hist=ck_hist,
+                            metric=METRIC),
                        ck_path + ".tmp")
             os.replace(ck_path + ".tmp", ck_path)
-            log(f"checkpoint {u}: val cont nMSE {metric:.4g} (best {best:.4g}, {stale} without a gain)")
+            per = ", ".join(f"{n} {d['cont_nmse_1_pooled']:.4g} (per-dim mean {d['cont_nmse_1_mean']:.4g})"
+                            for n, d in gm["per_dataset"].items())
+            log(f"checkpoint {u}: val pooled nMSE {metric:.4g} (best {best:.4g}, {stale} without a gain); {per}")
             if cfg.patience and stale >= cfg.patience:
                 log(f"early stop at update {u}")
                 break
@@ -508,6 +549,8 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
                 train_s=time.time() - t0)
     model.save(os.path.join(out_dir, "model.pt"), extra=dict(cfg=dataclasses.asdict(cfg), data_dir=data_dir))
     report = evaluate(model, rb, cfg.k, cfg.eval_windows)
+    gm = guarded_metric(model, rb, cfg.k, cfg.eval_windows)
+    report["summary"].update(metric=METRIC, value=gm["value"], per_dataset=gm["per_dataset"])
     # the same 1-step metrics on TRAINING envs, per state group: train ~0 but val high = overfitting across envs;
     # both high = missing state (or not yet fitted)
     train = evaluate(model, rb, cfg.k, cfg.eval_windows // 2, "train", open_loop=False)
@@ -617,7 +660,15 @@ def write_report(report: dict, hist: list, out_dir: str, floor: dict | None = No
                "| val | " + " | ".join(_f(lv[k_]) for k_ in lt) + " |", ""]
     if "summary" in report:
         sv, st_ = report["summary"], report.get("summary_train", {})
-        md += [f"Summary (val / train): continuous groups' 1-step nMSE mean {_f(sv['cont_nmse_1_mean'])} / "
+        if "value" in sv:
+            md += [f"Checkpoint metric ({sv['metric']}: per dataset, the mean over continuous groups of the pooled "
+                   f"group nMSE = group MSE / group variance; then share-weighted): {_f(sv['value'])}.", "",
+                   "| dataset | share | pooled nMSE | per-dim mean nMSE | median nMSE |", "|---|---|---|---|---|"]
+            md += [f"| {n} | {_f(d['share'])} | {_f(d['cont_nmse_1_pooled'])} | {_f(d['cont_nmse_1_mean'])} | "
+                   f"{_f(d['cont_nmse_1_median'])} |" for n, d in sv["per_dataset"].items()]
+            md += [""]
+        md += [f"Summary (val / train): continuous groups' 1-step pooled nMSE mean {_f(sv.get('cont_nmse_1_pooled'))} / "
+               f"{_f(st_.get('cont_nmse_1_pooled'))}; per-dim nMSE mean {_f(sv['cont_nmse_1_mean'])} / "
                f"{_f(st_.get('cont_nmse_1_mean'))}, median {_f(sv['cont_nmse_1_median'])} / "
                f"{_f(st_.get('cont_nmse_1_median'))}; bool flip recall {_f(sv['bool_flip_recall_mean'])} / "
                f"{_f(st_.get('bool_flip_recall_mean'))}; int exact match {_f(sv['int_exact_1_mean'])} / "
@@ -633,13 +684,14 @@ def write_report(report: dict, hist: list, out_dir: str, floor: dict | None = No
            "With noise off every group should be ~0 at 1 step. Val high and train ~0: overfitting across envs; both "
            "high: missing state (or not fitted yet).", "",
            f"| group | kind | dims | val nMSE 1-step |{fh} val no-draw | train nMSE 1-step | val nMSE {k}-step | "
-           f"val RMSE 1-step | val RMSE {k}-step | delta std |", f"|---|---|---|---|{fs}---|---|---|---|---|---|"]
+           f"val RMSE 1-step | val RMSE {k}-step | delta std | val pooled 1-step |", f"|---|---|---|---|{fs}---|---|---|---|---|---|---|"]
     for r in cont:
         f_ = fl("state", r["group"])
         fc = f" {_f(f_)} | {ratio(r['nmse_1'], f_)} |" if floor else ""
         md.append(f"| {r['group']} | {r['kind']} | {r['size']} | {_f(r['nmse_1'])} |{fc} {_f(r.get('nmse_1_nodraw'))} | "
                   f"{_f(r.get('train_nmse_1'))} "
-                  f"| {_f(r['nmse_k'])} | {_f(r['rmse_1'])} | {_f(r['rmse_k'])} | {_f(r['delta_std_1'])} |")
+                  f"| {_f(r['nmse_k'])} | {_f(r['rmse_1'])} | {_f(r['rmse_k'])} | {_f(r['delta_std_1'])} | "
+                  f"{_f(r.get('nmse_1_pooled'))} |")
     md += ["", "## State groups: int counters (rounded)", "",
            f"| group | dims | val exact 1-step | train exact 1-step | val exact {k}-step | val RMSE 1-step | "
            f"val RMSE {k}-step | val nMSE 1-step |", "|---|---|---|---|---|---|---|---|"]

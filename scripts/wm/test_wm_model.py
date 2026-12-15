@@ -12,6 +12,7 @@
   - a short fit drives every continuous state group, reward term and obs group to near-zero 1-step error
 """
 
+import dataclasses
 import os
 import sys
 import tempfile
@@ -342,6 +343,53 @@ def test_multi_replay():
     one = rb.gather(torch.tensor([[1, 5, 3]]), 2)
     raw = rb.parts[1].gather(torch.tensor([[5, 3]]), 2)
     assert torch.equal(one["s"][..., g.start:g.start + g.size], raw["s"][..., gp.start:gp.start + gp.size])
+
+
+def test_guarded_metric_and_resume():
+    """The checkpoint metric: per dataset (MultiReplay.views, each on its own val envs) the mean over continuous groups
+    of the pooled group nMSE (= mean MSE / mean variance over the group's dims), share-weighted; a ckpt.pt saved under
+    another metric re-baselines best / patience on resume."""
+    from locomanipulation_game.wm.fit import METRIC, guarded_metric
+    from locomanipulation_game.wm.replay import MultiReplay
+    d2 = os.path.join(_TMP, "syn2")
+    if not os.path.exists(os.path.join(d2, "schema.json")):
+        synthetic.generate(d2, n_envs=64, steps=600, chunk_len=300, seed=1)
+    cfg = FitCfg(updates=4, batch=128, hidden=(64, 64), eval_every=2, eval_windows=512, norm_windows=5_000,
+                 ckpt_every=2, ckpt_windows=512, datasets=[_data() + ":3:64", d2 + ":1:64"])
+    out, logs = os.path.join(_TMP, "fit_gm"), []
+    model, rep = fit(None, out, cfg, "cpu", log=logs.append)
+    sv = rep["summary"]
+    assert sv["metric"] == METRIC and set(sv["per_dataset"]) == {"syn", "syn2"}
+    assert abs(sv["value"] - sum(d["share"] * d["cont_nmse_1_pooled"] for d in sv["per_dataset"].values())) < 1e-9
+    assert [d["share"] for d in sv["per_dataset"].values()] == [0.75, 0.25]
+    for r in rep["state"]:  # pooled = mean MSE / mean variance when every dim varies
+        if r["kind"] == "float" and r["delta_std_1"] > 1e-3:
+            assert abs(r["nmse_1_pooled"] - r["rmse_1"] ** 2 / r["delta_std_1"] ** 2) < 1e-3 * max(1.0, r["nmse_1_pooled"])
+    rb = MultiReplay([(_data(), 3.0, 64), (d2, 1.0, 64)], "cpu")
+    views = rb.views()
+    assert [(n, s_) for n, s_, _ in views] == [("syn", 0.75), ("syn2", 0.25)]
+    assert all(v.starts(4, "val").shape[0] > 0 and set(v.starts(4, "val")[:, 0].tolist()) == {0} for _, _, v in views)
+    gm = guarded_metric(model, rb, cfg.k, 512)
+    assert abs(gm["value"] - sum(d["share"] * d["cont_nmse_1_pooled"] for d in gm["per_dataset"].values())) < 1e-9
+    # a near-static dim: the per-dim mean blows up, the pooled value does not
+    from locomanipulation_game.wm.fit import _Acc
+    e, dlt = _Acc(), _Acc()
+    err = torch.stack([torch.randn(1000) * 0.5, torch.randn(1000) * 1e-3], 1)
+    ref = torch.stack([torch.randn(1000), torch.randn(1000) * 1e-5], 1)
+    e.add(err, torch.ones(1000)), dlt.add(ref, torch.ones(1000))
+    per_dim = float((e.mse / dlt.var).mean())
+    pooled = float(e.mse.sum() / dlt.var.sum())
+    assert per_dim > 1e3 and pooled < 0.3
+    # resume across a metric change: best and patience start over
+    ck = torch.load(os.path.join(out, "ckpt.pt"), weights_only=False)
+    ck.pop("metric")
+    ck["best"], ck["stale"] = 1e-9, 1
+    torch.save(ck, os.path.join(out, "ckpt.pt"))
+    logs.clear()
+    fit(None, out, dataclasses.replace(cfg, updates=6, resume=True), "cpu", log=logs.append)
+    assert any("re-baselined" in str(m) for m in logs), logs
+    ck2 = torch.load(os.path.join(out, "ckpt.pt"), weights_only=False)
+    assert ck2["metric"] == METRIC and ck2["best"] < 1e3 and ck2["best"] > 1e-9 and ck2["update"] == 6
 
 
 def test_exact_arm_target_and_feet_pass():

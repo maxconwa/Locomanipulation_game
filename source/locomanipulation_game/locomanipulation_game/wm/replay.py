@@ -220,13 +220,15 @@ class MultiReplay:
     returns (M, 3) [dataset, t, env] rows for gather(). The Replay interface the fit and evaluation use."""
 
     def __init__(self, specs: list, device="cuda", gpu_budget_gb: float = 0.0, store_half=(), keys=FIT_KEYS,
-                 val_frac: float = 0.1, seed: int = 0):
-        """specs: [(path, share, max_envs)]; max_envs 0: all."""
+                 val_frac: float = 0.1, seed: int = 0, val_only: bool = False):
+        """specs: [(path, share, max_envs)]; max_envs 0: all. val_only: load only each dataset's val envs (evaluation
+        of a saved model: a fraction of the memory)."""
         from .remap import remap_index
         self.parts, self.shares, self.index, self.paths = [], [], [], []
         for i, (path, share, max_envs) in enumerate(specs):
             env_ids, val_ids = Replay.choose_envs(Replay.n_envs_of(path), int(max_envs), val_frac, seed, of_subset=True)
-            rb = Replay.load(path, device, gpu_budget_gb, store_half, env_ids=env_ids, keys=keys)
+            rb = Replay.load(path, device, gpu_budget_gb, store_half, env_ids=val_ids if val_only else env_ids,
+                             keys=keys)
             rb.split_envs(val_ids=val_ids)
             self.parts.append(rb)
             self.shares.append(float(share))
@@ -250,6 +252,16 @@ class MultiReplay:
     def describe(self) -> str:
         return ", ".join(f"{os.path.basename(p.rstrip('/'))} {rb.n_envs} envs x {rb.size} steps, share {s:.2f}"
                          for p, rb, s in zip(self.paths, self.parts, self.shares))
+
+    def views(self) -> list:
+        """[(name, share, view)]: each dataset as a one-dataset MultiReplay in this one's layout (its own val envs)."""
+        out = []
+        for i, (path, rb, share) in enumerate(zip(self.paths, self.parts, self.shares)):
+            v = MultiReplay.__new__(MultiReplay)
+            v.parts, v.shares, v.paths, v.index = [rb], [1.0], [path], [self.index[i]]
+            v.schema, v.device, v.storage, v.size, v.n_envs = self.schema, rb.device, rb.storage, rb.size, rb.n_envs
+            out.append((os.path.basename(path.rstrip("/")), share, v))
+        return out
 
     def starts(self, k: int, split: str = "train") -> torch.Tensor:
         rows = [torch.cat([torch.full((len(st), 1), i, dtype=torch.long), st], 1)
