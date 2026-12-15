@@ -136,8 +136,11 @@ class PolicyTrainer:
 
     def update(self) -> dict:
         c, t0 = self.cfg, time.time()
-        if self.schedule is not None:  # the recipe's ramp now (the gate itself is fed by the caller: sport_check)
-            c.imagine.ramp = self.schedule.goal_ramp(self.step)
+        if self.schedule is not None:  # the recipe's ramp / stds / scale now (the gate is fed by the caller)
+            sch = self.schedule
+            c.imagine.ramp = sch.goal_ramp(self.step)
+            c.imagine.sched = {"lin_std": sch.lin_vel_std(), "ang_std": sch.ang_vel_std(),
+                               "accel_scale": sch.action_accel_scale(self.step)}
         boot = 0.0 if self.step < c.critic_warmup else 1.0
         for o in self.opt_actor.values():
             o.zero_grad(set_to_none=True)

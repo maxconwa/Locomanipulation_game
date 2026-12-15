@@ -288,3 +288,31 @@ def test_exact_dls_ramp():
     b = rb.sample(16, 4)
     gi = sch.meta["globals"].index("goal_ramp")
     assert b["glob"].shape == (16, 4, len(sch.meta["globals"])) and torch.all(b["glob"][..., gi] == 1.0)
+
+
+def test_exact_rewards():
+    """exact_rewards: on the true states the task's formulas give the recorded track_lin_vel_xy / track_ang_vel_z /
+    action_accel (the command as of t, the buffers at t+1, the stds from the recorded kernel stages, the mean action);
+    the model splices them in when given the schedule and keeps them off the reward loss."""
+    import pytest
+    from locomanipulation_game.wm.model import ExactRewards
+    from locomanipulation_game.wm.schedule import load_env_yaml
+    env_yaml = "/home/max/wm_data/ckpts/paperv2d_57600/params/env.yaml"
+    for data in (V3, "/home/max/wm_data/phase1_policy_v2"):
+        if not (os.path.exists(os.path.join(data, "chunk_0006.pt")) and os.path.exists(env_yaml)):
+            pytest.skip("needs the datasets and the PaperV2d run cfg")
+        sch = Schema.from_json(open(os.path.join(data, "schema.json")).read())
+        bv = load_env_yaml(env_yaml)["commands"]["base_velocity"]
+        c = torch.load(os.path.join(data, "chunk_0006.pt"), mmap=True, map_location="cpu")
+        live = ~c["reset"][:-1, :256]
+        s0, s1 = c["s"][:-1, :256].float()[live], c["s"][1:, :256].float()[live]
+        r, am = c["r"][:-1, :256].float()[live], c["a_mean"][:-1, :256].float()[live]
+        g = c["glob"][:-1].float().unsqueeze(1).expand(-1, 256, -1)[live]
+        gn = sch.meta["globals"]
+        sched = {"lin_std": torch.tensor(bv["lin_vel_stds"])[g[:, gn.index("lin_kernel_stage")].long()],
+                 "ang_std": torch.tensor(bv["ang_vel_stds"])[g[:, gn.index("ang_kernel_stage")].long()],
+                 "accel_scale": g[:, gn.index("action_accel_scale")]}
+        ex = ExactRewards(sch)
+        assert (ex(s0, s1, am, sched) - r[:, ex.cols]).abs().max() < 1e-4
+    m = WorldModel(sch, hidden=(64,), exact_rewards=True, lin_vel_stds=bv["lin_vel_stds"], ang_vel_stds=bv["ang_vel_stds"])
+    assert int((~m.r_keep).sum()) == 3
