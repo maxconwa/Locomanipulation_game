@@ -336,11 +336,11 @@ class WorldModel(nn.Module):
             self.exact_err = torch.isin(L.err_group, torch.tensor(gidx))
             G = {g.name: g for g in schema.state_groups}
             self.exact_cols = torch.cat([torch.arange(G[n].start, G[n].start + G[n].size) for n in names])
-        self.buffers = None
+        self.exact_buf = None
         if self.cfg["exact_buffers"]:
             from .exact_buffers import ExactBuffers
-            self.buffers = ExactBuffers(schema)
-            gidx = [i for i, g in enumerate(schema.state_groups) if g.name in self.buffers.groups]
+            self.exact_buf = ExactBuffers(schema)
+            gidx = [i for i, g in enumerate(schema.state_groups) if g.name in self.exact_buf.groups]
             self.exact_err = self.exact_err | torch.isin(L.err_group, torch.tensor(gidx))
         if self.hint_mode == "next":  # a second stage for seed_q on the steps the task solves (dls_hint=next)
             self.seed_net = mlp(self.n_in + L.n_feat + 15, (self.cfg["bool_hidden"],) * 2, 15)
@@ -439,8 +439,8 @@ class WorldModel(nn.Module):
         if hasattr(self, "seed_pos"):
             self.seed_pos = self.seed_pos.to(dev)
         self.exact_err = self.exact_err.to(dev)
-        if self.buffers is not None:
-            self.buffers.to(dev)
+        if self.exact_buf is not None:
+            self.exact_buf.to(dev)
         if hasattr(self, "exact_cols"):
             self.exact_cols = self.exact_cols.to(dev)
         if self.hint is not None and self.hint.low.device != dev:
@@ -573,8 +573,8 @@ class WorldModel(nn.Module):
             b1, q1, e1 = self.hint.exact_next(s, s_next, exact_grad)
             p1 = self.hint.posture_next(s)  # the clamp of the current seed_q (process_actions at step t)
             s_next = s_next.index_copy(-1, self.exact_cols, torch.cat([b1, q1, e1, p1], -1))
-        if self.buffers is not None:  # the reward-sample buffers: shift + the new sample from the predicted s_{t+1}
-            s_next = s_next.index_copy(-1, self.buffers.cols, self.buffers.next(s, s_next))
+        if self.exact_buf is not None:  # the reward-sample buffers: shift + the new sample from the predicted s_{t+1}
+            s_next = s_next.index_copy(-1, self.exact_buf.cols, self.exact_buf.next(s, s_next))
         ow_err = None
         if self.n_ow:  # drawn this step: the exo value is the next value
             f = (exo[..., self.ow_flags] > 0.5).to(s_next.dtype)

@@ -175,7 +175,7 @@ def test_exact_buffers():
     assert (eb.next(s0, s1) - s1[:, eb.cols]).abs().max() < 1e-4
     m = WorldModel(sch, hidden=(64,), exact_buffers=True).to(DEV)
     sx = s1.clone().requires_grad_(True)
-    out = m.buffers.next(s0, sx)
+    out = m.exact_buf.next(s0, sx)
     out.sum().backward()
     assert torch.isfinite(sx.grad).all() and sx.grad.abs().sum() > 0
     assert int(m.exact_err.sum()) == len(eb.cols)
