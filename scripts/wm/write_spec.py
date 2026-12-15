@@ -80,6 +80,7 @@ FORCE = [
     # (regex, decision, reason): state the random rollout never moved, but a policy does
     (r"\[arm_targets\]\.(goal_reached|just_reached)$", "s", "the goal's reach flags (goal_reached pays once)"),
     (r"_terms\[arm_pos\]\._frozen$", "s", "the residual's freeze latch"),
+    (r"_terms\[arm_pos\]\._settled_steps$", "s", "the freeze latch's settle counter"),
     (r"^env\.mean_actions\.(action|prev_action)$", "s",
      "the policy's last two mean actions (the legs' smoothness terms charge them: smoothness_on_mean_action)"),
     (r"_data\._body_com_pose_b\.data$", "xi", "every body's centre of mass in its link frame (per env: the payloads')"),
@@ -95,9 +96,14 @@ EXPLICIT_ENV = [
 ]
 
 EXO = {
-    "base_velocity": ["vel_command_b", "time_left", "is_standing_env", "mode"],
-    "arm_targets": ["arm_mode", "believed_b", "goal_v", "seed_q", "rest_goal", "needs_legs", "z_offset", "time_left",
-                    "held", "segment_goal", "segment_ok", "goal_age"],
+    # every s field a draw writes (ModalVelocityCommand._resample_command, then _update_command re-anchoring the pose
+    # target at the pelvis); recorded after the term's compute, so the values are s_{t+1}'s
+    "base_velocity": ["vel_command_b", "time_left", "is_standing_env", "mode", "_since_cmd", "pose_start",
+                      "pose_target"],
+    # ArmTargetsCommand._resample_command (pool rows, random IK starts, the segment-or-fresh coin, the time draw) and
+    # the goal's flags and timers it resets; believed_b / seed_q / seed_error as _update_command leaves them
+    "arm_targets": ["arm_mode", "believed_b", "goal_v", "seed_q", "seed_error", "rest_goal", "needs_legs", "z_offset",
+                    "time_left", "held", "segment_goal", "segment_ok", "goal_age", "hold_time", "goal_reached"],
 }
 
 TRANSFORMS_EXTRA = {
