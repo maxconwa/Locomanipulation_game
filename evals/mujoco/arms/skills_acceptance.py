@@ -3,9 +3,10 @@
 its residual 0 (the base controller alone), the goals reactive (each held until GoalJudge's verdict or its timeout:
 how the skills wait in deployment) and at the recorded holds (the skills' pace), the solve's limits the export's.
 
-Reached is GoalJudge's (each grasp frame within 15 mm / 0.1 rad for 0.5 s) over every replayed goal. The bar (the
-alignment session's, 12-13): free, residual on, reactive > 91% and holds > 53%, the base controller's at margin 0.03
-on agent_1000032.
+Reached is GoalJudge's (each grasp frame within 15 mm / 0.1 rad for 0.5 s) over every replayed goal. The bar (12-15,
+Max: the arms judged with time): free, residual on, reactive > 91% and no fall in either residual-on replay. Holds
+(the recorded upper_ik pace) is reported as speed and does not gate (12-13's bar also asked holds > 53%). Both
+timings keep the residual-0 column beside the residual-on one (the paper's comparison).
 
     python -m evals.mujoco.arms.skills_acceptance --checkpoint <run>/checkpoints/agent_<N>.pt
     python -m evals.mujoco.arms.skills_acceptance --run <run> --every 50000      # every checkpoint near a multiple
@@ -30,7 +31,8 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-BAR = {"reactive": 0.91, "holds": 0.53}
+BAR = {"reactive": 0.91}
+"""The bar: residual on, reactive above this, and no falls in the residual-on replays (reactive and holds)."""
 GOALS = "/tmp/claude-1000/align/skill_goals.npz"
 
 
@@ -67,7 +69,6 @@ def score(checkpoint: Path, a) -> dict:
     import torch
     row = {"checkpoint": str(checkpoint), "step": step_of(checkpoint), "goals": a.goals, "seq": a.seq, "drive": a.drive,
            "torch": torch.__version__}
-    passed = True
     for timing in ("reactive", "holds"):
         r = replay(checkpoint, timing, a)
         for residual, (hit, n, falls) in r["rates"].items():
@@ -75,9 +76,13 @@ def score(checkpoint: Path, a) -> dict:
             row[f"{timing}_{residual}_n"] = n
             row[f"{timing}_{residual}_falls"] = falls
         row[f"{timing}_json"] = r["json"]
-        passed &= row[f"{timing}_on"] > BAR[timing]
-    row["pass"] = passed
+    row["pass"] = passes(row)
     return row
+
+
+def passes(row: dict) -> bool:
+    """The bar (module doc) on a scored row: residual on, reactive > BAR['reactive'] and no fall."""
+    return row["reactive_on"] > BAR["reactive"] and row["reactive_on_falls"] + row["holds_on_falls"] == 0
 
 
 def stem(drive: str) -> str:
@@ -94,16 +99,18 @@ def write(run_dir: Path, row: dict):
         md.write_text(
             "# Skills-v0 acceptance: real skills replay, free-standing, GoalJudge 15 mm / 0.1 rad"
             + (", the hip-roll drive model" if row["drive"] == "on" else "") + "\n\n"
-            f"Bar: residual on, reactive > {100 * BAR['reactive']:.0f}% and holds > {100 * BAR['holds']:.0f}%. "
-            "Residual 0: the base controller alone (the reference).\n\n"
-            "| step | reactive on | reactive 0 | holds on | holds 0 | falls (on) | pass |\n|---|---|---|---|---|---|---|\n")
+            f"Bar: residual on, reactive > {100 * BAR['reactive']:.0f}% and 0 falls. Speed (the recorded holds' pace) is "
+            "reported, not gating. Residual 0: the base controller alone (the reference).\n\n"
+            "| step | reactive on | reactive 0 | speed on | speed 0 | falls (on: reactive / speed) | pass |\n"
+            "|---|---|---|---|---|---|---|\n")
     pct = lambda v: f"{100 * v:.1f}%"  # noqa: E731
     with open(md, "a") as f:
         f.write(f"| {row['step']} | {pct(row['reactive_on'])} | {pct(row['reactive_0'])} | {pct(row['holds_on'])} | "
                 f"{pct(row['holds_0'])} | {row['reactive_on_falls']} / {row['holds_on_falls']} | "
                 f"{'PASS' if row['pass'] else 'fail'} |\n")
     print(f"[acceptance] step {row['step']}: reactive {pct(row['reactive_on'])} (base {pct(row['reactive_0'])}), "
-          f"holds {pct(row['holds_on'])} (base {pct(row['holds_0'])}): {'PASS' if row['pass'] else 'fail'}"
+          f"speed {pct(row['holds_on'])} (base {pct(row['holds_0'])}), falls {row['reactive_on_falls']} / "
+          f"{row['holds_on_falls']}: {'PASS' if row['pass'] else 'fail'}"
           f" -> {md}", flush=True)
 
 
