@@ -145,22 +145,43 @@ class RandomPolicy:
 
 
 class CheckpointPolicy:
-    """A PPO checkpoint's two LSTM actors (recurrent.RecurrentMAPPO through MarlRunner, as play.py loads them):
-    sampled actions, or their means with deterministic. Steps the skrl-wrapped env's obs; rnn_state() is the LSTM
-    state each actor used for the step (before act), first layer."""
+    """A PPO checkpoint's two LSTM actors (recurrent.RecurrentMAPPO through MarlRunner, as play.py loads them), acting
+    on their mean actions plus per-env Gaussian noise: det_share of the envs deterministic (XSoma's half), the others
+    with a std drawn uniform in noise_range (action units) at each reset. deterministic=False and noise_range None:
+    the policy's own samples. Steps the skrl-wrapped env's obs; rnn_state() is the LSTM state each actor used for the
+    step (before act), first layer. The learner sends the means to the env itself (smoothness_on_mean_action)."""
 
-    def __init__(self, runner, wrapped_env, deterministic: bool = False):
+    def __init__(self, runner, wrapped_env, deterministic: bool = False, det_share: float = 0.0,
+                 noise_range: tuple[float, float] | None = None, generator: torch.Generator | None = None, env=None):
         self.runner, self.wrapped, self.deterministic = runner, wrapped_env, deterministic
         self.agent = runner.agent
         self.agents = list(wrapped_env.possible_agents)
+        self.det_share, self.noise_range, self.g = det_share, noise_range, generator
         self._rnn_before = None
+        env = env if env is not None else wrapped_env.unwrapped  # the Isaac Lab env
+        self.n, self.device = env.num_envs, env.device
+        self.std = torch.zeros(self.n, 1, device=self.device)
+        if noise_range is not None:
+            self.on_noise(torch.ones(self.n, dtype=torch.bool, device=self.device))
+
+    def on_noise(self, mask):
+        ids = mask.nonzero(as_tuple=True)[0]
+        if self.noise_range is None or len(ids) == 0:
+            return
+        lo, hi = self.noise_range
+        u = torch.rand(len(ids), 1, device=self.device, generator=self.g)
+        det = torch.rand(len(ids), 1, device=self.device, generator=self.g) < self.det_share
+        self.std[ids] = torch.where(det, torch.zeros_like(u), lo + (hi - lo) * u)
 
     def __call__(self, obs) -> dict[str, torch.Tensor]:
         self._rnn_before = {uid: [s.clone() for s in self.agent._rnn_states[uid]] for uid in self.agents}
         with torch.inference_mode():
             actions, outputs = self.agent.act(obs, self.wrapped.state(), timestep=0, timesteps=0)
-        if self.deterministic:
+        if self.deterministic or self.noise_range is not None:
             actions = {a: outputs[a].get("mean_actions", actions[a]) for a in self.agents}
+        if self.noise_range is not None:
+            actions = {a: v + self.std * torch.randn(v.shape, device=v.device, generator=self.g)
+                       for a, v in actions.items()}
         return {a: v.clone() for a, v in actions.items()}
 
     def rnn_state(self) -> dict[str, torch.Tensor]:
@@ -172,6 +193,7 @@ class CheckpointPolicy:
 
     def on_done(self, done):
         self.agent.reset_rnn(done)
+        self.on_noise(done)
 
 
 """

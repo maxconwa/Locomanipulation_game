@@ -41,6 +41,11 @@ parser.add_argument("--gap", type=int, default=60, help="Steps between rounds.")
 parser.add_argument("--pairs", type=int, default=16, help="Sources per kind and round.")
 parser.add_argument("--seed", type=int, default=3)
 parser.add_argument("--out", default="/home/max/wm_data/roundtrip")
+parser.add_argument("--mix", choices=["kinds", "random"], default="kinds",
+                    help="Sources per kind of env, or uniformly among the envs (the rollout's own state mix).")
+parser.add_argument("--dump", default=None, help="Also save the raw s, o, r of every compared pair (floor_nmse.py).")
+parser.add_argument("--std_max", type=float, default=0.25)
+parser.add_argument("--calm_share", type=float, default=0.0)
 parser.add_argument("--integral_off", action="store_true",
                     help="The arms' pose-error integral off (test only): its Jacobian is stale right after a write.")
 AppLauncher.add_app_launcher_args(parser)
@@ -223,7 +228,9 @@ def main():
     rec = WMRecorder(env, xi_mode="raw")
     schema = rec.schema
     gen = torch.Generator(device=env.device).manual_seed(args_cli.seed)
-    policy = RandomPolicy(env, std_min=0.02, std_max=0.25, rho=0.8, generator=gen)
+    policy = RandomPolicy(env, std_min=0.02, std_max=args_cli.std_max, rho=0.8, generator=gen,
+                          rho_max=0.95 if args_cli.mix == "random" else None, calm_share=args_cli.calm_share,
+                          calm_max=0.08)
     # per-dim one-step delta std of s, o and r over the warm-up (non-reset envs): the normaliser
     ds = {k: [0.0, 0.0] for k in ("s", "o", "r")}
     count, prev = 0, None
@@ -265,6 +272,7 @@ def main():
                 a["raw"] = max(a["raw"], float(diff[:, sl].max()))
 
     H = args_cli.horizon
+    dumps = {}
     steps_to_report = sorted({0, H - 1})
     for rnd in range(args_cli.rounds):
         for _ in range(args_cli.gap):
@@ -272,6 +280,8 @@ def main():
             policy.on_done(rec.last["reset"])
         snap = snapshot(env)
         kinds_at_snapshot = kinds(env)
+        if args_cli.mix == "random":
+            kinds_at_snapshot = {"random": env.support_share() <= 0.0}
         actions = [policy(obs) for _ in range(H)]
         pol_state = {a: (policy.prev[a].clone(), policy.std[a].clone()) for a in policy.agents}
         ref = run(env, rec, actions)
@@ -339,6 +349,20 @@ def main():
                        | out["reset"][: step + 1, d_i] | out["flag"][: step + 1, d_i]).any(0)
                 compare("floor_x", kind, {k: out[k][:, d2_i] for k in ("s", "o", "r")},
                         {k: out[k][:, d_i] for k in ("s", "o", "r")}, step, ~bad)
+        if args_cli.dump:  # raw pairs: baseline over every eligible env, floor_x and copy over the sources
+            elig = torch.nonzero(env.support_share() <= 0.0).squeeze(1)
+            for step in steps_to_report:
+                sets = {"baseline": (ref, base, elig, elig),
+                        "floor_x": (outs["copy_all"], outs["copy_all"], dst2, dst),
+                        "copy": (outs["copy"], outs["copy"], src, dst)}
+                for mode, (oa, ob, ia, ib) in sets.items():
+                    bad = (oa["reset"][: step + 1, ia] | oa["flag"][: step + 1, ia]
+                           | ob["reset"][: step + 1, ib] | ob["flag"][: step + 1, ib]).any(0)
+                    ok = ~bad
+                    d = dumps.setdefault((mode, step + 1), {})
+                    for key in ("s", "o", "r"):
+                        d.setdefault(key + "_a", []).append(oa[key][step, ia][ok].cpu())
+                        d.setdefault(key + "_b", []).append(ob[key][step, ib][ok].cpu())
         # continue the rollout from the reference pass's end state: restore and replay the reference
         restore(env, snap)
         for a in actions:
@@ -351,6 +375,11 @@ def main():
 
     # table: per group, step 1 and step H, baseline / copy / copy_all, the worst kind
     os.makedirs(args_cli.out, exist_ok=True)
+    if args_cli.dump:
+        torch.save({f"{m}@{k}": {key: torch.cat(v) for key, v in d.items()} for (m, k), d in dumps.items()},
+                   args_cli.dump)
+        print(f"[WM] pairs dumped to {args_cli.dump}: " + ", ".join(
+            f"{m}@{k} {sum(len(x) for x in d['s_a'])}" for (m, k), d in dumps.items()), flush=True)
     rows = []
     for key in ("s", "o", "r"):
         for name, _, size in groups[key]:
