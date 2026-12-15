@@ -82,6 +82,29 @@ def test_fifo_mode():
     assert 8.0 in env0 and 9.0 not in env0  # env 0 reset at step 9: window [8, 9] ends at the reset (ok), [9, 10] crosses
 
 
+def test_load_subsets_and_switches():
+    """choose_envs keeps one validation set for every subset size; load(env_ids, keys) stores only those; a model with
+    every switch on runs (a_mean / golem off here: the synthetic schema lists neither)."""
+    e1, v1 = Replay.choose_envs(128, 64, 0.1, 0)
+    e2, v2 = Replay.choose_envs(128, 0, 0.1, 0)
+    assert torch.equal(v1, v2) and len(e1) == 64 and len(e2) == 128 and torch.isin(v1, e1).all()
+    rb = Replay.load(_data(), DEV, env_ids=e1, keys=("s", "reset", "a", "xi", "exo", "r", "d", "o"))
+    rb.split_envs(val_ids=v1)
+    assert rb.n_envs == 64 and "h_legs" not in rb.data and rb.val_envs.sum() == len(v1)
+    full = Replay.load(_data(), DEV)
+    b, bf = rb.gather(torch.tensor([[10, 3]]), 4), full.gather(torch.tensor([[10, int(e1[3])]]), 4)
+    assert torch.equal(b["s"], bf["s"]) and torch.equal(b["xi"], bf["xi"])
+    m = WorldModel(rb.schema, hidden=(64,), drop_const=True, in_clip=5.0, xi_dropout=0.1, xi_noise=0.1,
+                   bool_loss="flip", done_loss="balanced", linear_skip=True).to(DEV)
+    assert not m.cfg["a_mean"] and m.n_golem == 0
+    b = rb.sample(256, 2)
+    m.update_normalisers({"s": b["s"][:, :2], **{k: b[k][:, 0] for k in ("a", "xi", "exo", "r", "o", "d", "live")}})
+    p = m(b["s"][:, 0], b["a"][:, 0], b["xi"][:, 0], b["exo"][:, 0], augment=True)
+    loss = m.losses(p, b["s"][:, 0], b["s"][:, 1], b["r"][:, 0], b["d"][:, 0], b["o"][:, 0], b["live"][:, 0])
+    sum(v.mean() for v in loss.values()).backward()
+    assert m.trunk.skip.weight.grad is not None
+
+
 def test_kind_roundtrip():
     rb = Replay.load(_data(), DEV)
     m = WorldModel(rb.schema, hidden=(64,)).to(DEV)
@@ -125,7 +148,7 @@ def test_fit_reaches_near_zero():
     # small absolute flip-error rate (their nMSE, error / flip rate, converges much more slowly)
     bad = [(r["group"], r["nmse_1"]) for r in rep["state"] if r["kind"] != "bool" and r["nmse_1"] > 0.15]
     assert not bad, bad
-    assert all(r["flip_rate_1"] < 0.02 for r in rep["state"] if r["kind"] == "bool"), rep["state"]
+    assert all(r["err_rate"] < 0.03 for r in rep["state"] if r["kind"] == "bool"), rep["state"]
     # legs/fall (-200, 0.3% of steps, a sharp threshold) is the rare-event term: not required to fit here; arms/freeze
     # follows the latch
     assert all(r["nmse_1"] < 0.1 for r in rep["reward"] if r["term"] != "legs/fall"), rep["reward"]

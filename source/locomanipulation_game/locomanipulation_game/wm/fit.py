@@ -5,16 +5,20 @@ xi, exo); the sum over the k steps of the state loss + per-term reward + termina
 The trunk, the bool stage and the heads have separate Adam optimisers and separate grad-norm clips, and (detach_heads) the head losses
 do not reach the trunk: a rare large reward term cannot starve the dynamics (the November pitfall).
 
-Report (evaluate / write_report), on a validation split held out BY ENV:
-  state groups  1-step (teacher forced, every step of the window) and k-step (open loop, s_k from s_0) error per group:
-                nMSE = MSE / per-dim variance of the target delta (1-step delta resp. k-step delta, in the model's error
-                space: wrapped angles, quaternion rotation vectors, bool flips), averaged over the group's non-constant
-                dims, and raw RMSE. Constant-delta dims (e.g. a step counter: always +1) have no nMSE.
-                With noise off, every group of a deterministic system should reach ~0 one-step nMSE: a group that does
-                not points at MISSING STATE (the table is sorted worst first).
-  reward terms  1-step and k-step nMSE (MSE / variance of the term) and raw RMSE
-  done terms    BCE, accuracy, AUC, positive rate (1-step)
+Report (evaluate / write_report), on a validation split held out BY ENV (a fixed 10% of ALL the dataset's envs, so
+runs on different env subsets compare on the same envs), with the train split's 1-step numbers beside it:
+  continuous state groups (float, quat, angle)  1-step (teacher forced, every step of the window) and k-step (open loop,
+                s_k from s_0) nMSE = MSE / per-dim variance of the target delta (1-step resp. k-step delta, in the
+                model's error space: wrapped angles, quaternion rotation vectors), averaged over the group's
+                non-constant dims, and raw RMSE. With noise off every group of a deterministic system should reach ~0
+                one-step nMSE: val high with train ~0 is overfitting across envs, both high points at MISSING STATE.
+  int counters  exact-match rate after rounding, RMSE
+  bools         AUC, precision / recall of 1, flip recall (true flips predicted) and flip precision, error rate
+  reward terms  1-step and k-step nMSE (MSE / variance of the term; n/a where the split has none) and raw RMSE
+  done terms    BCE, accuracy, AUC, precision, recall, positive rate (1-step)
   obs groups    1-step and k-step nMSE and RMSE
+  loss          the window loss parts on fixed train and val batches; a summary (mean / median continuous nMSE, mean
+                flip recall, mean int exact match) for comparing settings
 """
 
 from __future__ import annotations
@@ -24,11 +28,12 @@ import json
 import math
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
 from .model import WorldModel
-from .replay import Replay
+from .replay import FIT_KEYS, Replay
 
 
 @dataclasses.dataclass
@@ -42,7 +47,7 @@ class FitCfg:
     updates: int = 300
     clip: float = 1.0                # grad-norm clip, applied separately to the trunk and the heads
     detach_heads: bool = True        # head losses do not reach the trunk
-    weights: dict = dataclasses.field(default_factory=lambda: dict(state=1.0, reward=1.0, done=1.0, obs=1.0))
+    weights: dict = dataclasses.field(default_factory=lambda: dict(state=1.0, reward=1.0, done=1.0, obs=1.0, golem=1.0))
     hidden: tuple = (2048, 2048, 2048)
     bf16: bool = False
     compile: bool = False
@@ -52,8 +57,30 @@ class FitCfg:
     eval_every: int = 50             # updates between validation losses in the log
     gpu_budget_gb: float = 4.0       # replay storage on the GPU only below this
     store_half: tuple = ()           # replay keys kept in bf16 (e.g. "o", "h_legs", ...) to halve their memory
-    max_envs: int = 0                # > 0: load only the dataset's first max_envs envs (RAM)
+    floor: str = "/home/max/wm_data/roundtrip_v5/floor_nmse.json"  # the PhysX round-trip floor for the report, if present
+    max_envs: int = 0                # > 0: load only max_envs envs (the fixed val envs + the first training envs)
+    lr_schedule: str = "const"       # "const" | "cosine": linear warm-up over warmup updates, then cosine to lr_final x lr
+    warmup: int = 0
+    lr_final: float = 0.03           # (SuperMimic decays to 0.03x)
+    weight_decay: float = 0.0        # > 0: AdamW with this decoupled weight decay (all groups)
+    model: dict = dataclasses.field(default_factory=dict)  # WorldModel switches (WorldModel.DEFAULTS), e.g.
+    #                                  dict(drop_const=True, in_clip=5.0, xi_noise=0.1, bool_loss="flip")
     seed: int = 0
+
+
+def _at(b: dict, key: str, j: int):
+    """Step j of an optional window key (None if the data has no such key)."""
+    return b[key][:, j] if key in b else None
+
+
+def lr_scale(cfg: "FitCfg", u: int) -> float:
+    """The learning-rate factor at update u (1-based)."""
+    if cfg.warmup and u <= cfg.warmup:
+        return u / cfg.warmup
+    if cfg.lr_schedule != "cosine":
+        return 1.0
+    x = (u - cfg.warmup) / max(cfg.updates - cfg.warmup, 1)
+    return cfg.lr_final + (1 - cfg.lr_final) * 0.5 * (1 + math.cos(math.pi * min(x, 1.0)))
 
 
 def window_loss(model: WorldModel, b: dict, k: int, detach_heads: bool, weights: dict):
@@ -63,8 +90,10 @@ def window_loss(model: WorldModel, b: dict, k: int, detach_heads: bool, weights:
     is_bool[model.layout.bool] = True
     parts = {key: 0.0 for key in weights}
     for j in range(k):
-        p = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], detach_heads=detach_heads)
-        lj = model.losses(p, s_hat, b["s"][:, j + 1], b["r"][:, j], b["d"][:, j], b["o"][:, j], b["live"][:, j])
+        p = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), detach_heads=detach_heads,
+                  augment=True)
+        lj = model.losses(p, s_hat, b["s"][:, j + 1], b["r"][:, j], b["d"][:, j], b["o"][:, j], b["live"][:, j],
+                          _at(b, "golem", j))
         for key in parts:
             parts[key] = parts[key] + lj[key].mean()
         # the bools feed the next step as hard values WITHOUT their straight-through gradient: otherwise the later
@@ -80,7 +109,8 @@ def fit_normalisers(model: WorldModel, rb: Replay, n: int, gen: torch.Generator)
     for i in range(0, n, 16384):
         b = rb.sample(min(16384, n - i), 1, "train", gen)
         model.update_normalisers({"s": b["s"], "a": b["a"][:, 0], "xi": b["xi"][:, 0], "exo": b["exo"][:, 0],
-                                  "r": b["r"][:, 0], "o": b["o"][:, 0], "live": b["live"][:, 0]})
+                                  "r": b["r"][:, 0], "o": b["o"][:, 0], "d": b["d"][:, 0], "live": b["live"][:, 0],
+                                  **{k: b[k][:, 0] for k in ("a_mean", "golem") if k in b}})
 
 
 class _Acc:
@@ -115,24 +145,44 @@ def _auc(logit, label):
     return float((ranks[label > 0.5].sum() - pos * (pos + 1) / 2) / (pos * neg))
 
 
+def _bool_stats(prob, target, current) -> dict:
+    """Bool next-value metrics over the flattened elements: AUC, precision / recall of 1, and of the flips (the
+    steps where the value changes: how many true flips were predicted, how many predicted flips were true)."""
+    pred = (prob > 0.5).float()
+    tp = float((pred * target).sum())
+    flip_t, flip_p = (target != current), (pred != current)
+    n_ft, n_fp = int(flip_t.sum()), int(flip_p.sum())
+    return dict(auc=_auc(prob, target), precision=tp / max(float(pred.sum()), 1) if pred.sum() else float("nan"),
+                recall=tp / float(target.sum()) if target.sum() else float("nan"),
+                flip_recall=float((flip_t & flip_p).sum()) / n_ft if n_ft else float("nan"),
+                flip_precision=float((flip_t & flip_p).sum()) / n_fp if n_fp else float("nan"),
+                n_flips=n_ft, err_rate=float((pred != target).float().mean()))
+
+
 @torch.no_grad()
-def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str = "val", seed: int = 1) -> dict:
+def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str = "val", seed: int = 1,
+             open_loop: bool = True) -> dict:
     """The validation report as a dict (see the module docstring)."""
     model.eval()
     L, sch = model.layout, model.schema
     gen = torch.Generator().manual_seed(seed)
     st = rb.starts(k, split)
     st = st[torch.randperm(len(st), generator=gen)[:n_windows]]
-    e1, d1, ek, dk = _Acc(), _Acc(), _Acc(), _Acc()
-    r1, rk, rv, o1, ok, ov = _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc()
-    logits, labels = [], []
+    e1, d1, ek, dk, x1, xk = _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc()
+    r1, rk, rv, o1, ok, ov, g1, gv = _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc(), _Acc()
+    logits, labels, bprob, btgt, bcur = [], [], [], [], []
     for i in range(0, len(st), 2048):
         b = rb.gather(st[i:i + 2048], k)
         s_hat = b["s"][:, 0]
         for j in range(k):
             s0, s1, live = b["s"][:, j], b["s"][:, j + 1], b["live"][:, j]
-            tf = model(s0, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], round_int=True)  # teacher forced
-            e1.add(L.diff(s1, tf["s_next"]), live)
+            tf = model(s0, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), round_int=True)  # teacher forced
+            if "golem" in tf and "golem" in b:
+                g1.add(tf["golem"] - b["golem"][:, j].clamp(-5, 5))
+                gv.add(b["golem"][:, j].clamp(-5, 5))
+            err = L.diff(s1, tf["s_next"])
+            e1.add(err, live)
+            x1.add((err.abs() < 0.5).float(), live)  # exact match (for the rounded int counters)
             d1.add(L.diff(s0, s1), live)
             r1.add(tf["r"] - b["r"][:, j])
             rv.add(b["r"][:, j])
@@ -140,48 +190,103 @@ def evaluate(model: WorldModel, rb: Replay, k: int, n_windows: int, split: str =
             ov.add(b["o"][:, j], live)
             logits.append(tf["done"])
             labels.append(b["d"][:, j][:, model.done_idx])
-            ol = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], round_int=True)  # open loop
-            s_hat = ol["s_next"]
-        live_k = b["live"][:, k - 1]
-        ek.add(L.diff(b["s"][:, k], s_hat), live_k)
-        dk.add(L.diff(b["s"][:, 0], b["s"][:, k]), live_k)
-        rk.add(ol["r"] - b["r"][:, k - 1])
-        ok.add(ol["o"] - b["o"][:, k - 1], live_k)
+            m = live > 0
+            bprob.append(torch.sigmoid(tf["logit"])[m])
+            btgt.append(s1[..., L.bool][m])
+            bcur.append(s0[..., L.bool][m])
+            if open_loop:
+                ol = model(s_hat, b["a"][:, j], b["xi"][:, j], b["exo"][:, j], _at(b, "a_mean", j), round_int=True)
+                s_hat = ol["s_next"]
+        if open_loop:
+            live_k = b["live"][:, k - 1]
+            errk = L.diff(b["s"][:, k], s_hat)
+            ek.add(errk, live_k)
+            xk.add((errk.abs() < 0.5).float(), live_k)
+            dk.add(L.diff(b["s"][:, 0], b["s"][:, k]), live_k)
+            rk.add(ol["r"] - b["r"][:, k - 1])
+            ok.add(ol["o"] - b["o"][:, k - 1], live_k)
     model.train()
+    nan = float("nan")
 
-    def nmse(mse, var, idx):
+    def nmse(acc, ref, idx):  # MSE of acc / variance of ref
+        if not isinstance(acc.s2, torch.Tensor):
+            return nan
+        var = ref.var
         keep = var[idx] > 1e-12
-        return float((mse[idx][keep] / var[idx][keep]).mean()) if keep.any() else float("nan")
+        return float((acc.mse[idx][keep] / var[idx][keep]).mean()) if keep.any() else nan
 
+    def rmse(acc, idx):
+        return float(acc.mse[idx].mean().sqrt()) if isinstance(acc.s2, torch.Tensor) else nan
+
+    bprob, btgt, bcur = torch.cat(bprob), torch.cat(btgt), torch.cat(bcur)
+    bool_group = L.err_group[L.n_out:]
     groups = []
     for gi, g in enumerate(sch.state_groups):
         idx = (L.err_group == gi).nonzero().squeeze(1).to(e1.mse.device)
         row = dict(group=g.name, kind=g.kind, size=g.size, source=g.source,
-                   nmse_1=nmse(e1.mse, d1.var, idx), rmse_1=float(e1.mse[idx].mean().sqrt()),
-                   nmse_k=nmse(ek.mse, dk.var, idx), rmse_k=float(ek.mse[idx].mean().sqrt()),
+                   nmse_1=nmse(e1, d1, idx), rmse_1=rmse(e1, idx), nmse_k=nmse(ek, dk, idx), rmse_k=rmse(ek, idx),
                    delta_std_1=float(d1.var[idx].mean().sqrt()))
         if g.kind == "bool":
-            row["flip_rate_1"], row["flip_rate_k"] = float(e1.mse[idx].mean()), float(ek.mse[idx].mean())
+            bi = (bool_group == gi).nonzero().squeeze(1)
+            row.update(_bool_stats(bprob[:, bi].flatten(), btgt[:, bi].flatten(), bcur[:, bi].flatten()))
+        if g.kind == "int":
+            row["exact_1"] = float((x1.s[idx] / max(float(x1.n), 1)).mean())
+            row["exact_k"] = float((xk.s[idx] / max(float(xk.n), 1)).mean()) if open_loop else nan
         groups.append(row)
-    rewards = [dict(term=t, weight=sch.reward_weights.get(t), nmse_1=float(r1.mse[i] / rv.var[i].clamp_min(1e-12)),
-                    rmse_1=float(r1.mse[i].sqrt()), nmse_k=float(rk.mse[i] / rv.var[i].clamp_min(1e-12)),
-                    rmse_k=float(rk.mse[i].sqrt()), std=float(rv.var[i].sqrt()))
-               for i, t in enumerate(sch.reward_terms)]
+    rewards = []
+    for i, t in enumerate(sch.reward_terms):
+        w = abs(sch.reward_weights.get(t) or 0.0)
+        flat = float(rv.var[i].sqrt()) < max(0.01 * w, 1e-6)  # no variance in this split: nMSE is meaningless
+        rewards.append(dict(term=t, weight=sch.reward_weights.get(t), no_var=flat,
+                            nmse_1=nan if flat else float(r1.mse[i] / rv.var[i]), rmse_1=float(r1.mse[i].sqrt()),
+                            nmse_k=nan if flat or not open_loop else float(rk.mse[i] / rv.var[i]),
+                            rmse_k=float(rk.mse[i].sqrt()) if open_loop else nan, std=float(rv.var[i].sqrt())))
     lg, lb = torch.cat(logits).float(), torch.cat(labels).float()
     dones = []
     for i, name in enumerate(model.done_names):
         bce = float(torch.nn.functional.binary_cross_entropy_with_logits(lg[:, i], lb[:, i]))
-        dones.append(dict(term=name, bce=bce, acc=float(((lg[:, i] > 0).float() == lb[:, i]).float().mean()),
-                          auc=_auc(lg[:, i], lb[:, i]), pos_rate=float(lb[:, i].mean()),
-                          n_pos=int(lb[:, i].sum())))
+        pr = (lg[:, i] > 0).float()
+        dones.append(dict(term=name, bce=bce, acc=float((pr == lb[:, i]).float().mean()),
+                          auc=_auc(lg[:, i], lb[:, i]), pos_rate=float(lb[:, i].mean()), n_pos=int(lb[:, i].sum()),
+                          precision=float((pr * lb[:, i]).sum() / pr.sum()) if pr.sum() else nan,
+                          recall=float((pr * lb[:, i]).sum() / lb[:, i].sum()) if lb[:, i].sum() else nan))
     obs = []
     for name, (start, size) in model.obs_slices:
         idx = torch.arange(start, start + size, device=o1.mse.device)
-        obs.append(dict(group=name, size=size, nmse_1=nmse(o1.mse, ov.var, idx), rmse_1=float(o1.mse[idx].mean().sqrt()),
-                        nmse_k=nmse(ok.mse, ov.var, idx), rmse_k=float(ok.mse[idx].mean().sqrt())))
-    key = lambda r: -r["nmse_1"] if not math.isnan(r["nmse_1"]) else 0.0  # noqa: E731
-    return dict(k=k, split=split, n_windows=len(st), state=sorted(groups, key=key), reward=sorted(rewards, key=key),
-                done=dones, obs=obs)
+        obs.append(dict(group=name, size=size, nmse_1=nmse(o1, ov, idx), rmse_1=rmse(o1, idx),
+                        nmse_k=nmse(ok, ov, idx), rmse_k=rmse(ok, idx)))
+    golem = [dict(margin=m, nmse_1=float(g1.mse[i] / gv.var[i].clamp_min(1e-12)), rmse_1=float(g1.mse[i].sqrt()),
+                  std=float(gv.var[i].sqrt()))
+             for i, m in enumerate(sch.meta.get("golem_margins", []))] if isinstance(g1.s2, torch.Tensor) else []
+    cont = [r["nmse_1"] for r in groups if r["kind"] in ("float", "quat", "angle") and not math.isnan(r["nmse_1"])]
+    summary = dict(cont_nmse_1_mean=sum(cont) / max(len(cont), 1),
+                   cont_nmse_1_median=sorted(cont)[len(cont) // 2] if cont else nan,
+                   bool_flip_recall_mean=_mean([r["flip_recall"] for r in groups if r["kind"] == "bool"]),
+                   int_exact_1_mean=_mean([r["exact_1"] for r in groups if r["kind"] == "int"]))
+
+    def key(r):  # worst first; bools by flip recall, rewards without variance by RMSE at the end
+        if r.get("kind") == "bool":
+            return -(1 - r["flip_recall"]) if not math.isnan(r["flip_recall"]) else 0.0
+        return -r["nmse_1"] if not math.isnan(r["nmse_1"]) else 1.0 - r.get("rmse_1", 0.0) * 1e-9
+    return dict(k=k, split=split, n_windows=len(st), summary=summary, state=sorted(groups, key=key),
+                reward=sorted(rewards, key=key), done=dones, obs=obs, golem=golem)
+
+
+def _mean(xs):
+    xs = [x for x in xs if not math.isnan(x)]
+    return sum(xs) / len(xs) if xs else float("nan")
+
+
+@torch.no_grad()
+def mean_loss(model: WorldModel, rb: Replay, cfg: "FitCfg", split: str, n_batches: int = 8, seed: int = 2) -> dict:
+    """The window loss parts averaged over n_batches fixed batches of a split (no augmentation)."""
+    gen = torch.Generator().manual_seed(seed)
+    acc = {}
+    for _ in range(n_batches):
+        _, parts = window_loss(model, rb.sample(cfg.batch, cfg.k, split, gen), cfg.k, False, cfg.weights)
+        for key, v in parts.items():
+            acc[key] = acc.get(key, 0.0) + float(v) / n_batches
+    return acc
 
 
 def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Replay | None = None, log=print):
@@ -190,23 +295,37 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
     os.makedirs(out_dir, exist_ok=True)
     torch.manual_seed(cfg.seed)
     gen = torch.Generator().manual_seed(cfg.seed)
-    rb = rb or Replay.load(data_dir, device, cfg.gpu_budget_gb, tuple(cfg.store_half), max_envs=cfg.max_envs)
-    rb.split_envs(cfg.val_frac, cfg.seed)
+    val_gen = torch.Generator().manual_seed(cfg.seed + 1)  # (gen is used by the prefetch thread)
+    if rb is None:  # the validation envs are a fixed val_frac of ALL the dataset's envs, whatever max_envs
+        env_ids, val_ids = Replay.choose_envs(Replay.n_envs_of(data_dir), cfg.max_envs, cfg.val_frac, cfg.seed)
+        rb = Replay.load(data_dir, device, cfg.gpu_budget_gb, tuple(cfg.store_half), env_ids=env_ids, keys=FIT_KEYS)
+        rb.split_envs(val_ids=val_ids)
+    else:
+        rb.split_envs(cfg.val_frac, cfg.seed)
     log(f"replay: {rb.size} steps x {rb.n_envs} envs, {rb.nbytes / 2**30:.2f} GB on {rb.storage}, "
         f"{len(rb.starts(cfg.k, 'train'))} train / {len(rb.starts(cfg.k, 'val'))} val windows")
-    model = WorldModel(rb.schema, hidden=tuple(cfg.hidden), bf16=cfg.bf16).to(device)
+    model = WorldModel(rb.schema, hidden=tuple(cfg.hidden), bf16=cfg.bf16, **cfg.model).to(device)
     fit_normalisers(model, rb, cfg.norm_windows, gen)
     groups = model.param_groups()
     lrs = dict(trunk=cfg.lr, bools=cfg.lr_bools, heads=cfg.lr_heads)
-    opts = {g: torch.optim.Adam(ps, lr=lrs[g]) for g, ps in groups.items()}
+    opt = (lambda ps, lr: torch.optim.AdamW(ps, lr=lr, weight_decay=cfg.weight_decay)) if cfg.weight_decay > 0 \
+        else (lambda ps, lr: torch.optim.Adam(ps, lr=lr))
+    opts = {g: opt(ps, lrs[g]) for g, ps in groups.items()}
     loss_fn = torch.compile(window_loss, dynamic=False) if cfg.compile else window_loss
     hist, t0, n_win, t_w = [], time.time(), 0, None
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
+    pool = ThreadPoolExecutor(1)  # gathers the next batch (CPU indexing + copy) while the GPU trains on this one
+    nxt = pool.submit(rb.sample, cfg.batch, cfg.k, "train", gen)
     for u in range(1, cfg.updates + 1):
         acc = {}
+        scale = lr_scale(cfg, u)
+        for g, o in opts.items():
+            for pg in o.param_groups:
+                pg["lr"] = lrs[g] * scale
         for _ in range(cfg.batches_per_update):
-            b = rb.sample(cfg.batch, cfg.k, "train", gen)
+            b = nxt.result()
+            nxt = pool.submit(rb.sample, cfg.batch, cfg.k, "train", gen)
             total, parts = loss_fn(model, b, cfg.k, cfg.detach_heads, cfg.weights)
             for o in opts.values():
                 o.zero_grad(set_to_none=True)
@@ -224,7 +343,7 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
         row = dict(update=u, time=time.time() - t0, **acc)
         if u % cfg.eval_every == 0 or u == cfg.updates:
             with torch.no_grad():
-                vb = rb.sample(min(cfg.batch, 4096), cfg.k, "val", gen)
+                vb = rb.sample(min(cfg.batch, 4096), cfg.k, "val", val_gen)
                 _, vp = window_loss(model, vb, cfg.k, False, cfg.weights)
             row.update({f"val_{k}": float(v) for k, v in vp.items()})
             log(" ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in row.items()))
@@ -235,10 +354,21 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
                 train_s=time.time() - t0)
     model.save(os.path.join(out_dir, "model.pt"), extra=dict(cfg=dataclasses.asdict(cfg), data_dir=data_dir))
     report = evaluate(model, rb, cfg.k, cfg.eval_windows)
+    # the same 1-step metrics on TRAINING envs, per state group: train ~0 but val high = overfitting across envs;
+    # both high = missing state (or not yet fitted)
+    train = evaluate(model, rb, cfg.k, cfg.eval_windows // 2, "train", open_loop=False)
+    by_name = {r["group"]: r for r in train["state"]}
+    for r in report["state"]:
+        tr = by_name[r["group"]]
+        r["train_nmse_1"], r["train_flip_recall"], r["train_exact_1"] = \
+            tr["nmse_1"], tr.get("flip_recall", float("nan")), tr.get("exact_1", float("nan"))
+    report["summary_train"] = train["summary"]
+    report["loss"] = dict(train=mean_loss(model, rb, cfg, "train"), val=mean_loss(model, rb, cfg, "val"))
     report.update(perf=perf, cfg=dataclasses.asdict(cfg), data_dir=data_dir)
+    log(f"final loss: {report['loss']}  summary val: {report['summary']}  train: {report['summary_train']}")
     with open(os.path.join(out_dir, "log.json"), "w") as f:
         json.dump(hist, f)
-    write_report(report, hist, out_dir)
+    write_report(report, hist, out_dir, load_floor(cfg.floor))
     log(f"perf: {perf}")
     return model, report
 
@@ -247,11 +377,53 @@ def _f(x):
     return "-" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.3g}"
 
 
-def write_report(report: dict, hist: list, out_dir: str):
-    """report.json, report.md (tables, worst first) and report.png (bars of the nMSEs, the loss curves)."""
+def load_floor(path: str | None) -> dict:
+    """The PhysX round-trip floor (wm/env_hooks round trip: the error a perfect model still has, from PhysX's own
+    cross-env non-determinism) as {section: {name: {"nmse_1", "nmse_k"}}}, section in state / reward / obs. Reads a
+    json of {section: {name: entry}} where a section key starts with s / r / o (state, state_groups, reward, obs, ...)
+    and an entry is a number (1-step nMSE) or a dict whose keys end in 1 and 8 (floor_x_1 preferred: the cross-env
+    floor, untrimmed; else e.g. nmse_1, nmse@8). {} if the
+    file does not exist."""
+    if not path or not os.path.exists(path):
+        return {}
+    raw = json.load(open(path))
+    out = {}
+    for sec, entries in raw.items():
+        if not isinstance(entries, dict):
+            continue
+        name = {"s": "state", "r": "reward", "o": "obs"}.get(sec[:1].lower())
+        if name is None:
+            continue
+        for key, e in entries.items():
+            if isinstance(e, (int, float)):
+                e = {"nmse_1": float(e)}
+            elif isinstance(e, dict):
+                def pick(tag, e=e):  # prefer the cross-env floor ("floor_x_1"), untrimmed (our nMSE is a plain mean)
+                    keys = [kk for kk, v in e.items() if isinstance(v, (int, float)) and str(kk).endswith(tag)]
+                    keys.sort(key=lambda kk: (not str(kk).startswith("floor"), "trim" in str(kk)))
+                    return float(e[keys[0]]) if keys else float("nan")
+                e = {"nmse_1": pick("1"), "nmse_k": pick("8")}
+            else:
+                continue
+            out.setdefault(name, {})[key] = e
+    return out
+
+
+def write_report(report: dict, hist: list, out_dir: str, floor: dict | None = None):
+    """report.json, report.md (tables, worst first) and report.png (bars of the nMSEs, the loss curves). floor
+    (load_floor): adds the round-trip floor and val/floor columns; the continuous table is then sorted by val - floor."""
     with open(os.path.join(out_dir, "report.json"), "w") as f:
         json.dump(report, f, indent=1)
     k = report["k"]
+    floor = floor or {}
+
+    def fl(sec, name):  # (floor 1-step, val/floor ratio cell) for a row
+        e = floor.get(sec, {}).get(name)
+        return e["nmse_1"] if e else float("nan")
+
+    def ratio(v, f_):
+        return "-" if math.isnan(f_) or math.isnan(v) or f_ <= 0 else f"{v / f_:.3g}"
+    fh, fs = (" floor 1-step | val/floor |", "---|---|") if floor else ("", "")
     md = [f"# World-model fit: {report.get('data_dir', '')}", "",
           f"Validation split ({report['split']}, held out by env), {report['n_windows']} windows of k = {k}. "
           f"nMSE = MSE / variance of the target delta (state) or of the target (reward, obs); 1-step teacher forced, "
@@ -259,24 +431,76 @@ def write_report(report: dict, hist: list, out_dir: str):
     if "perf" in report:
         p = report["perf"]
         md += [f"Fit: {p['windows_per_s']:.0f} windows/s, peak GPU {p['peak_gpu_gb']:.2f} GB, {p['train_s']:.0f} s.", ""]
-    md += ["## State groups (the missing-state detector: with noise off every group should be ~0 at 1 step)", "",
-           f"| group | kind | dims | nMSE 1-step | nMSE {k}-step | RMSE 1-step | RMSE {k}-step | delta std | source |",
-           "|---|---|---|---|---|---|---|---|---|"]
-    for r in report["state"]:
-        md.append(f"| {r['group']} | {r['kind']} | {r['size']} | {_f(r['nmse_1'])} | {_f(r['nmse_k'])} | {_f(r['rmse_1'])} "
-                  f"| {_f(r['rmse_k'])} | {_f(r['delta_std_1'])} | {r['source']} |")
-    md += ["", "## Reward terms", "", f"| term | weight | nMSE 1-step | nMSE {k}-step | RMSE 1-step | RMSE {k}-step | std |",
-           "|---|---|---|---|---|---|---|"]
+    if "loss" in report:
+        lt, lv = report["loss"]["train"], report["loss"]["val"]
+        md += ["| loss (sum over the window) | " + " | ".join(lt) + " |", "|---" * (len(lt) + 1) + "|",
+               "| train | " + " | ".join(_f(v) for v in lt.values()) + " |",
+               "| val | " + " | ".join(_f(lv[k_]) for k_ in lt) + " |", ""]
+    if "summary" in report:
+        sv, st_ = report["summary"], report.get("summary_train", {})
+        md += [f"Summary (val / train): continuous groups' 1-step nMSE mean {_f(sv['cont_nmse_1_mean'])} / "
+               f"{_f(st_.get('cont_nmse_1_mean'))}, median {_f(sv['cont_nmse_1_median'])} / "
+               f"{_f(st_.get('cont_nmse_1_median'))}; bool flip recall {_f(sv['bool_flip_recall_mean'])} / "
+               f"{_f(st_.get('bool_flip_recall_mean'))}; int exact match {_f(sv['int_exact_1_mean'])} / "
+               f"{_f(st_.get('int_exact_1_mean'))}.", ""]
+    rows = report["state"]
+    cont = [r for r in rows if r["kind"] in ("float", "quat", "angle")]
+    if floor:  # furthest above what PhysX allows first
+        gap = lambda r: (r["nmse_1"] - (0.0 if math.isnan(fl("state", r["group"])) else fl("state", r["group"])))  # noqa: E731
+        cont = sorted(cont, key=lambda r: -gap(r) if not math.isnan(r["nmse_1"]) else 1e9)
+    md += ["## State groups: continuous (the missing-state detector)", "",
+           ("Floor: the PhysX round-trip floor (the error of an exact model under PhysX's cross-env non-determinism); "
+            "sorted by val - floor." if floor else "No round-trip floor file given."), "",
+           "With noise off every group should be ~0 at 1 step. Val high and train ~0: overfitting across envs; both "
+           "high: missing state (or not fitted yet).", "",
+           f"| group | kind | dims | val nMSE 1-step |{fh} train nMSE 1-step | val nMSE {k}-step | val RMSE 1-step | "
+           f"val RMSE {k}-step | delta std |", f"|---|---|---|---|{fs}---|---|---|---|---|"]
+    for r in cont:
+        f_ = fl("state", r["group"])
+        fc = f" {_f(f_)} | {ratio(r['nmse_1'], f_)} |" if floor else ""
+        md.append(f"| {r['group']} | {r['kind']} | {r['size']} | {_f(r['nmse_1'])} |{fc} {_f(r.get('train_nmse_1'))} "
+                  f"| {_f(r['nmse_k'])} | {_f(r['rmse_1'])} | {_f(r['rmse_k'])} | {_f(r['delta_std_1'])} |")
+    md += ["", "## State groups: int counters (rounded)", "",
+           f"| group | dims | val exact 1-step | train exact 1-step | val exact {k}-step | val RMSE 1-step | "
+           f"val RMSE {k}-step | val nMSE 1-step |", "|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        if r["kind"] == "int":
+            md.append(f"| {r['group']} | {r['size']} | {_f(r['exact_1'])} | {_f(r.get('train_exact_1'))} | "
+                      f"{_f(r['exact_k'])} | {_f(r['rmse_1'])} | {_f(r['rmse_k'])} | {_f(r['nmse_1'])} |")
+    md += ["", "## State groups: bools (1-step, teacher forced; flips = steps where the value changes)", "",
+           "| group | dims | val flip recall | train flip recall | val flip precision | val flips | AUC | precision | "
+           "recall | error rate |", "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        if r["kind"] == "bool":
+            md.append(f"| {r['group']} | {r['size']} | {_f(r['flip_recall'])} | {_f(r.get('train_flip_recall'))} | "
+                      f"{_f(r['flip_precision'])} | {r['n_flips']} | {_f(r['auc'])} | {_f(r['precision'])} | "
+                      f"{_f(r['recall'])} | {_f(r['err_rate'])} |")
+    md += ["", "## Reward terms", "", "nMSE is n/a where the term has no variance in the split (a rare event absent): "
+           "judge those by RMSE.", "",
+           f"| term | weight | nMSE 1-step |{fh} nMSE {k}-step | RMSE 1-step | RMSE {k}-step | std |",
+           f"|---|---|---|{fs}---|---|---|---|"]
     for r in report["reward"]:
-        md.append(f"| {r['term']} | {_f(r['weight'])} | {_f(r['nmse_1'])} | {_f(r['nmse_k'])} | {_f(r['rmse_1'])} "
-                  f"| {_f(r['rmse_k'])} | {_f(r['std'])} |")
-    md += ["", "## Done terms (1-step)", "", "| term | BCE | accuracy | AUC | positive rate | positives |", "|---|---|---|---|---|---|"]
+        na = "n/a (no variance in val)"
+        f_ = fl("reward", r["term"])
+        fc = f" {_f(f_)} | {'-' if r.get('no_var') else ratio(r['nmse_1'], f_)} |" if floor else ""
+        md.append(f"| {r['term']} | {_f(r['weight'])} | {na if r.get('no_var') else _f(r['nmse_1'])} |{fc} "
+                  f"{na if r.get('no_var') else _f(r['nmse_k'])} | {_f(r['rmse_1'])} | {_f(r['rmse_k'])} | {_f(r['std'])} |")
+    md += ["", "## Done terms (1-step)", "", "| term | BCE | accuracy | AUC | precision | recall | positive rate | positives |",
+           "|---|---|---|---|---|---|---|---|"]
     for r in report["done"]:
-        md.append(f"| {r['term']} | {_f(r['bce'])} | {r['acc']:.5f} | {_f(r['auc'])} | {_f(r['pos_rate'])} | {r['n_pos']} |")
-    md += ["", "## Observation groups", "", f"| group | dims | nMSE 1-step | nMSE {k}-step | RMSE 1-step | RMSE {k}-step |",
-           "|---|---|---|---|---|---|"]
+        md.append(f"| {r['term']} | {_f(r['bce'])} | {r['acc']:.5f} | {_f(r['auc'])} | {_f(r.get('precision'))} | "
+                  f"{_f(r.get('recall'))} | {_f(r['pos_rate'])} | {r['n_pos']} |")
+    if report.get("golem"):
+        md += ["", "## GOLEM e-stop margins (regression head; the trip flags are derived from these when golem_flags)", "",
+               "| margin | nMSE 1-step | RMSE 1-step | std |", "|---|---|---|---|"]
+        for r in report["golem"]:
+            md.append(f"| {r['margin']} | {_f(r['nmse_1'])} | {_f(r['rmse_1'])} | {_f(r['std'])} |")
+    md += ["", "## Observation groups", "", f"| group | dims | nMSE 1-step |{fh} nMSE {k}-step | RMSE 1-step | RMSE {k}-step |",
+           f"|---|---|---|{fs}---|---|---|"]
     for r in report["obs"]:
-        md.append(f"| {r['group']} | {r['size']} | {_f(r['nmse_1'])} | {_f(r['nmse_k'])} | {_f(r['rmse_1'])} | {_f(r['rmse_k'])} |")
+        f_ = fl("obs", r["group"])
+        fc = f" {_f(f_)} | {ratio(r['nmse_1'], f_)} |" if floor else ""
+        md.append(f"| {r['group']} | {r['size']} | {_f(r['nmse_1'])} |{fc} {_f(r['nmse_k'])} | {_f(r['rmse_1'])} | {_f(r['rmse_k'])} |")
     with open(os.path.join(out_dir, "report.md"), "w") as f:
         f.write("\n".join(md) + "\n")
     _plot(report, hist, os.path.join(out_dir, "report.png"))
@@ -289,7 +513,8 @@ def _plot(report: dict, hist: list, path: str):
     import matplotlib.pyplot as plt
 
     c1, ck, ink, grid = "#257de0", "#f47230", "#666666", "#e6e6e6"
-    panels = [("State groups", report["state"], "group"), ("Reward terms", report["reward"], "term"),
+    panels = [("State groups", [r for r in report["state"] if r["kind"] != "bool"], "group"),
+              ("Reward terms", report["reward"], "term"),
               ("Obs groups", report["obs"], "group")]
     n_rows = [len(p[1]) for p in panels]
     fig = plt.figure(figsize=(15, max(6, 0.28 * max(n_rows) + 2)))
@@ -305,7 +530,7 @@ def _plot(report: dict, hist: list, path: str):
         ax.set_xscale("log")
         for i, r in zip(y, rows[::-1]):  # no nMSE: the target delta is constant (e.g. a step counter)
             if math.isnan(r["nmse_1"]):
-                ax.text(0.01, i, "constant delta: see RMSE", transform=ax.get_yaxis_transform(), va="center",
+                ax.text(0.01, i, "no nMSE (constant target): see RMSE", transform=ax.get_yaxis_transform(), va="center",
                         fontsize=7, color=ink)
         ax.set_yticks(list(y), names, fontsize=7, color=ink)
         ax.set_title(title + " (nMSE, worst on top)", fontsize=10)

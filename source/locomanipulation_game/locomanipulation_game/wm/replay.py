@@ -21,6 +21,7 @@ CPU, and batches are gathered where the data lives and moved to `device`.
 from __future__ import annotations
 
 import glob
+import math
 import os
 import re
 
@@ -29,6 +30,7 @@ import torch
 from .schema import Schema
 
 WINDOW_KEYS = ("a", "xi", "exo", "r", "d", "o")  # per step of the window: (B, k, D); "s" is (B, k + 1, Ds)
+FIT_KEYS = ("s", "reset") + WINDOW_KEYS + ("a_mean", "golem")  # what the world-model fit reads (the last two if present)
 
 
 class Replay:
@@ -49,6 +51,8 @@ class Replay:
                 pin, buf = False, torch.zeros(size, dtype=dtype, device=storage)
             self.data[key] = buf
         self.storage, self.head, self.size = storage, 0, 0  # head: the physical index of the next write
+        self.env_ids = torch.arange(n_envs)  # the dataset's env index of each stored env
+        self.cols, self._src_cols = {}, {}  # key -> (stored columns, full-width row with the constants) (load)
         self.val_envs = torch.zeros(n_envs, dtype=torch.bool)
         self._starts = {}
 
@@ -56,13 +60,25 @@ class Replay:
     def nbytes(self) -> int:
         return sum(v.numel() * v.element_size() for v in self.data.values())
 
-    def split_envs(self, val_frac: float = 0.1, seed: int = 0):
-        """Hold out a fraction of the envs (whole envs, so no window of theirs is seen in training)."""
-        g = torch.Generator().manual_seed(seed)
-        n_val = max(1, round(val_frac * self.n_envs)) if val_frac > 0 else 0
-        self.val_envs = torch.zeros(self.n_envs, dtype=torch.bool)
-        self.val_envs[torch.randperm(self.n_envs, generator=g)[:n_val]] = True
+    def split_envs(self, val_frac: float = 0.1, seed: int = 0, val_ids=None):
+        """Hold out whole envs (no window of theirs is seen in training): the dataset env ids val_ids if given (so
+        runs on different env subsets share one validation set), else a random val_frac of the stored envs."""
+        if val_ids is None:
+            g = torch.Generator().manual_seed(seed)
+            n_val = max(1, round(val_frac * self.n_envs)) if val_frac > 0 else 0
+            val_ids = self.env_ids[torch.randperm(self.n_envs, generator=g)[:n_val]]
+        self.val_envs = torch.isin(self.env_ids, torch.as_tensor(val_ids))
         self._starts = {}
+
+    @staticmethod
+    def choose_envs(n_all: int, max_envs: int = 0, val_frac: float = 0.1, seed: int = 0):
+        """(env_ids, val_ids): a fixed validation set (val_frac of ALL n_all envs, by seed) and, for max_envs > 0, the
+        first training envs to fill max_envs, so every subset size is validated on the same envs."""
+        perm = torch.randperm(n_all, generator=torch.Generator().manual_seed(seed))
+        n_val = max(1, round(val_frac * n_all)) if val_frac > 0 else 0
+        val_ids, rest = perm[:n_val], perm[n_val:].sort().values
+        n_train = max(max_envs - n_val, 1) if max_envs > 0 else len(rest)
+        return torch.cat([val_ids, rest[:n_train]]).sort().values, val_ids
 
     def extend(self, block: dict[str, torch.Tensor]):
         """Append T consecutive steps, each value (T, N, ...); keys not in the buffer are ignored."""
@@ -71,7 +87,10 @@ class Replay:
             n = min(self.capacity, T - i)
             idx = (self.head + torch.arange(n)) % self.capacity
             for key, buf in self.data.items():
-                buf[idx.to(buf.device)] = block[key][i:i + n].to(buf.device, buf.dtype)
+                src = block[key][i:i + n]
+                if key in self._src_cols:  # constant columns are not stored
+                    src = src[..., self._src_cols[key][0]]
+                buf[idx.to(buf.device)] = src.to(buf.device, buf.dtype)
             self.head = (self.head + n) % self.capacity
             self.size = min(self.capacity, self.size + n)
         self._starts = {}
@@ -113,6 +132,11 @@ class Replay:
         for key in out:
             if out[key].dtype == torch.bfloat16:
                 out[key] = out[key].float()
+            if key in self.cols:  # put the constant columns back
+                c, full = self.cols[key]
+                w = full.expand(*out[key].shape[:-1], len(full)).clone()
+                w[..., c] = out[key]
+                out[key] = w
         out["live"] = (~out.pop("reset")).float()
         return out
 
@@ -122,28 +146,57 @@ class Replay:
         return self.gather(st[torch.randint(len(st), (batch,), generator=generator)], k)
 
     @staticmethod
-    def load(path: str, device="cuda", gpu_budget_gb: float = 4.0, store_half=(), capacity: int | None = None,
-             max_envs: int = 0):
-        """Every chunk_<i>.pt of a dataset dir (in index order, consecutive in time) into one buffer. Storage is the GPU
-        if the data fits gpu_budget_gb, else (pinned) CPU. Keys that are not per env (a chunk's "glob" (T, G) and
-        "ramp" (T,)) are left out. max_envs > 0: only the first max_envs envs (to fit RAM)."""
-        with open(os.path.join(path, "schema.json")) as f:
-            schema = Schema.from_json(f.read())
+    def chunk_files(path: str) -> list[str]:
         files = sorted(glob.glob(os.path.join(path, "chunk_*.pt")), key=lambda p: int(re.findall(r"(\d+)\.pt$", p)[0]))
         if not files:
             raise FileNotFoundError(f"no chunk_*.pt in {path}")
-        heads = [torch.load(p, mmap=True, map_location="cpu") for p in files]
+        return files
+
+    @staticmethod
+    def n_envs_of(path: str) -> int:
+        """The number of envs of a dataset dir (from its first chunk, memory-mapped)."""
+        return torch.load(Replay.chunk_files(path)[0], mmap=True, map_location="cpu")["reset"].shape[1]
+
+    @staticmethod
+    def load(path: str, device="cuda", gpu_budget_gb: float = 4.0, store_half=(), capacity: int | None = None,
+             max_envs: int = 0, env_ids=None, keys=None, drop_const=("xi",)):
+        """Every chunk_<i>.pt of a dataset dir (in index order, consecutive in time) into one buffer. Storage is the GPU
+        if the data fits gpu_budget_gb, else (pinned) CPU. Keys that are not per env (a chunk's "glob" (T, G) and
+        "ramp" (T,)) are left out.
+          env_ids     the dataset envs to load (default: all, or the first max_envs if max_envs > 0); rb.env_ids
+          keys        the keys to load (default: every per-env key; the fit needs only FIT_KEYS: the actors' LSTM states
+                      are 1 KB per step and env)
+          drop_const  keys whose columns that are constant over the whole dataset are not stored (gather puts the
+                      constant back, so batches keep the full width): xi's DR layout has hundreds of such columns
+        Memory (2048 envs x 1000 steps, s 1040 / xi 705 (203 varying) / o 353): all keys fp32 20.8 GB; FIT_KEYS with
+        xi compressed 12.9 GB; plus store_half=("o",) 11.5 GB."""
+        with open(os.path.join(path, "schema.json")) as f:
+            schema = Schema.from_json(f.read())
+        heads = [torch.load(p, mmap=True, map_location="cpu") for p in Replay.chunk_files(path)]
         T = sum(h["reset"].shape[0] for h in heads)
         n_all = heads[0]["reset"].shape[1]
-        n_envs = min(max_envs, n_all) if max_envs > 0 else n_all
-        heads = [{k: v[:, :n_envs] for k, v in h.items() if v.dim() >= 2 and v.shape[1] == n_all} for h in heads]
-        first = heads[0]
-        shapes = {k: tuple(v.shape[2:]) for k, v in first.items()}
-        floats = sum((2 if k in store_half else 4) * v[0, 0].numel() for k, v in first.items() if k != "reset")
+        if env_ids is None:
+            env_ids = torch.arange(min(max_envs, n_all) if max_envs > 0 else n_all)
+        env_ids = torch.as_tensor(env_ids, dtype=torch.long).sort().values
+        n_envs = len(env_ids)
+        whole = n_envs == n_all
+        keep = [k for k, v in heads[0].items() if v.dim() >= 2 and v.shape[1] == n_all and (keys is None or k in keys)]
+        cols = {}
+        for key in drop_const:
+            if key in keep:
+                lo = torch.stack([h[key].amin((0, 1)) for h in heads]).amin(0)
+                hi = torch.stack([h[key].amax((0, 1)) for h in heads]).amax(0)
+                cols[key] = ((hi > lo).nonzero().squeeze(1), lo.float().clone())
+        shapes = {k: tuple(heads[0][k].shape[2:]) for k in keep}
+        for key, (c, _) in cols.items():
+            shapes[key] = (len(c),)
+        floats = sum((2 if k in store_half else 4) * math.prod(shapes[k]) for k in keep if k != "reset")
         need = (capacity or T) * n_envs * (floats + 1) / 2**30
         storage = device if torch.device(device).type == "cuda" and need <= gpu_budget_gb else "cpu"
         rb = Replay(shapes, n_envs, capacity or T, device, storage, store_half, schema)
+        rb.env_ids, rb.cols = env_ids, {k: (c.to(rb.device), v.to(rb.device)) for k, (c, v) in cols.items()}
+        rb._src_cols = cols
         for h in heads:
-            rb.extend(h)
+            rb.extend({k: (h[k] if whole else h[k][:, env_ids]) for k in keep})
         del heads
         return rb
