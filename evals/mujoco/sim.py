@@ -299,6 +299,9 @@ class MarlMujoco:
                              f" ({len(self.arm_scale)}) are not its {self.n_up} upper-body joints")
         self._solve_low = self._kin_q(c["solve"]["low"])[0]
         self._solve_high = self._kin_q(c["solve"]["high"])[0]
+        cap = float(c.get("torso_solve_cap", 0.0) or 0.0)
+        if cap > 0.0 and self._solve_low.numel() == 15:  # evaluation only: the solve's torso range within +-cap rad
+            self._solve_low[0], self._solve_high[0] = max(float(self._solve_low[0]), -cap), min(float(self._solve_high[0]), cap)
         # m: an evaluation-only bias of the arm command's joint solution, never trained with (evals/mujoco/get_video.py
         # sets it): > 0, each solve also moves the solution in the wrists' null space until each elbow is at least
         # this far outward of its shoulder-wrist line (_elbows_out); 0: the training's solve exactly
@@ -500,12 +503,41 @@ class MarlMujoco:
         if self.use_torso and c.get("draw_from_last", False) and self.elbows_out <= 0.0:
             starts = torch.tensor(np.stack([start_q, np.asarray(self.seed_q, float).reshape(-1),
                                             np.asarray(self.default[self.up_idx], float).reshape(-1)]))[:, None]
-            q, _ = self._kin.solve_best(torch.tensor(self.believed)[None], starts, self._solve_low, self._solve_high,
-                                        iters=c["draw_iters"], damping=c["damping"], rot_weight=c["rot_weight"])
-            self.seed_q = q[0].numpy().reshape(-1)
+            gate = float(self.arm_ik.get("draw_torso_gate_rad", 0.0) or 0.0)
+            if gate > 0.0:
+                self.seed_q = self._gated_draw(starts, gate, float(self.arm_ik.get("draw_torso_gate_m", 0.0) or 0.0))
+            else:
+                q, _ = self._kin.solve_best(torch.tensor(self.believed)[None], starts, self._solve_low,
+                                            self._solve_high, iters=c["draw_iters"], damping=c["damping"],
+                                            rot_weight=c["rot_weight"])
+                self.seed_q = q[0].numpy().reshape(-1)
         else:
             self.seed_q = self._solve(start_q, c["draw_iters"])
         self._update_arm_command()
+
+    def _gated_draw(self, starts: torch.Tensor, gate: float, improve: float) -> np.ndarray:
+        """Evaluation only (arm_ik draw_torso_gate_rad / draw_torso_gate_m): solve_best's draw with a torso-change gate.
+        Each start's solution (draw_iters) and solve_best's cost (both wrists' position error plus rot_weight x their
+        rotation error, m, plus 1e-3 |torso|); the best whose torso stays within gate rad of the last solution's,
+        unless one farther out costs more than improve m less (then that one); none within: the best."""
+        c = self.arm_ik["solve"]
+        s = starts.shape[0]
+        goals = torch.tensor(self.believed)[None].repeat(s, 1, 1)
+        q = self._kin.solve(goals, starts.reshape(s, 15), self._solve_low, self._solve_high, iters=c["draw_iters"],
+                            damping=c["damping"], rot_weight=c["rot_weight"], **self._torso_solve)
+        p, R = self._kin._arm_links(q)
+        pos = (p[:, :, 6] - goals[..., :3]).norm(dim=-1)
+        rot = AK.rotation_error(AK.matrix_from_quat(goals[..., 3:]), R[:, :, 6]).norm(dim=-1)
+        cost = ((pos + c["rot_weight"] * rot).sum(dim=1) + 1.0e-3 * q[:, 0].abs()).numpy()
+        q = q.numpy()
+        near = np.abs(q[:, 0] - float(np.asarray(self.seed_q).reshape(-1)[0])) <= gate
+        best = int(np.argmin(cost))
+        if near.any():
+            best_near = int(np.flatnonzero(near)[np.argmin(cost[near])])
+            if not (cost[best] < cost[best_near] - improve):
+                best = best_near
+        self.draw_choice = best  # 0: the pool row, 1: the last solution, 2: the default angles
+        return q[best].reshape(-1)
 
     def still(self) -> bool:
         """The velocity command the policies see is under the stand/walk gate."""

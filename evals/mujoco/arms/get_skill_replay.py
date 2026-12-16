@@ -634,6 +634,12 @@ def main():
     p.add_argument("--posture_hold_mm", type=float, default=None,
                    help="Evaluation only: the arm command's per-step solve kept unless it improves the wrist error by"
                         " more than this (sim.MarlMujoco._update_arm_command).")
+    p.add_argument("--draw_torso_gate_deg", type=float, default=None,
+                   help="Evaluation only: a new goal's draw keeps the best start whose torso stays within this of the"
+                        " last solution's, unless one farther costs --draw_torso_gate_mm less (sim._gated_draw).")
+    p.add_argument("--draw_torso_gate_mm", type=float, default=20.0)
+    p.add_argument("--torso_solve_cap_deg", type=float, default=None,
+                   help="Evaluation only: the arm command's torso solve range within +- this.")
     p.add_argument("--posture_torso_rate", type=float, default=None,
                    help="Evaluation only: the arm command's torso solution slewed at most this (rad/s) per step.")
     p.add_argument("--integral_gain", type=float, default=None, help="The pose-error integral's gain per step.")
@@ -662,6 +668,11 @@ def main():
         settings["arm_ik"]["posture_hold_m"] = a.posture_hold_mm / 1000.0
     if a.posture_torso_rate is not None:
         settings["arm_ik"]["posture_torso_rate"] = a.posture_torso_rate
+    if a.draw_torso_gate_deg is not None:
+        settings["arm_ik"]["draw_torso_gate_rad"] = math.radians(a.draw_torso_gate_deg)
+        settings["arm_ik"]["draw_torso_gate_m"] = a.draw_torso_gate_mm / 1000.0
+    if a.torso_solve_cap_deg is not None:
+        settings["arm_ik"]["torso_solve_cap"] = math.radians(a.torso_solve_cap_deg)
     if a.draw_from_last is not None:
         settings["arm_ik"]["solve"]["draw_from_last"] = bool(a.draw_from_last)
     if a.solve_margin is not None:  # the soft limits less the new margin, from the export's range
@@ -690,6 +701,8 @@ def main():
     tag += "" if a.gravity_scale is None else f"_grav{a.gravity_scale:g}"
     tag += "" if a.posture_hold_mm is None else f"_hold{a.posture_hold_mm:g}mm"
     tag += "" if a.posture_torso_rate is None else f"_torsorate{a.posture_torso_rate:g}"
+    tag += "" if a.draw_torso_gate_deg is None else f"_drawgate{a.draw_torso_gate_deg:g}deg{a.draw_torso_gate_mm:g}mm"
+    tag += "" if a.torso_solve_cap_deg is None else f"_torsocap{a.torso_solve_cap_deg:g}"
     tag += C.drive_suffix(a.drive)
     tag += "".join(f"_int{k.replace('_s', '')}{v:g}" for k, v in integral_override.items())
     base = a.out or str(outputs.base(runs.name(run_dir), "mujoco", "arms", "skill_replay", runs.step_of(checkpoint),
@@ -704,6 +717,8 @@ def main():
            "draw_from_last": bool(settings["arm_ik"]["solve"].get("draw_from_last", False)),
            "gravity_scale": float(settings["arm_ik"].get("gravity_scale", 1.0)), "drive": a.drive,
            "posture_hold_mm": a.posture_hold_mm, "posture_torso_rate": a.posture_torso_rate,
+           "draw_torso_gate_deg": a.draw_torso_gate_deg, "draw_torso_gate_mm": a.draw_torso_gate_mm,
+           "torso_solve_cap_deg": a.torso_solve_cap_deg,
            "reach_criteria": {c: {"pos_m": m, "rot_rad": r, "settle_s": REACH_SETTLE_S}
                               for c, (m, r) in REACH_CRITERIA.items()},
            "settle_band": {"pos_m": SETTLE_POS_M, "rot_rad": SETTLE_ROT_RAD}, "results": {}}
