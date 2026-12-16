@@ -3,13 +3,12 @@
   "joints": [
    ".*_hip_roll_joint"
   ],
-  "J": 0.03,
-  "k": 1500.0,
+  "J": 0.08,
+  "k": 2000.0,
   "c": 10.0,
   "delay_ms": 4.0,
-  "fit": "2026-12-16 refit on the measured plant (evals/mujoco/drive_fit: walking_fit.py, CL_Assets c47975e's joint dynamics with the hip rolls at armature 0.01, damping 0, friction 0.2): the same walking curves and score as the 2026-11-27 fit, 4 seeds. 4 ms on the targets + 4 ms on every joint reading: error 0.234; at 20 Hz angle 0.097/-94 deg (robot 0.110/-94), velocity 8.6/-144 (robot 9.4/-154). The old J 0.08, k 2000, c 10 there: 0.292. At 2 ms + 6 ms J 0.05, k 1500, c 10 scores 0.211 and the old values 0.234 (0.220 on the old plant, rigid 14.7). With no reading delay every J, k, c scores 0.58 or worse (4 ms; a single 6/8/10 ms 0.50-0.65), and 4 + 2 ms 0.36: the velocity curve's phase needs about 4-6 ms on the readings. The walking curves leave a ridge along sqrt(k/J) = 25-35 Hz (J 0.03-0.08 within the seeds' spread); hung_fit.py on the 2026-12-16 chirp and step bags is to pin it. Superseded 2026-11-27 fit: J 0.08, k 2000, c 10 on the MJCF's link damping 10. It assumes the measured plant: with CL_Assets before the hip rolls' damping-10 override is dropped (this repo's submodule at ed592de has no joint table at all), the link carries damping 10 the fit did not.",
-  "delay_note": "delay_ms 4: the joint targets reach the motors this late (GOLEM golem_robocasa/h12_drive.py's delay line). The fit also put 4 ms on every joint's q and dq reading (reading_delay_ms), which GOLEM's sim gets from its stack (lmg_deploy's /lowstate sample and inference, golem_safety's relay) and this repo's MarlMujoco does not model: here the drive runs at the 4 + 0 ms structure (error about 0.6 with any J, k, c).",
-  "reading_delay_ms": 4.0
+  "fit": "2026-11-27 fit (J 0.08, k 2000, c 10 on the MJCF's link damping 10), held by the 2026-12-16 refit on the measured plant (evals/mujoco/drive_fit, refit_2026-12-16.json: CL_Assets c47975e's joint dynamics, the hip rolls' links at armature 0.01, damping 0, friction 0.2; the walking curves and score of 2026-11-27, 4 seeds, seed spread about 0.03). At 2 ms on the targets + 6 ms on every joint reading the old values score 0.234 (0.220 on the old plant, rigid 14.7); 20 Hz angle 0.099/-85 deg (robot 0.110/-94), velocity 8.8/-148 (robot 9.4/-154). J 0.05, k 1500, c 10 scores 0.211 and J 0.03, k 1500, c 10 0.230: within the spread, a ridge along sqrt(k/J) = 25-35 Hz the walking curves do not resolve. The delay structure is resolved: about 8 ms in all with 4-6 ms of it on the readings. 4 + 4 ms: old 0.292, best 0.218 at J 0.02 (the grid's edge: a lighter rotor making up for the 2 ms more command delay, not the drive); 4 + 2 ms: 0.36 for every J, k, c; a command delay alone (4, 6, 8, 10 ms): 0.50 or worse for every J, k, c. hung_fit.py on the 2026-12-16 chirp and step bags is to pin J, k, c and the total latency.",
+  "delay_note": "delay_ms 4: the joint targets reach the motors this late (GOLEM golem_robocasa/h12_drive.py's delay line). The walking curves need about 4-6 ms more on every joint's q and dq reading; GOLEM's sim gets part of it from its stack (lmg_deploy's /lowstate sample and inference, golem_safety's relay), and this repo's MarlMujoco models none, so its drive runs at the 4 + 0 ms structure (error 0.62 for these values, 0.57 at best for any J, k, c)."
  },
  "isaac": {
   "joints": [
