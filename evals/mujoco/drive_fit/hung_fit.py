@@ -15,10 +15,10 @@ On the hung robot only the total latency (command out to angle reported) shows; 
     python -m evals.mujoco.drive_fit.hung_fit synth --mode chirp --out x.npz --J 0.08 --k 2000 --c 10 --delay 4
     python -m evals.mujoco.drive_fit.hung_fit eval  --bags a.npz b.npz --J 0.08 --k 2000 --c 10 --delay 4
     python -m evals.mujoco.drive_fit.hung_fit grid  --bags a.npz b.npz [--J ...] [--k ...] [--c ...] [--delay ...]
-                                                    [--walking grid_robocasa.json] [--jobs 14] [--out grid_hung.json]
+                                                    [--walking grid_robocasa.json] [--jobs 2] [--out grid_hung.json]
 
 --walking joins walking_fit.py's grid (the same J, k, c, delay with no reading delay, or --obs_delay to pick one) and
-ranks by the sum of both errors. Run it on E-cores with nice when a training shares the machine.
+ranks by the sum of both errors. Beside a training: --jobs 2 under taskset -c 16-23 nice -n 19.
 """
 
 from __future__ import annotations
@@ -214,7 +214,7 @@ def main():
                                                    "MJCF's own joints, the hip rolls' links at armature 0.01")
     ap.add_argument("--walking", default=None, help="walking_fit.py's grid json to join")
     ap.add_argument("--obs_delay", type=float, default=0.0, help="the walking rows' reading delay to join on")
-    ap.add_argument("--jobs", type=int, default=14)
+    ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--out", default="grid_hung.json")
     # synth only
     ap.add_argument("--mode", choices=["chirp", "step"], default="chirp")

@@ -33,10 +33,10 @@ delay and ranks the parameter sets by the sum of both errors.
 python -m evals.mujoco.drive_fit.hung_fit synth --mode chirp --out /tmp/x_chirp.npz --J 0.08 --k 2000 --c 10 --delay 6
 python -m evals.mujoco.drive_fit.hung_fit grid --bags <npz>/0216_excite_left_hip_roll_chirp.npz \
     <npz>/0216_excite_left_hip_roll_step.npz <npz>/0216_excite_right_hip_roll_chirp.npz \
-    <npz>/0216_excite_right_hip_roll_step.npz --walking grid_robocasa_d26.json --obs_delay 6 --jobs 14
+    <npz>/0216_excite_right_hip_roll_step.npz --walking grid_robocasa_d26.json --obs_delay 6 --jobs 2
 ```
 
 Pass `--mjcf <CL_Assets>/mujoco_assets/h1_2_magpie.xml` for an MJCF that already carries the table (c47975e or later);
 only the hip-roll line is then applied. `--plant mjcf` keeps the MJCF's own joints (GOLEM's sim before
-c47975e: link damping 10), for comparing with a GOLEM sim dry run. Run on the E-cores with nice 19 while a training runs:
-`taskset -c 16-31 nice -n 19`.
+c47975e: link damping 10), for comparing with a GOLEM sim dry run. Beside a training: at most 2 workers, nice 19, on the E-cores:
+`taskset -c 16-23 nice -n 19 ... --jobs 2`.
