@@ -138,8 +138,8 @@ def transfer(old: WorldModel, new: WorldModel, log=print) -> dict:
     def norm_in(nn_, no_, nkeys, okeys):
         ni, oi = _pairs(nkeys, okeys)
         if new.cfg["drop_const"]:
-            was_off = (no_.std <= no_.floor)[oi]
-            now_on = (nn_.std > nn_.floor)[ni]
+            was_off = (no_.std <= no_.floor).cpu()[oi]  # (ni / oi are cpu index tensors; the stats may be on cuda)
+            now_on = (nn_.std > nn_.floor).cpu()[ni]
             re = was_off & now_on
             reenabled.update(nkeys[int(i)] for i in ni[re])
             ni, oi = ni[~re], oi[~re]
