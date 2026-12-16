@@ -392,6 +392,29 @@ def test_guarded_metric_and_resume():
     assert ck2["metric"] == METRIC and ck2["best"] < 1e3 and ck2["best"] > 1e-9 and ck2["update"] == 6
 
 
+def test_fit_init_finetune():
+    """fit(init=...): the SuperMimic loop's refit continues from a saved model's weights with its normalisers kept,
+    on datasets remapped into its layout."""
+    d2 = os.path.join(_TMP, "syn2")
+    if not os.path.exists(os.path.join(d2, "schema.json")):
+        synthetic.generate(d2, n_envs=64, steps=600, chunk_len=300, seed=1)
+    cfg = FitCfg(updates=3, batch=128, hidden=(64, 64), eval_every=3, eval_windows=256, norm_windows=5_000,
+                 ckpt_every=3, ckpt_windows=256, datasets=[_data() + ":1:64"])
+    out0, out1 = os.path.join(_TMP, "fit_ft0"), os.path.join(_TMP, "fit_ft1")
+    fit(None, out0, cfg, "cpu", log=lambda *_: None)
+    m0 = WorldModel.load(os.path.join(out0, "model.pt"), "cpu")
+    logs = []
+    ft = dataclasses.replace(cfg, init=os.path.join(out0, "model.pt"), hidden=(32,), norm_windows=10,
+                             datasets=[d2 + ":1:64", _data() + ":1:32"], lr=1e-3)
+    m1, _ = fit(None, out1, ft, "cpu", log=logs.append)
+    assert any("fine-tuning" in str(x) for x in logs)
+    sd0, sd1 = m0.state_dict(), m1.state_dict()
+    assert sd0.keys() == sd1.keys()  # the saved architecture, not cfg.hidden
+    norm = [k for k in sd0 if k.startswith("norm_")]
+    assert norm and all(torch.equal(sd0[k], sd1[k].cpu()) for k in norm)
+    assert any(not torch.equal(sd0[k], sd1[k].cpu()) for k in sd0 if k not in norm)
+
+
 def test_exact_arm_target_and_feet_pass():
     """exact_arm_target: on true states the arm action's residual and commanded target at t+1 come out exactly from
     the state, the action and the recorded ramp (v3: ramp 1, v2b: ramp 0); exact feet_pass from the cycle buffer and

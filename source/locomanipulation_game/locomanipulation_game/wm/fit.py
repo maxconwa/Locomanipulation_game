@@ -79,6 +79,9 @@ class FitCfg:
     model: dict = dataclasses.field(default_factory=dict)  # WorldModel switches (WorldModel.DEFAULTS), e.g.
     #                                  dict(drop_const=True, in_clip=5.0, xi_noise=0.1, bool_loss="flip")
     env_yaml: str = "/home/max/wm_data/ckpts/paperv2d_57600/params/env.yaml"  # the task cfg (kernel std lists)
+    init: str = ""                   # a saved WorldModel to fine-tune (the SuperMimic loop's refit): its weights, switches
+    #                                  and normalisers are kept (hidden / model / norm_windows unused); the data is
+    #                                  remapped into its layout
     datasets: tuple = ()             # > 0: several datasets, "path:share[:max_envs]" each (MultiReplay; the first one's
     #                                  layout is the model's; data_dir is then unused)
     seed: int = 0
@@ -423,7 +426,9 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
         for spec in cfg.datasets:
             parts = spec.split(":")
             specs.append((parts[0], float(parts[1]) if len(parts) > 1 else 1.0, int(parts[2]) if len(parts) > 2 else 0))
-        rb = MultiReplay(specs, device, cfg.gpu_budget_gb, tuple(cfg.store_half), val_frac=cfg.val_frac, seed=cfg.seed)
+        init_schema = WorldModel.load(cfg.init, "cpu").schema if cfg.init else None
+        rb = MultiReplay(specs, device, cfg.gpu_budget_gb, tuple(cfg.store_half), val_frac=cfg.val_frac, seed=cfg.seed,
+                         schema=init_schema)
         log(f"datasets: {rb.describe()}")
         data_dir = ";".join(s[0] for s in specs)
     if rb is None:  # the validation envs are a fixed val_frac of ALL the dataset's envs, whatever max_envs
@@ -445,8 +450,14 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
             mcfg["reward_params"] = reward_params(env_cfg)
         if mcfg.get("exact_arm_target") and mcfg.get("arm_target") is None:
             mcfg["arm_target"] = arm_target_cfg(env_cfg)
-    model = WorldModel(rb.schema, hidden=tuple(cfg.hidden), bf16=cfg.bf16, **mcfg).to(device)
-    fit_normalisers(model, rb, cfg.norm_windows, gen)
+    if cfg.init:  # fine-tune: the saved model as it is (normalisers included: its input scaling stays put)
+        model = WorldModel.load(cfg.init, device).train()
+        if not hasattr(rb, "views") and rb.schema.to_json() != model.schema.to_json():
+            raise ValueError("fine-tuning on one dataset needs the model's own layout: pass --datasets (remapped)")
+        log(f"fine-tuning {cfg.init}")
+    else:
+        model = WorldModel(rb.schema, hidden=tuple(cfg.hidden), bf16=cfg.bf16, **mcfg).to(device)
+        fit_normalisers(model, rb, cfg.norm_windows, gen)
     groups = model.param_groups()
     lrs = dict(trunk=cfg.lr, bools=cfg.lr_bools, heads=cfg.lr_heads)
     wds = dict(trunk=cfg.weight_decay, bools=cfg.weight_decay, heads=cfg.head_weight_decay or cfg.weight_decay)
