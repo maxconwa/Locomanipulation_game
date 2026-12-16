@@ -79,12 +79,51 @@ class FitCfg:
     model: dict = dataclasses.field(default_factory=dict)  # WorldModel switches (WorldModel.DEFAULTS), e.g.
     #                                  dict(drop_const=True, in_clip=5.0, xi_noise=0.1, bool_loss="flip")
     env_yaml: str = "/home/max/wm_data/ckpts/paperv2d_57600/params/env.yaml"  # the task cfg (kernel std lists)
-    init: str = ""                   # a saved WorldModel to fine-tune (the SuperMimic loop's refit): its weights, switches
-    #                                  and normalisers are kept (hidden / model / norm_windows unused); the data is
-    #                                  remapped into its layout
+    init: str = ""                   # a saved WorldModel to fine-tune (the SuperMimic loop's refit; needs datasets): built
+    #                                  on the first dataset's layout with the saved switches and sizes (hidden / model
+    #                                  unused), exact modules rebuilt from it and env_yaml (init_model), weights and
+    #                                  normaliser stats transferred by name (wm/transfer.py)
     datasets: tuple = ()             # > 0: several datasets, "path:share[:max_envs]" each (MultiReplay; the first one's
     #                                  layout is the model's; data_dir is then unused)
     seed: int = 0
+
+
+ENV_DERIVED = ("lin_vel_stds", "ang_vel_stds", "reward_params", "arm_target")  # WorldModel cfg keys from the run cfg
+
+
+def init_model(path: str, data_dir: str, env_yaml: str, log=print) -> tuple:
+    """(new, old) for fine-tuning a saved model (old) on another run's data (e.g. PaperV2d's on V2f's): new is built on
+    the NEW dataset's schema (layout and meta) with old's switches and sizes, everything the exact modules read taken
+    from the new data and run cfg instead of the saved ones:
+      schema.meta     the new dataset's (schema.json): arm_ik (the DLS solve / posture bounds, DLSHint), joint_names
+                      (ExactBuffers), globals, obs_noise, ...; arm_ik from env_yaml (schedule.arm_ik_cfg) if the data
+                      did not record it
+      cfg             lin_vel_stds / ang_vel_stds / reward_params (ExactRewards) and arm_target (ExactArmTarget's
+                      bounds, gains, effort) recomputed from env_yaml
+    The exact modules hold no weights. After new's normalisers are fitted on the new data, wm.transfer.transfer
+    copies old's weights and normaliser stats by name (new fields: zero-initialised inputs / outputs)."""
+    from .schedule import arm_ik_cfg, arm_target_cfg, load_env_yaml, reward_params
+    from .schema import Schema
+    old = WorldModel.load(path, "cpu")
+    schema = Schema.from_json(open(os.path.join(data_dir, "schema.json")).read())
+    env_cfg = load_env_yaml(env_yaml)
+    mc = dict(old.cfg)
+    if mc.get("dls_hint") and "arm_ik" not in schema.meta:
+        schema.meta["arm_ik"] = arm_ik_cfg(env_cfg)
+    if mc.get("exact_rewards"):
+        bv = env_cfg["commands"]["base_velocity"]
+        mc.update(lin_vel_stds=list(bv["lin_vel_stds"]), ang_vel_stds=list(bv["ang_vel_stds"]),
+                  reward_params=reward_params(env_cfg))
+    if mc.get("exact_arm_target"):
+        mc["arm_target"] = arm_target_cfg(env_cfg)
+    for k in ("a_mean", "golem_head"):  # derived from the schema at construction: let the new one decide
+        mc.pop(k, None)
+    new = WorldModel(schema, **mc)
+    changed = [k for k in ENV_DERIVED if old.cfg.get(k) != mc.get(k)]
+    if old.schema.meta.get("arm_ik") != schema.meta.get("arm_ik"):
+        changed.append("arm_ik")
+    log(f"init {path}: exact modules rebuilt from {env_yaml} and {data_dir}/schema.json; changed: {changed or 'none'}")
+    return new, old
 
 
 def batch_ramp(model: WorldModel, b: dict):
@@ -426,11 +465,13 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
         for spec in cfg.datasets:
             parts = spec.split(":")
             specs.append((parts[0], float(parts[1]) if len(parts) > 1 else 1.0, int(parts[2]) if len(parts) > 2 else 0))
-        init_schema = WorldModel.load(cfg.init, "cpu").schema if cfg.init else None
+        init = init_model(cfg.init, specs[0][0], cfg.env_yaml, log) if cfg.init else None
         rb = MultiReplay(specs, device, cfg.gpu_budget_gb, tuple(cfg.store_half), val_frac=cfg.val_frac, seed=cfg.seed,
-                         schema=init_schema)
+                         schema=init[0].schema if init is not None else None)
         log(f"datasets: {rb.describe()}")
         data_dir = ";".join(s[0] for s in specs)
+    elif cfg.init:
+        raise ValueError("fine-tuning (init) takes --datasets (the data is remapped into the model's layout)")
     if rb is None:  # the validation envs are a fixed val_frac of ALL the dataset's envs, whatever max_envs
         env_ids, val_ids = Replay.choose_envs(Replay.n_envs_of(data_dir), cfg.max_envs, cfg.val_frac, cfg.seed)
         rb = Replay.load(data_dir, device, cfg.gpu_budget_gb, tuple(cfg.store_half), env_ids=env_ids, keys=FIT_KEYS)
@@ -450,10 +491,12 @@ def fit(data_dir: str, out_dir: str, cfg: FitCfg, device: str = "cuda", rb: Repl
             mcfg["reward_params"] = reward_params(env_cfg)
         if mcfg.get("exact_arm_target") and mcfg.get("arm_target") is None:
             mcfg["arm_target"] = arm_target_cfg(env_cfg)
-    if cfg.init:  # fine-tune: the saved model as it is (normalisers included: its input scaling stays put)
-        model = WorldModel.load(cfg.init, device).train()
-        if not hasattr(rb, "views") and rb.schema.to_json() != model.schema.to_json():
-            raise ValueError("fine-tuning on one dataset needs the model's own layout: pass --datasets (remapped)")
+    if cfg.init:  # fine-tune: the new data's layout and exact modules, the saved weights and normalisers by name
+        from .transfer import transfer
+        model = init[0].to(device)
+        fit_normalisers(model, rb, cfg.norm_windows, gen)  # (new dims' stats; matched dims are overwritten)
+        transfer(init[1].to(device), model, log)
+        model.train()
         log(f"fine-tuning {cfg.init}")
     else:
         model = WorldModel(rb.schema, hidden=tuple(cfg.hidden), bf16=cfg.bf16, **mcfg).to(device)
