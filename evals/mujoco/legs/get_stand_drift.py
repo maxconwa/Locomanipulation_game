@@ -52,9 +52,9 @@ def job(spec):
     from evals.mujoco.arms import get_skill_replay as SR
     from evals.mujoco.policy import combined_settings
     torch.set_num_threads(1)
-    label, export, mode, run, goals_path, plant, drive, seconds, seed, e = spec
+    label, export, mode, run, goals_path, plant, drive, seconds, seed, e, obs_delay_ms = spec
     settings = combined_settings(export, export)
-    sim = R.make_sim(settings, export, export, plant, drive=drive)
+    sim = R.make_sim(settings, export, export, plant, drive=drive, obs_delay_ms=obs_delay_ms)
     rng = np.random.default_rng(seed + e)
     sim.reset(rng)
     R.reset_actors(sim)
@@ -144,23 +144,26 @@ def main():
     p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"])
     p.add_argument("--drive", default="on", choices=["on", "off"])
     p.add_argument("--seed", type=int, default=7)
+    from evals.common import conditions as C
+    C.add_obs_delay_argument(p)
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--out", required=True, help="Output base: <out>.json and <out>.md")
     a = p.parse_args()
     from evals.mujoco.arms.get_skill_replay import skill_runs
     labels = a.label or [os.path.basename(os.path.normpath(x)) for x in a.export]
     runs = skill_runs(a.goals, "upper_ik", a.seq)
-    specs = [(lab, os.path.abspath(ex), mode, runs[e % len(runs)], a.goals, a.plant, a.drive, a.seconds, a.seed, e)
+    specs = [(lab, os.path.abspath(ex), mode, runs[e % len(runs)], a.goals, a.plant, a.drive, a.seconds, a.seed, e,
+              a.obs_delay_ms)
              for lab, ex in zip(labels, a.export) for mode in a.arms.split(",") for e in range(a.episodes)]
     print(f"[drift] {len(specs)} episodes on {a.workers} workers: {a.seconds:g} s zero command, plant {a.plant},"
-          f" drive {a.drive}, arms {a.arms}, goals {a.goals} ({a.seq}: {len(runs)} runs)", flush=True)
+          f" drive {a.drive}, obs delay {a.obs_delay_ms:g} ms, arms {a.arms}, goals {a.goals} ({a.seq}: {len(runs)} runs)", flush=True)
     with Pool(a.workers) as pool:
         rows = pool.map(job, specs)
-    conditions = {"plant": a.plant, "drive": a.drive, "obs_delay_ms": 0.0, "seconds": a.seconds, "settle_s": SETTLE_S,
+    conditions = {"plant": a.plant, "drive": a.drive, "obs_delay_ms": a.obs_delay_ms, "seconds": a.seconds, "settle_s": SETTLE_S,
                   "window_s": WINDOW_S, "goals": a.goals, "seq": a.seq, "seed": a.seed}
     json.dump({"conditions": conditions, "episodes": rows}, open(a.out + ".json", "w"), indent=1)
     md = (f"# Stand drift under a zero velocity command\n\n{a.seconds:g} s per episode after {SETTLE_S:g} s at rest,"
-          f" plant {a.plant}, hip-roll drive {a.drive}. skills: the arms replaying a real {a.seq} run's goals"
+          f" plant {a.plant}, hip-roll drive {a.drive}, joint readings {a.obs_delay_ms:g} ms late. skills: the arms replaying a real {a.seq} run's goals"
           f" (skill_goals.npz, recorded holds); still: the arms policy with no goal (at rest).\n\n" + table(rows) + "\n")
     open(a.out + ".md", "w").write(md)
     print(md)
