@@ -12,6 +12,7 @@
 """
 
 import json
+import math
 import os
 import re
 import sys
@@ -23,7 +24,8 @@ import _nosim  # noqa: F401,E402
 import pytest  # noqa: E402
 import torch  # noqa: E402
 
-from locomanipulation_game.wm.loop import Loop, LoopCfg, fresh_specs, mix_specs, real_falls  # noqa: E402
+from locomanipulation_game.wm.loop import (Loop, LoopCfg, fresh_specs, imagined_returns, mix_specs,  # noqa: E402
+                                           real_falls, real_metrics)
 
 torch.set_num_threads(min(8, torch.get_num_threads()))
 DONE = ["time_out", "fell", "terrain_out_of_bounds", "golem_estop", "golem_trip_new_legs", "golem_trip_new_arms"]
@@ -221,3 +223,116 @@ def test_trust_off_keeps_recorded_path():
     rnn, trust = tr._burn_in(b)
     assert float(trust) == 0 and tr.im.ref is None
     assert torch.equal(rnn["legs"][0], b["h_legs"][:, tr.cfg.burn_in].unsqueeze(0))
+
+
+def _full_data(out, legs_r=1.0, arms_r=2.0, envs=4, steps=200, reset_at=None):
+    """A dataset with the groups real_metrics reads: one reward term per body (constant), lambdas 0, ramp 1, the
+    command (1, 0, 0), the root at yaw 90 deg moving at +y in the world (so +x in its frame: perfect tracking)."""
+    os.makedirs(out, exist_ok=True)
+    g = lambda name, start, size, kind="float": dict(name=name, start=start, size=size, kind=kind, source="")  # noqa: E731
+    sg = [g("env.command_manager._terms[base_velocity].vel_command_b", 0, 3), g("physics/root_quat_w", 3, 4, "quat"),
+          g("physics/root_lin_vel_w", 7, 3), g("physics/root_ang_vel_w", 10, 3)]
+    meta = {"bodies": ["legs", "arms"], "possible_agents": ["legs", "arms"],
+            "agent_bodies": {"legs": ["legs"], "arms": ["arms"]}, "reward_share_ramp_agents": [],
+            "warm_start_ramp_bodies": [], "lambda_agents": ["legs", "arms"], "terminated_terms": ["fell", "golem_estop"]}
+    sch = dict(state_groups=sg, xi_groups=[g("lambdas", 0, 2)], exo_groups=[], action_dims={"legs": 12, "arms": 15},
+               reward_terms=["legs/track", "arms/reach"], reward_weights={}, share_terms={"legs": ["legs/track"], "arms": ["arms/reach"]},
+               done_terms=DONE, obs_groups={}, step_dt=0.01, termination_penalty=0.0, golem_estop_penalty=0.0,
+               meta=meta)
+    json.dump(sch, open(os.path.join(out, "schema.json"), "w"))
+    s = torch.zeros(steps, envs, 13)
+    s[..., 0] = 1.0
+    s[..., 3], s[..., 6] = math.cos(math.pi / 4), math.sin(math.pi / 4)  # yaw +90 deg
+    s[..., 8] = 1.0
+    r = torch.zeros(steps, envs, 2)
+    r[..., 0], r[..., 1] = legs_r, arms_r
+    reset = torch.zeros(steps, envs, dtype=torch.bool)
+    if reset_at is not None:
+        reset[reset_at] = True
+    half = steps // 2
+    for i in range(2):
+        sl = slice(i * half, (i + 1) * half)
+        torch.save({"s": s[sl], "r": r[sl], "d": torch.zeros(half, envs, len(DONE)), "xi": torch.zeros(half, envs, 2),
+                    "ramp": torch.ones(half), "reset": reset[sl]}, os.path.join(out, f"chunk_{i:04d}.pt"))
+
+
+def test_real_metrics():
+    out = tempfile.mkdtemp()
+    _full_data(out)
+    m = real_metrics(out, horizon=10, gamma=0.9, stride=5)
+    geo = sum(0.9 ** k for k in range(10))
+    assert abs(m["reward_per_step"]["legs"] - 0.01) < 1e-7 and abs(m["reward_per_step"]["arms"] - 0.02) < 1e-7
+    assert abs(m["returns"]["legs"] - 0.01 * geo) < 1e-6 and abs(m["returns"]["arms"] - 0.02 * geo) < 1e-6
+    assert abs(m["terms"]["legs/track"] - 0.01) < 1e-7
+    t = m["tracking"]
+    assert abs(t["cos_v"] - 1.0) < 1e-5 and t["lin_err"] < 1e-5 and t["ang_err"] < 1e-6 and t["moving_share"] == 1.0
+    # a reset at every step: each window keeps only its first step's reward
+    out2 = tempfile.mkdtemp()
+    _full_data(out2, reset_at=slice(None))
+    assert abs(real_metrics(out2, horizon=10, gamma=0.9, stride=5)["returns"]["legs"] - 0.01) < 1e-7
+    # the old datasets (d / reset only): nothing
+    out3 = tempfile.mkdtemp()
+    _fake_data(out3, falls=0)
+    assert real_metrics(out3) == {}
+
+
+def test_imagined_returns():
+    p = os.path.join(tempfile.mkdtemp(), "log.jsonl")
+    with open(p, "w") as f:
+        for u in range(1, 7):
+            f.write(json.dumps({"update": u, "legs/J_noboot": float(u), "legs/data": 5.0, "arms/J_noboot": 1.0}) + "\n")
+        f.write("not json\n")
+    im = imagined_returns(p, 3, 6)
+    assert im["J_noboot"] == {"arms": 1.0, "legs": 5.0} and im["data"] == {"legs": 5.0}
+
+
+def test_return_trip_and_gap():
+    out = tempfile.mkdtemp()
+    lp = Loop(_cfg(out, return_tol=0.05, gap_ratio=2.0), runner=FakeRunner(lambda ck: 0), log=lambda *_: None)
+    lp.st["base"] = {"returns": {"legs": 4.0, "arms": 2.0}}
+    assert lp._return_trip({"returns": {"legs": 3.9, "arms": 0.1}}) == []  # within 5 %; arms not watched
+    assert lp._return_trip({"returns": {"legs": 3.7, "arms": 2.0}}) == ["legs"]
+    lp.st["base"] = {"returns": {"legs": -4.0}}
+    assert lp._return_trip({"returns": {"legs": -4.1}}) == [] and lp._return_trip({"returns": {"legs": -4.3}}) == ["legs"]
+    os.makedirs(lp.policy_dir, exist_ok=True)
+    with open(os.path.join(lp.policy_dir, "log.jsonl"), "w") as f:
+        for u in range(1, 201):
+            f.write(json.dumps({"update": u, "legs/J_noboot": 9.0 if u > 100 else 4.0}) + "\n")
+    g = lp._gap({"returns": {"legs": 4.0}}, 100, 200)
+    assert g["legs"]["imagined"] == 9.0 and abs(g["legs"]["ratio"] - 2.25) < 1e-9
+
+
+class GapRunner(FakeRunner):
+    """FakeRunner whose datasets carry real_metrics' groups (legs return constant) and whose train_policy writes
+    log.jsonl rows with J_noboot = imagined."""
+
+    def __init__(self, imagined):
+        super().__init__(lambda ck: 0)
+        self.imagined = imagined
+
+    def __call__(self, cmd, log_path, env):
+        rc = super().__call__(cmd, log_path, env)
+        line = " ".join(cmd)
+        if "train_policy.py" in line:
+            out = cmd[cmd.index("--out") + 1]
+            step = torch.load(os.path.join(out, "trainer_state.pt"))["step"]
+            n = int(cmd[cmd.index("--updates") + 1])
+            with open(os.path.join(out, "log.jsonl"), "a") as f:
+                for u in range(step - n + 1, step + 1):
+                    f.write(json.dumps({"update": u, "legs/J_noboot": self.imagined}) + "\n")
+        elif "collect.py" in line:
+            o = re.search(r"--out (\S+)", line).group(1)
+            _full_data(o, steps=200)
+        return rc
+
+
+def test_loop_early_refit_on_gap():
+    out = tempfile.mkdtemp()
+    # real legs return 0.01 x sum(0.99^k, k < 100) ~ 0.634; imagined 2.0: ratio ~3.2 > 2 every segment
+    st = Loop(_cfg(out, rounds=1, policy_updates=400, gap_ratio=2.0, gap_segments=2,
+                   policy_args=("--horizon", "100")), runner=GapRunner(2.0), log=lambda *_: None).run()
+    ev = [json.loads(x) for x in open(os.path.join(out, "loop_log.jsonl"))]
+    kinds = [e["event"] for e in ev]
+    assert kinds == ["base_check", "check", "check", "early_refit", "collect", "refit", "stop"], kinds
+    assert ev[0]["event"] == "base_check" and ev[1]["gap"]["legs"]["ratio"] > 2 and ev[2]["gap_streak"] == 2
+    assert not ev[1]["trip"] and ev[1]["tracking"]["cos_v"] > 0.999 and st["round"] == 1
