@@ -5,9 +5,12 @@ deterministic actions, and every step compares, on env 0:
   net/*              the exported legs.pt / arms.pt on the env's observation vs skrl's mean action (clamped)
   imu/gyro_lowpass   lmg_deploy's gyro low-pass on the env's IMU samples vs the env's
   kin/rest_pose      lmg_deploy's kinematics' wrist poses at the default joint angles vs the env's rest pose
-  kin/arm_solve      lmg_deploy's kinematics' damped-least-squares solve vs the arm command's joint solution
-                     (ArmTargetsCommand.seed_q): the export's step_iters iterations from the env's last solution
-                     toward its command, on the steps without a new goal
+  kin/arm_solve      lmg_deploy's kinematics' damped-least-squares solve vs the arm command's own solve
+                     (ArmTargetsCommand._solve) run in float64: the export's step_iters iterations from the env's last
+                     solution toward its command, on the steps without a new goal. The env solves in float32, which
+                     near a joint bound can flip the solve's free-joint mask (|q - bound| < 1e-3) and move a step by up
+                     to max_step; lmg_deploy solves in float64, so the check is against the env's solve in float64. The
+                     env's own float32 solution's distance from it is reported (info.env_solve_float32), not judged
 and, with lmg_deploy's controller (MarlController, numpy + pinocchio) synced to the env's command and action state
 (arm goal, joint solution and its error, velocity command and its low-pass, gait clock, last actions, the arms'
 residual, trajectory, integral and latch, each agent's reward-share lambda):
@@ -66,6 +69,8 @@ from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.assets.h1_2 import CL_ASSETS_DIR  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.hip_roll_drive import reported_joint_state  # noqa: E402
+from locomanipulation_game.tasks.locomanip_marl.mdp.arm_kinematics import (  # noqa: E402
+    ArmKinematics as EnvArmKinematics)
 from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, replay_run  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -133,6 +138,10 @@ def main(env_cfg, agent_cfg: dict):
     base = env.unwrapped
     robot, imu = base.scene["robot"], base.scene["imu"]
     arm, vel = base.command_manager.get_term("arm_targets"), base.command_manager.get_term("base_velocity")
+    # the arm command's solve in float64 (lmg_deploy's precision): kin/arm_solve's reference
+    env_kin64 = EnvArmKinematics(arm.cfg.kinematics_urdf, arm.cfg.kinematics_spheres, device=arm.device,
+                                 torso_q=arm._kin._default_torso_q, dtype=torch.float64)
+    env_solve_float32 = 0.0
     legs_term, arms_term = base.action_manager.get_term("joint_pos"), base.action_manager.get_term("arm_pos")
     ids = robot.find_joints(names, preserve_order=True)[0]
     runner = MarlRunner(env, agent_cfg)
@@ -274,7 +283,15 @@ def main(env_cfg, agent_cfg: dict):
             # the same goal a step on: the env's solution is step_iters iterations from its last one
             deploy_seed = solved(arm.believed_b[0].double().cpu().numpy(), last_seed, int(solve["step_iters"]))
             env_seed = arm.seed_q[0].double().cpu().numpy().reshape(-1)
-            worst["kin/arm_solve"] = max(worst["kin/arm_solve"], float(np.abs(deploy_seed - env_seed).max()))
+            low_b, high_b = (b.to(torch.float64) for b in arm._step_bounds())
+            env64 = env_kin64.solve(
+                arm.believed_b[:1].to(torch.float64),
+                torch.as_tensor(last_seed, dtype=torch.float64, device=arm.device)[None],
+                low_b, high_b, iters=int(arm.cfg.step_solve_iters), damping=arm.cfg.solve_damping,
+                rot_weight=arm.cfg.solve_rot_weight, torso_weight=arm.cfg.solve_torso_weight,
+                torso_center_gain=arm.cfg.solve_torso_center_gain)[0].cpu().numpy()
+            worst["kin/arm_solve"] = max(worst["kin/arm_solve"], float(np.abs(deploy_seed - env64).max()))
+            env_solve_float32 = max(env_solve_float32, float(np.abs(env_seed - env64).max()))
         if done:
             legs_net.reset(), arms_net.reset()
         runner.agent.reset_rnn(terminated["legs"] | truncated["legs"])  # every env's, as training zeroed them
@@ -282,7 +299,8 @@ def main(env_cfg, agent_cfg: dict):
     result = {"checkpoint": args.checkpoint, "export": args.export, "steps": args.steps,
               "physics": {"dt": env_cfg.sim.dt, "decimation": env_cfg.decimation},
               "controller_refused": refused, "not_compared": not_compared,
-              "worst_abs_diff": {k: float(f"{v:.3g}") for k, v in worst.items()}}
+              "worst_abs_diff": {k: float(f"{v:.3g}") for k, v in worst.items()},
+              "info": {"env_solve_float32": float(f"{env_solve_float32:.3g}")}}
     print(json.dumps(result, indent=1))
     json.dump(result, open(os.path.join(out_dir, "parity.json"), "w"), indent=1)
     over = {k: v for k, v in worst.items() if v > args.tolerance}
