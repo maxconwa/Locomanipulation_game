@@ -130,6 +130,8 @@ def test_loop_control_flow():
     assert "round_0/data" in pol[2] and "round_0/data" in [c for c in r.calls if "fit.py" in c][1]
     checks = [c for c in r.calls if "collect.py" in c and "--deterministic" in c]
     assert all("--seed 7" in c and "--num_envs 64" in c for c in checks)
+    collects = [c for c in r.calls if "collect.py" in c and "--deterministic" not in c]
+    assert collects and all("--noise 0.05 0.2 --det_share 0.5" in c for c in collects)  # as phase1_v2f_policy
     # a rerun of a finished loop does nothing
     n = len(r.calls)
     Loop(_cfg(out), runner=r, log=lambda *_: None).run()
