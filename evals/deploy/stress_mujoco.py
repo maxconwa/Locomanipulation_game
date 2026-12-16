@@ -282,7 +282,7 @@ class StressMujoco(MarlMujoco):
     def motor_q(self) -> np.ndarray:
         return self.reported_q() + self.enc
 
-    def measured_q(self) -> np.ndarray:
+    def measured_q_now(self) -> np.ndarray:
         return self.motor_q()
 
     def pd_gains(self):
@@ -304,6 +304,7 @@ class StressMujoco(MarlMujoco):
                 d.qvel[0:6] = 0.0
             qd = d.qvel[self.vadr].copy()
             self._sample_dq()
+            self._sample_reading()
             self.sub += 1
             # the legs' motion, rad/s rms over 0.1 s: what drives the structure-borne shake
             self.leg_rms += m.opt.timestep / 0.1 * (math.sqrt(np.mean(qd[:12] ** 2)) - self.leg_rms)

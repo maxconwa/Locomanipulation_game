@@ -52,9 +52,9 @@ def job(spec):
 
     from evals.mujoco import runner as R
     torch.set_num_threads(1)
-    e, cmds, settings, legs_export, arms_export, plant, seed, share, drive = spec
+    e, cmds, settings, legs_export, arms_export, plant, seed, share, drive, obs_delay_ms = spec
     sim = R.make_sim(settings, legs_export, arms_export, plant, hold_zero=arms_export is None, share=share,
-                     drive=drive)
+                     drive=drive, obs_delay_ms=obs_delay_ms)
     rng = np.random.default_rng(seed + e)
     sim.reset(rng)
     R.reset_actors(sim)
@@ -111,7 +111,7 @@ def out_base(checkpoint, a) -> str:
     if a.arms_checkpoint:
         arms = checkpoint if a.arms_checkpoint == "same" else a.arms_checkpoint
         suffix += f"_with_{runs.short(runs.run_dir_of(arms))}_{runs.step_of(arms)}"
-    suffix += C.reward_share_suffix(a.reward_share) + C.drive_suffix(a.drive)
+    suffix += C.reward_share_suffix(a.reward_share) + C.drive_suffix(a.drive) + C.obs_delay_suffix(a.obs_delay_ms)
     return str(outputs.base(runs.name(run_dir), "mujoco", "legs", "scorecard", runs.step_of(checkpoint), suffix))
 
 
@@ -146,10 +146,10 @@ def score_one(a, checkpoint: str | None):
     else:
         cmds, kinds = L.program(a.num_envs, a.segments_per_env, dt, rng, full)
     specs = [(e, cmds[e], settings, str(legs_export), str(arms_export) if arms_export else None, a.plant, a.seed, share,
-              a.drive) for e in range(a.num_envs)]
+              a.drive, a.obs_delay_ms) for e in range(a.num_envs)]
     print(f"[evals] mujoco legs scorecard: {a.num_envs} robots x {cmds.shape[1] * dt:.0f} s,"
           f" {'training-distribution' if a.training_commands else 'scripted'} commands, plant {a.plant}, drive {a.drive},"
-          f" {a.workers} workers; arms {'policy ' + str(arms_export) if arms_export else 'held at 0 rad'};"
+          f" obs delay {a.obs_delay_ms:g} ms, {a.workers} workers; arms {'policy ' + str(arms_export) if arms_export else 'held at 0 rad'};"
           f" reward share {share}", flush=True)
     with Pool(a.workers) as pool:
         results = sorted(pool.map(job, specs), key=lambda x: x[0])
@@ -168,7 +168,8 @@ def score_one(a, checkpoint: str | None):
                          actions="mean", arms="policy" if arms_export else "zero",
                          **({"commands": "training"} if a.training_commands else {}),
                          **({"wrist_up_cone_deg": R.wrist_up_cone(settings)} if arms_export else {}),
-                         **R.reward_share_condition(share), **C.drive_condition(a.drive)))
+                         **R.reward_share_condition(share), **C.drive_condition(a.drive),
+                         **C.obs_delay_condition(a.obs_delay_ms)))
     scorecard.write(base, out, L.rows(out), L.header(out), L.footer(out))
     print(open(base + ".md").read())
     print(f"[evals] wrote {base}.json / .md")
@@ -193,6 +194,7 @@ def main():
     p.add_argument("--seed", type=int, default=D["seed"])
     p.add_argument("--plant", default=D["plant"], choices=["isaac", "robocasa"])
     C.add_drive_argument(p)
+    C.add_obs_delay_argument(p)
     p.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
     p.add_argument("--force", action="store_true")
     p.add_argument("--out")
