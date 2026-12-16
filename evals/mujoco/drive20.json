@@ -3,12 +3,13 @@
   "joints": [
    ".*_hip_roll_joint"
   ],
-  "J": 0.08,
-  "k": 2000.0,
+  "J": 0.03,
+  "k": 1500.0,
   "c": 10.0,
   "delay_ms": 4.0,
-  "fit": "2026-11-27, ~/bags/coop150k_2026-11-24/analysis/drive20/fit_drive.py: FastEnv60k walking the 11-24 Nav2 schedule with a multisine on the hip-roll targets, against the robot's command->angle and target->reported-velocity curves (sport-mode and Coop bags), 16-24 Hz weighted x4; error 0.23 (rigid 15.9). At 20 Hz angle 0.101/-86 deg (robot 0.110/-94), velocity 9.1/-148 (robot 9.4/-154). Acceptance (accept.py, measured noise): hip-roll 15-25 Hz band FastEnv60k 24, Coop200k@120k 42, Coop150k 96 (robot 78-99), DrBags120k 226 mrad; rigid 12/7/15/9. GOLEM's sim uses the same J, k, c (golem_robocasa/h12_drive.py, on by default since GOLEM PR #54).",
-  "delay_note": "delay_ms 4: the joint targets reach the motors this late (GOLEM golem_robocasa/h12_drive.py's delay line and 4090 LMG's reference drive_sim.py); the 2026-11-27 fit put 2 ms on the commands and 6 ms on the policy's readings (8 ms in all, the bags' ~10)"
+  "fit": "2026-12-16 refit on the measured plant (evals/mujoco/drive_fit: walking_fit.py, CL_Assets c47975e's joint dynamics with the hip rolls at armature 0.01, damping 0, friction 0.2): the same walking curves and score as the 2026-11-27 fit, 4 seeds. 4 ms on the targets + 4 ms on every joint reading: error 0.234; at 20 Hz angle 0.097/-94 deg (robot 0.110/-94), velocity 8.6/-144 (robot 9.4/-154). The old J 0.08, k 2000, c 10 there: 0.292. At 2 ms + 6 ms J 0.05, k 1500, c 10 scores 0.211 and the old values 0.234 (0.220 on the old plant, rigid 14.7). With no reading delay every J, k, c scores 0.58 or worse (4 ms; a single 6/8/10 ms 0.50-0.65), and 4 + 2 ms 0.36: the velocity curve's phase needs about 4-6 ms on the readings. The walking curves leave a ridge along sqrt(k/J) = 25-35 Hz (J 0.03-0.08 within the seeds' spread); hung_fit.py on the 2026-12-16 chirp and step bags is to pin it. Superseded 2026-11-27 fit: J 0.08, k 2000, c 10 on the MJCF's link damping 10. It assumes the measured plant: with CL_Assets before the hip rolls' damping-10 override is dropped (this repo's submodule at ed592de has no joint table at all), the link carries damping 10 the fit did not.",
+  "delay_note": "delay_ms 4: the joint targets reach the motors this late (GOLEM golem_robocasa/h12_drive.py's delay line). The fit also put 4 ms on every joint's q and dq reading (reading_delay_ms), which GOLEM's sim gets from its stack (lmg_deploy's /lowstate sample and inference, golem_safety's relay) and this repo's MarlMujoco does not model: here the drive runs at the 4 + 0 ms structure (error about 0.6 with any J, k, c).",
+  "reading_delay_ms": 4.0
  },
  "isaac": {
   "joints": [
