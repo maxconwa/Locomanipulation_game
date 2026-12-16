@@ -42,8 +42,12 @@ p.add_argument("--seed", type=int, default=0)
 p.add_argument("--open_loop", action="store_true",
                help="replay the recorded actions (and exo draws) instead of running the policy: the dynamics' own drift")
 p.add_argument("--out")
+p.add_argument("--device", default="cuda")
+p.add_argument("--threads", type=int, default=0)
 a = p.parse_args()
-dev = "cuda"
+dev = a.device
+if a.threads:
+    torch.set_num_threads(a.threads)
 torch.manual_seed(a.seed)
 wm = WorldModel.load(a.wm, dev).eval()
 rb = Replay.load(a.data, dev, 0.0, ("o",), env_ids=torch.arange(a.max_envs),
