@@ -53,7 +53,7 @@ def read_imu(run_dir: Path) -> dict:
 
 
 def read_target_limits(run_dir: Path) -> dict[str, tuple[float, float]]:
-    """joint name -> (low, high) a run's action terms clipped every target into (GOLEM's position e-stop range,
+    """joint name -> (low, high) a run's action terms clipped every target into (at least 1 deg inside GOLEM's position e-stop,
     actions.*.joint_limits in params/env.yaml)."""
     actions = _yaml_load_any((Path(run_dir) / "params" / "env.yaml").read_text())["actions"]
     limits = {}

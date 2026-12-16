@@ -334,7 +334,7 @@ class MarlMujoco:
         margin = float(settings["target_margin"])
         self.lower = np.array([lim[n][0] for n in ALL_NAMES]) - margin
         self.upper = np.array([lim[n][1] for n in ALL_NAMES]) + margin
-        # the run's own target clip, GOLEM's position e-stop range (export.yaml target_limits)
+        # the run's own target clip (export.yaml target_limits: at least 1 deg inside GOLEM's position e-stop)
         for i, n in enumerate(ALL_NAMES):
             if n in settings["target_limits"]:
                 low, high = settings["target_limits"][n]

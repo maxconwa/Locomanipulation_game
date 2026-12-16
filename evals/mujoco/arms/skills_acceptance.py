@@ -43,8 +43,8 @@ def step_of(path: Path) -> int:
 
 
 def replay(checkpoint: Path, timing: str, a) -> dict:
-    """Run the replay for one timing; {residual: (reached, goals, falls)} and {residual: (the smallest e-stop margin
-    deg, its joint)} from its 'all' row."""
+    """Run the replay for one timing; {residual: (reached, goals, falls)} and {residual: {kind: (the smallest margin
+    deg, its joint)}} (kind: clip, the target clip; estop, GOLEM's e-stop) from its 'all' row."""
     cmd = [sys.executable, "-m", "evals.mujoco.arms.get_skill_replay", "--checkpoint", str(checkpoint),
            "--goals", a.goals, "--seq", a.seq, "--mode", "free", "--residual", "on,0", "--timing", timing,
            "--workers", str(a.workers), "--drive", a.drive]
@@ -62,7 +62,8 @@ def replay(checkpoint: Path, timing: str, a) -> dict:
         rows = res["results"][f"free_residual_{residual}"]["per_goal"]
         row = next(r for r in rows if r["goal"] == "all") if len(rows) > 1 else rows[0]
         rates[residual] = (row["reached_deploy"], row["episodes"], row["falls"])
-        margins[residual] = (row.get("estop_margin_deg"), row.get("estop_margin_joint"))
+        margins[residual] = {kind: (row.get(f"{kind}_margin_deg"), row.get(f"{kind}_margin_joint"))
+                             for kind in ("clip", "estop")}
     return {"rates": rates, "margins": margins, "json": written[-1] + ".json"}
 
 
@@ -76,8 +77,8 @@ def score(checkpoint: Path, a) -> dict:
             row[f"{timing}_{residual}"] = hit / n if n else float("nan")
             row[f"{timing}_{residual}_n"] = n
             row[f"{timing}_{residual}_falls"] = falls
-            row[f"{timing}_{residual}_estop_margin_deg"], row[f"{timing}_{residual}_estop_margin_joint"] = \
-                r["margins"][residual]
+            for kind, (deg, joint) in r["margins"][residual].items():
+                row[f"{timing}_{residual}_{kind}_margin_deg"], row[f"{timing}_{residual}_{kind}_margin_joint"] = deg, joint
         row[f"{timing}_json"] = r["json"]
     row["pass"] = passes(row)
     return row
@@ -113,9 +114,11 @@ def write(run_dir: Path, row: dict):
                 f"{'PASS' if row['pass'] else 'fail'} |\n")
     print(f"[acceptance] step {row['step']}: reactive {pct(row['reactive_on'])} (base {pct(row['reactive_0'])}), "
           f"speed {pct(row['holds_on'])} (base {pct(row['holds_0'])}), falls {row['reactive_on_falls']} / "
-          f"{row['holds_on_falls']}, min e-stop margin (on) {row.get('reactive_on_estop_margin_deg')} deg "
-          f"({row.get('reactive_on_estop_margin_joint')}) / {row.get('holds_on_estop_margin_deg')} deg "
-          f"({row.get('holds_on_estop_margin_joint')}): {'PASS' if row['pass'] else 'fail'}"
+          f"{row['holds_on_falls']}, min margin (on, reactive / speed) to the e-stop "
+          f"{row.get('reactive_on_estop_margin_deg')} ({row.get('reactive_on_estop_margin_joint')}) / "
+          f"{row.get('holds_on_estop_margin_deg')} ({row.get('holds_on_estop_margin_joint')}) deg, to the clip "
+          f"{row.get('reactive_on_clip_margin_deg')} / {row.get('holds_on_clip_margin_deg')} deg: "
+          f"{'PASS' if row['pass'] else 'fail'}"
           f" -> {md}", flush=True)
 
 
