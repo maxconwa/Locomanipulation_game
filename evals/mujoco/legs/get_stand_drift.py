@@ -45,6 +45,18 @@ def yaw_of(q) -> float:
     return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
 
 
+def set_contact(m, cone: str = "pyramidal", impratio: float | None = None, floor_friction: float | None = None):
+    """The contact model's knobs: the friction cone, impratio, and the floor's sliding friction (the floor given
+    priority, so its friction is the contact's whatever the feet's)."""
+    import mujoco
+    m.opt.cone = mujoco.mjtCone.mjCONE_ELLIPTIC if cone == "elliptic" else mujoco.mjtCone.mjCONE_PYRAMIDAL
+    if impratio is not None:
+        m.opt.impratio = impratio
+    if floor_friction is not None:
+        g = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "floor")
+        m.geom_friction[g, 0], m.geom_priority[g] = floor_friction, 1
+
+
 def job(spec):
     import torch
 
@@ -52,9 +64,10 @@ def job(spec):
     from evals.mujoco.arms import get_skill_replay as SR
     from evals.mujoco.policy import combined_settings
     torch.set_num_threads(1)
-    label, export, mode, run, goals_path, plant, drive, seconds, seed, e, obs_delay_ms = spec
+    label, export, mode, run, goals_path, plant, drive, seconds, seed, e, obs_delay_ms, contact = spec
     settings = combined_settings(export, export)
     sim = R.make_sim(settings, export, export, plant, drive=drive, obs_delay_ms=obs_delay_ms)
+    set_contact(sim.m, **contact)
     rng = np.random.default_rng(seed + e)
     sim.reset(rng)
     R.reset_actors(sim)
@@ -146,6 +159,10 @@ def main():
     p.add_argument("--seed", type=int, default=7)
     from evals.common import conditions as C
     C.add_obs_delay_argument(p)
+    p.add_argument("--cone", default="pyramidal", choices=["pyramidal", "elliptic"],
+                   help="the friction cone (the MJCF's: pyramidal; GOLEM's lmg_sim: elliptic)")
+    p.add_argument("--impratio", type=float, default=None, help="default: the MJCF's (1; lmg_sim: 20)")
+    p.add_argument("--floor_friction", type=float, default=None, help="the floor's sliding friction (MJCF: 1)")
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--out", required=True, help="Output base: <out>.json and <out>.md")
     a = p.parse_args()
@@ -153,17 +170,19 @@ def main():
     labels = a.label or [os.path.basename(os.path.normpath(x)) for x in a.export]
     runs = skill_runs(a.goals, "upper_ik", a.seq)
     specs = [(lab, os.path.abspath(ex), mode, runs[e % len(runs)], a.goals, a.plant, a.drive, a.seconds, a.seed, e,
-              a.obs_delay_ms)
+              a.obs_delay_ms, {"cone": a.cone, "impratio": a.impratio, "floor_friction": a.floor_friction})
              for lab, ex in zip(labels, a.export) for mode in a.arms.split(",") for e in range(a.episodes)]
     print(f"[drift] {len(specs)} episodes on {a.workers} workers: {a.seconds:g} s zero command, plant {a.plant},"
           f" drive {a.drive}, obs delay {a.obs_delay_ms:g} ms, arms {a.arms}, goals {a.goals} ({a.seq}: {len(runs)} runs)", flush=True)
     with Pool(a.workers) as pool:
         rows = pool.map(job, specs)
-    conditions = {"plant": a.plant, "drive": a.drive, "obs_delay_ms": a.obs_delay_ms, "seconds": a.seconds, "settle_s": SETTLE_S,
+    conditions = {"plant": a.plant, "drive": a.drive, "obs_delay_ms": a.obs_delay_ms, "cone": a.cone,
+                  "impratio": a.impratio, "floor_friction": a.floor_friction, "seconds": a.seconds, "settle_s": SETTLE_S,
                   "window_s": WINDOW_S, "goals": a.goals, "seq": a.seq, "seed": a.seed}
     json.dump({"conditions": conditions, "episodes": rows}, open(a.out + ".json", "w"), indent=1)
     md = (f"# Stand drift under a zero velocity command\n\n{a.seconds:g} s per episode after {SETTLE_S:g} s at rest,"
-          f" plant {a.plant}, hip-roll drive {a.drive}, joint readings {a.obs_delay_ms:g} ms late. skills: the arms replaying a real {a.seq} run's goals"
+          f" plant {a.plant}, hip-roll drive {a.drive}, joint readings {a.obs_delay_ms:g} ms late, {a.cone} cone,"
+          f" impratio {a.impratio or 'MJCF'}, floor friction {a.floor_friction or 'MJCF'}. skills: the arms replaying a real {a.seq} run's goals"
           f" (skill_goals.npz, recorded holds); still: the arms policy with no goal (at rest).\n\n" + table(rows) + "\n")
     open(a.out + ".md", "w").write(md)
     print(md)
