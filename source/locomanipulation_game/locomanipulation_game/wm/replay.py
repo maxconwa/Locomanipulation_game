@@ -220,9 +220,10 @@ class MultiReplay:
     returns (M, 3) [dataset, t, env] rows for gather(). The Replay interface the fit and evaluation use."""
 
     def __init__(self, specs: list, device="cuda", gpu_budget_gb: float = 0.0, store_half=(), keys=FIT_KEYS,
-                 val_frac: float = 0.1, seed: int = 0, val_only: bool = False):
+                 val_frac: float = 0.1, seed: int = 0, val_only: bool = False, schema=None):
         """specs: [(path, share, max_envs)]; max_envs 0: all. val_only: load only each dataset's val envs (evaluation
-        of a saved model: a fraction of the memory)."""
+        of a saved model: a fraction of the memory). schema: the layout batches come in (a model's; default the first
+        dataset's)."""
         from .remap import remap_index
         self.parts, self.shares, self.index, self.paths = [], [], [], []
         for i, (path, share, max_envs) in enumerate(specs):
@@ -233,7 +234,7 @@ class MultiReplay:
             self.parts.append(rb)
             self.shares.append(float(share))
             self.paths.append(path)
-        self.schema = self.parts[0].schema
+        self.schema = schema if schema is not None else self.parts[0].schema
         self.index = [remap_index(self.schema, rb.schema) for rb in self.parts]
         total = sum(self.shares)
         self.shares = [s / total for s in self.shares]

@@ -280,6 +280,8 @@ class Imaginer:
         self.other = {self.uids[0]: self.uids[1], self.uids[1]: self.uids[0]} if len(self.uids) == 2 else {}
         self.keep_actions = None  # a list: rollout keeps each step's actions with their gradients (diagnostic)
         self.trace = None  # a list: each step's termination paths and pelvis (the fall diagnostic)
+        self.ref = None  # {uid: Agent}: the anchor's reference actors (frozen; e.g. the initial checkpoint's)
+        self.anchor = "kl"  # "kl": KL(pi || pi_ref) of the diagonal Gaussians; "mse": squared distance of the means
         L = wm.layout
         self.bool_cols = L.bool.cpu() if L.n_bool else None
         trips = [i for i, n in enumerate(wm.done_names) if n.startswith("golem_trip_new")]
@@ -372,6 +374,10 @@ class Imaginer:
         J_w = {u: torch.zeros(B, device=dev) for u in self.uids}
         out = {"rewards": {u: [] for u in self.uids}, "alive": [alive.detach()], "own": {}, "track": {},
                "states": [s.detach()], "obs": [o.detach()], "lam": lam}
+        # the anchor to the reference actors on the imagined states (inputs and LSTM states detached: a regulariser of
+        # the policy at the states it visits, not of the states), survival-weighted, averaged over the steps
+        anchor = {u: torch.zeros(B, device=dev) for u in self.uids if self.ref is not None and u in self.ref}
+        h_ref = {u: tuple(x.detach().clone() for x in h[u]) for u in anchor}
         for t in range(c.horizon):
             noise = {u: torch.randn(B, self.acts[u][1], device=dev) for u in self.uids} if c.sample_actions else None
             if action_std is not None:  # a given per-rollout action noise std (e.g. a collector's scheme)
@@ -391,6 +397,16 @@ class Imaginer:
             o_in = self.noise(o)  # the actors see noisy observations; the critics the clean ones
             if self.sensor is not None:
                 o_in = self.sensor(o_in, s)
+            for u in anchor:
+                x = self._o(o_in, u).detach()
+                _, m, ls, _ = self.agents[u].act(x, tuple(z.detach() for z in h[u]))
+                with torch.no_grad():
+                    _, m0, ls0, h_ref[u] = self.ref[u].act(x, h_ref[u])
+                if self.anchor == "kl":
+                    dist = (ls0 - ls + (torch.exp(2 * ls) + (m - m0) ** 2) / (2 * torch.exp(2 * ls0)) - 0.5).sum(-1)
+                else:
+                    dist = ((m - m0) ** 2).mean(-1)
+                anchor[u] = anchor[u] + alive.detach() * dist / c.horizon
             res = checkpoint(f, s, o_in, *flat_h, use_reentrant=False) if c.ckpt_steps else f(s, o_in, *flat_h)
             s, o, rew, term = res[:4]
             if c.detach_flags in ("state", "state_reward") and self.bool_cols is not None:  # flags fed back as values
@@ -425,6 +441,7 @@ class Imaginer:
                     s, o = s.detach(), o.detach()
                     h = {u: tuple(x.detach() for x in h[u]) for u in self.uids}
         out["J_noboot"] = J_noboot
+        out["anchor"] = anchor
         out["J"] = J
         out["rnn_end"] = {u: tuple(x.detach() for x in h[u]) for u in self.uids}
         for key in ("states", "obs", "alive"):
