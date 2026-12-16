@@ -388,7 +388,7 @@ def main():
             for mode in ("baseline", "floor_x", "copy", "copy_all"):
                 for step in steps_to_report:
                     worst = None
-                    for kind in ("upright_early", "tilted_contact", "mid_arm_goal"):
+                    for kind in sorted({k[1] for k in acc}):  # the kinds compared (kinds, or "random")
                         a = acc.get((mode, kind, name, step))
                         if a is None or a["cnt"] == 0:
                             continue
