@@ -20,6 +20,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(__file__))
 import _nosim  # noqa: F401,E402
 
+import pytest  # noqa: E402
 import torch  # noqa: E402
 
 from locomanipulation_game.wm import synthetic  # noqa: E402
@@ -413,6 +414,176 @@ def test_fit_init_finetune():
     norm = [k for k in sd0 if k.startswith("norm_")]
     assert norm and all(torch.equal(sd0[k], sd1[k].cpu()) for k in norm)
     assert any(not torch.equal(sd0[k], sd1[k].cpu()) for k in sd0 if k not in norm)
+
+
+def test_fit_init_rebuilds_exact_modules():
+    """fit(init=...) on another run's data: the weights and normalisers are the saved model's, the exact modules are
+    rebuilt from the NEW run cfg and data (the DLS solve / posture bounds from the data's arm_ik, ExactArmTarget's
+    bounds and ExactRewards' stds from env_yaml), not from the saved cfg (PaperV2d's pre-measured limits)."""
+    import json
+    import shutil
+    from locomanipulation_game.wm.dls_hint import ArmIKCfg
+    from locomanipulation_game.wm.schedule import arm_ik_cfg, arm_target_cfg, load_env_yaml
+    v2b = "/home/max/wm_data/phase1_policy_v2b"
+    d_yaml = "/home/max/wm_data/ckpts/paperv2d_57600/params/env.yaml"
+    f_yaml = "/home/max/wm_data/ckpts/paperv2f_57600/params/env.yaml"
+    if not all(os.path.exists(p) for p in (os.path.join(v2b, "chunk_0000.pt"), d_yaml, f_yaml)):
+        pytest.skip("needs phase1_policy_v2b and the PaperV2d / V2f run cfgs")
+    sw = dict(drop_const=True, linear_skip=True, dls_hint="exact", exact_buffers=True, exact_rewards=True,
+              exact_arm_target=True)
+    cfg = FitCfg(updates=1, batch=32, hidden=(32,), eval_every=1, eval_windows=64, norm_windows=2_000, ckpt_every=1,
+                 ckpt_windows=64, datasets=[v2b + ":1:6"], env_yaml=d_yaml, model=sw, floor="")
+    out0 = os.path.join(_TMP, "fit_v2d")
+    fit(None, out0, cfg, "cpu", log=lambda *_: None)
+    m0 = WorldModel.load(os.path.join(out0, "model.pt"), "cpu")
+    # "new" data: v2b's chunks under a schema whose meta records the V2f robot's solve settings (as the collector does)
+    new = os.path.join(_TMP, "v2f_like")
+    os.makedirs(new, exist_ok=True)
+    sch = json.load(open(os.path.join(v2b, "schema.json")))
+    f_env = load_env_yaml(f_yaml)
+    sch["meta"]["arm_ik"] = arm_ik_cfg(f_env)
+    json.dump(sch, open(os.path.join(new, "schema.json"), "w"))
+    for p in sorted(os.listdir(v2b)):
+        if p.startswith("chunk_") and not os.path.exists(os.path.join(new, p)):
+            os.symlink(os.path.join(v2b, p), os.path.join(new, p))
+    logs = []
+    ft = dataclasses.replace(cfg, init=os.path.join(out0, "model.pt"), datasets=[new + ":1:6"], env_yaml=f_yaml,
+                             lr=0.0, lr_bools=0.0, lr_heads=0.0, model={})
+    m1, _ = fit(None, os.path.join(_TMP, "fit_v2f_ft"), ft, "cpu", log=logs.append)
+    assert any("exact modules rebuilt" in str(x) for x in logs), logs
+    want = arm_ik_cfg(f_env)
+    assert m1.hint.cfg.low == tuple(want["low"]) and m1.hint.cfg.posture_high == tuple(want["posture_high"])
+    assert m0.hint.cfg.low == ArmIKCfg().low and m1.hint.cfg.low != m0.hint.cfg.low  # (else the test is vacuous)
+    at_f, at_d = arm_target_cfg(f_env), arm_target_cfg(load_env_yaml(d_yaml))
+    assert m1.cfg["arm_target"] == at_f and m0.cfg["arm_target"] == at_d
+    assert m1.exact_arm.c == at_f
+    bv = f_env["commands"]["base_velocity"]
+    assert m1.cfg["lin_vel_stds"] == list(bv["lin_vel_stds"]) and m1.cfg["ang_vel_stds"] == list(bv["ang_vel_stds"])
+    sd0, sd1 = m0.state_dict(), m1.state_dict()
+    assert sd0.keys() == sd1.keys() and all(torch.equal(sd0[k], sd1[k].cpu()) for k in sd0)  # lr 0: unchanged
+    # a new xi group (as V2f's wrist friction), inserted first: the transferred model with its exact modules computes
+    # the old model's next state on real data whatever the new columns hold
+    import copy
+    from locomanipulation_game.wm.fit import batch_ramp, batch_sched
+    from locomanipulation_game.wm.replay import MultiReplay
+    from locomanipulation_game.wm.schema import Group
+    from locomanipulation_game.wm.transfer import transfer
+    rb = MultiReplay([(new, 1.0, 6)], "cpu", store_half=("o",), schema=m1.schema)
+    sch = copy.deepcopy(m1.schema)
+    sch.xi_groups = _relayout([Group("env.wrist_friction", 0, 3, "float")] + sch.xi_groups)
+    m2 = WorldModel(sch, **{k: v for k, v in m1.cfg.items() if k not in ("a_mean", "golem_head")})
+    gen = torch.Generator().manual_seed(3)
+    b = rb.sample(512, 1, "train", gen)
+    xin = lambda x: _to_new(x, m1.schema.xi_groups, sch.xi_groups, torch.randn)  # noqa: E731
+    m2.update_normalisers({"s": b["s"], "a": b["a"][:, 0], "xi": xin(b["xi"][:, 0]), "exo": b["exo"][:, 0],
+                           "r": b["r"][:, 0], "o": b["o"][:, 0], "d": b["d"][:, 0], "live": b["live"][:, 0],
+                           **{k: b[k][:, 0] for k in ("a_mean", "golem") if k in b}})
+    summ = transfer(m1, m2, log=lambda *_: None)
+    assert ("xi", "env.wrist_friction") in summ["new_inputs"]
+    m1.eval(), m2.eval()
+    b = rb.sample(256, 1, "val", torch.Generator().manual_seed(4))
+    kw = dict(ramp=batch_ramp(m1, b), sched=batch_sched(m1, b))
+    kw = {k: (v[:, 0] if isinstance(v, torch.Tensor) and v.dim() > 1 else v) for k, v in kw.items()}
+    with torch.no_grad():
+        args = (b["s"][:, 0], b["a"][:, 0])
+        p1 = m1(*args, b["xi"][:, 0], b["exo"][:, 0], b.get("a_mean", b["a"])[:, 0], **kw)
+        x3 = _to_new(b["xi"][:, 0], m1.schema.xi_groups, sch.xi_groups, lambda sh: 3 * torch.randn(sh))
+        p2 = m2(*args, x3, b["exo"][:, 0], b.get("a_mean", b["a"])[:, 0], **kw)
+    # float32: the trunk differs by summation order only (~5e-7); the exact DLS solve (seed_q, iterated near the
+    # bounds) amplifies that to ~5e-4 in its own columns, which the heads read (r ~3e-5)
+    for key, tol in (("y", 2e-5), ("logit", 2e-5), ("r", 2e-4), ("done", 2e-4), ("o", 2e-4)):
+        assert torch.allclose(p1[key], p2[key], atol=tol, rtol=1e-5), (key, float((p1[key] - p2[key]).abs().max()))
+    ex = torch.zeros(m1.schema.state_dim, dtype=torch.bool)
+    ex[m1.exact_cols] = True
+    assert torch.allclose(p1["s_next"][:, ~ex], p2["s_next"][:, ~ex], atol=2e-5, rtol=1e-5)
+    assert torch.allclose(p1["s_next"][:, ex], p2["s_next"][:, ex], atol=2e-3)
+    shutil.rmtree(new)
+
+
+def _relayout(groups):
+    import copy
+    out, start = [], 0
+    for g in groups:
+        g = copy.copy(g)
+        g.start, start = start, start + g.size
+        out.append(g)
+    return out
+
+
+def _to_new(x, old_groups, new_groups, fill):
+    """x in the old layout -> the new layout by group name; the new groups' columns from fill."""
+    N = {g.name: g for g in new_groups}
+    out = fill(x.shape[:-1] + (sum(g.size for g in new_groups),))
+    for g in old_groups:
+        n = N[g.name]
+        out[..., n.start:n.start + n.size] = x[..., g.start:g.start + g.size]
+    return out
+
+
+def test_transfer_by_name_preserves_function():
+    """wm/transfer.py: a model rebuilt on a schema with a new xi group (inserted first: every xi column shifts), a new
+    state group (in the middle) and the reward terms reordered computes, on the old dims, exactly the old model's
+    outputs (float64), whatever the new columns hold; a dim the old model dropped (drop_const) that varies in the new
+    data is re-enabled with zero weights."""
+    import copy
+    from locomanipulation_game.wm.fit import fit_normalisers
+    from locomanipulation_game.wm.schema import Group
+    from locomanipulation_game.wm.transfer import transfer
+    torch.manual_seed(0)
+    rb = Replay.load(_data(), "cpu", keys=("s", "reset", "a", "xi", "exo", "r", "d", "o"))
+    rb.split_envs(0.1, 0)
+    old = WorldModel(rb.schema, hidden=(48, 48), bool_hidden=16, reward_hidden=8, done_hidden=8, obs_hidden=16,
+                     drop_const=True, in_clip=5.0, linear_skip=True)
+    fit_normalisers(old, rb, 4096, torch.Generator().manual_seed(0))
+    with torch.no_grad():  # random non-zero weights everywhere (the skip starts at zero)
+        for p in old.parameters():
+            p.add_(0.05 * torch.randn_like(p))
+        old.norm_xi.std[1] = old.norm_xi.floor[1]  # the old model drops xi dim 1
+    sch = copy.deepcopy(rb.schema)
+    mid = len(sch.state_groups) // 2
+    sch.state_groups = _relayout(sch.state_groups[:mid] + [Group("env.new_state", 0, 3, "float")]
+                                 + sch.state_groups[mid:])
+    sch.xi_groups = _relayout([Group("env.wrist_friction", 0, 2, "float")] + sch.xi_groups)
+    perm = list(reversed(range(len(sch.reward_terms))))
+    sch.reward_terms = [sch.reward_terms[i] for i in perm]
+    new = WorldModel(sch, **{k: v for k, v in old.cfg.items() if k not in ("a_mean", "golem_head")})
+    og, ng = rb.schema, sch
+    gen = torch.Generator().manual_seed(1)
+    for _ in range(2):  # the new model's normalisers on "new data": old columns plus random new ones
+        b = rb.sample(2048, 1, "train", gen)
+        new.update_normalisers({"s": _to_new(b["s"], og.state_groups, ng.state_groups, torch.randn),
+                                "a": b["a"][:, 0], "xi": _to_new(b["xi"][:, 0], og.xi_groups, ng.xi_groups, torch.randn),
+                                "exo": b["exo"][:, 0], "r": b["r"][:, 0][:, perm], "o": b["o"][:, 0],
+                                "d": b["d"][:, 0], "live": b["live"][:, 0]})
+    summ = transfer(old, new, log=lambda *_: None)
+    assert summ["new_inputs"] == [("s", "env.new_state"), ("xi", "env.wrist_friction")]
+    xi1 = next(g.name for g in og.xi_groups if g.start <= 1 < g.start + g.size)
+    assert summ["reenabled"] == [("xi", xi1)] and summ["new_outputs"] == [("c", "env.new_state")]
+    assert not summ["dropped_outputs"] and not summ["obs_heads_reinitialised"]
+    old, new = old.double().eval(), new.double().eval()
+    for m in (old, new):  # (plain tensor attributes .double() does not move)
+        m.ow_m_state, m.ow_m_err, m.g_thr = m.ow_m_state.double(), m.ow_m_err.double(), m.g_thr.double()
+    b = rb.sample(256, 1, "val", torch.Generator().manual_seed(2))
+    s, a, xi, exo = (b[k][:, 0].double() for k in ("s", "a", "xi", "exo"))
+    with torch.no_grad():
+        po = old(s, a, xi, exo)
+        pn = new(_to_new(s, og.state_groups, ng.state_groups, lambda sh: torch.randn(sh, dtype=torch.float64)), a,
+                 _to_new(xi, og.xi_groups, ng.xi_groups, lambda sh: 3 * torch.randn(sh, dtype=torch.float64)), exo)
+    back = torch.cat([torch.arange(g.start, g.start + g.size) for g in sorted(
+        (next(x for x in ng.state_groups if x.name == g.name) for g in og.state_groups), key=lambda x: x.start)])
+    # old dims, in the old layout
+    N = {g.name: g for g in ng.state_groups}
+    cols = torch.cat([torch.arange(N[g.name].start, N[g.name].start + g.size) for g in og.state_groups])
+    assert torch.allclose(pn["s_next"][:, cols], po["s_next"], atol=1e-10, rtol=0)
+    assert torch.allclose(pn["r"], po["r"][:, perm], atol=1e-10, rtol=0)
+    assert torch.allclose(pn["done"], po["done"], atol=1e-10, rtol=0)
+    assert torch.allclose(pn["o"], po["o"], atol=1e-10, rtol=0)
+    assert back.numel() == cols.numel()
+    # the new state group's normalised delta starts at 0
+    from locomanipulation_game.wm.transfer import err_keys
+    ek = err_keys(new)
+    newpos = [i for i, k in enumerate(ek[:new.layout.n_out]) if k[1] == "env.new_state"]
+    assert newpos and torch.all(pn["y"][:, newpos] == 0)
 
 
 def test_exact_arm_target_and_feet_pass():
