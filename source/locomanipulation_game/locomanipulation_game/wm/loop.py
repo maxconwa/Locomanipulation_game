@@ -11,7 +11,10 @@ One round:
             few envs, the run's curriculum state and goal pool, a fixed seed); its falls per env-minute against the
             base checkpoint's on the same rollout (measured once, at the start). Above base x (1 + fall_tol): the
             policy phase stops (the round's remaining segments are skipped) and, with on_trip="revert", the actors go
-            back to the last checkpoint that passed. Both numbers are logged.
+            back to the last checkpoint that passed. Both numbers are logged. The same rollout's real returns,
+            per-term rewards and velocity tracking (real_metrics) are logged too; return_tol > 0 also trips on a
+            real return below the base's, and gap_ratio > 0 sends the loop to collect + refit early when the
+            imagined return (J_noboot) exceeds the real one by that ratio for gap_segments segments in a row.
   collect   collect.py with the round's latest checkpoint (by default the one that tripped, if one did: its data
             shows the model where it was exploited) and the same curriculum state / goal pool
   refit     fit.py --init <current world model> on the base data plus the fresh rounds, refit_updates updates from
@@ -67,6 +70,12 @@ class LoopCfg:
     check_args: tuple = ()        # e.g. ("--noise_off",); the base and every checkpoint get the same
     keep_check_data: bool = False
     fall_tol: float = 0.0         # trip when falls/env-min > base x (1 + fall_tol)
+    return_tol: float = 0.0       # > 0: also trip when an agent in return_agents scores a real return (real_metrics)
+    return_agents: tuple = ("legs",)  # below base - return_tol x |base|
+    gap_ratio: float = 0.0        # > 0: imagined J_noboot / real return above this for gap_segments segments in a row
+    gap_segments: int = 2         # (any agent in return_agents) -> collect + refit now (the round's rest skipped)
+    real_stride: int = 25         # real_metrics' window stride; its horizon / gamma: the policy's (policy_args)
+    real_gamma: float = 0.99
     on_trip: str = "revert"       # "revert": continue from the last checkpoint that passed; "keep"
     collect_with: str = "latest"  # "latest": the round's last checkpoint (the tripped one if any); "good"
     max_trips: int = 2            # stop after this many rounds in a row that tripped
@@ -99,6 +108,103 @@ def real_falls(data_dir: str) -> dict:
     return {"env_minutes": minutes, "envs": n_envs, "steps": steps, "counts": counts,
             "falls_per_env_min": counts.get("fell", 0) / max(minutes, 1e-9),
             "terminations_per_env_min": sum(counts.values()) / max(minutes, 1e-9)}
+
+
+def _quat_rotate_inv(q: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    """v (..., 3) in the frame of the unit quaternion q (..., 4), (w, x, y, z) as Isaac stores root_quat_w."""
+    w, u = q[..., :1], q[..., 1:]
+    t = 2.0 * torch.cross(u, v, dim=-1)
+    return v - w * t + torch.cross(u, t, dim=-1)
+
+
+def _group(groups: list, name: str):
+    return next((g for g in groups if g.name == name), None)
+
+
+def real_metrics(data_dir: str, horizon: int = 100, gamma: float = 0.99, stride: int = 25,
+                 move_thr: float = 0.1) -> dict:
+    """What the check rollout scored in the real simulator, from the same data as real_falls ({} if the chunks lack
+    s / r / xi / ramp):
+      returns     per agent, the mean discounted H-step return of windows starting every stride steps, composed as
+                  the learner's reward (wm.compose, the rollout's own lambdas and ramp), survival-weighted (no
+                  bootstrap): the real counterpart of train_policy's J_noboot (imagined) and "data"
+      reward_per_step  per agent, the composed reward per step
+      terms       per reward term, its mean per-step contribution (r x step_dt: a body's terms sum to its own reward)
+      tracking    cos_v (mean cosine of the commanded and the body-frame planar velocity on steps commanding more
+                  than move_thr m/s), lin_err (mean |v_cmd_xy - v_xy|, m/s), ang_err (mean |w_cmd_z - w_z|, rad/s),
+                  against vel_command_b over all steps (an approximation of the scorecard's, not its filters)"""
+    from .compose import Composer
+    from .schema import Schema
+    text = open(os.path.join(data_dir, "schema.json")).read()
+    paths = sorted(glob.glob(os.path.join(data_dir, "chunk_*.pt")))
+    if not paths or "state_groups" not in json.loads(text):
+        return {}
+    sch = Schema.from_json(text)
+    G = {k: _group(sch.state_groups, n) for k, n in (
+        ("cmd", "env.command_manager._terms[base_velocity].vel_command_b"), ("quat", "physics/root_quat_w"),
+        ("v", "physics/root_lin_vel_w"), ("w", "physics/root_ang_vel_w"))}
+    lam_g = _group(sch.xi_groups, "lambdas")
+    r_l, d_l, rs_l, lam_l, ramp_l, tr = [], [], [], [], [], {k: [] for k in G}
+    for path in paths:
+        c = torch.load(path, map_location="cpu", weights_only=False)
+        if not all(k in c for k in ("s", "r", "xi", "ramp", "reset")):
+            return {}
+        r_l.append(c["r"].float()), d_l.append(c["d"].float()), rs_l.append(c["reset"].float())
+        ramp_l.append(c["ramp"].float())
+        lam_l.append(c["xi"][..., lam_g.start:lam_g.start + 2].float() if lam_g is not None
+                     else torch.zeros(*c["r"].shape[:2], 2))
+        for k, g in G.items():
+            if g is not None:
+                tr[k].append(c["s"][..., g.start:g.start + g.size].float())
+        del c
+    r, d, reset, lam, ramp = (torch.cat(x) for x in (r_l, d_l, rs_l, lam_l, ramp_l))
+    agents = list(sch.meta["possible_agents"])
+    rew = Composer(sch)(r, d, lam, ramp.view(-1, 1))  # (T, N, n_agents)
+    T = rew.shape[0]
+    rets = []
+    disc = gamma ** torch.arange(horizon, dtype=rew.dtype)
+    for t0 in range(0, max(T - horizon + 1, 0), stride):
+        alive = torch.cumprod(torch.cat([torch.ones_like(reset[t0:t0 + 1]), 1.0 - reset[t0:t0 + horizon - 1]]), 0)
+        rets.append((rew[t0:t0 + horizon] * (disc.view(-1, 1) * alive).unsqueeze(-1)).sum(0))  # (N, n_agents)
+    out = {"horizon": horizon, "gamma": gamma, "windows": len(rets) * rew.shape[1],
+           "reward_per_step": {a: float(rew[..., i].mean()) for i, a in enumerate(agents)},
+           "terms": {n: float(r[..., i].mean()) * sch.step_dt for i, n in enumerate(sch.reward_terms)}}
+    if rets:
+        R = torch.stack(rets)
+        out["returns"] = {a: float(R[..., i].mean()) for i, a in enumerate(agents)}
+    if all(tr[k] for k in G):
+        cmd, q, v, w = (torch.cat(tr[k]) for k in ("cmd", "quat", "v", "w"))
+        vb, wb = _quat_rotate_inv(q, v), _quat_rotate_inv(q, w)
+        c2, v2 = cmd[..., :2], vb[..., :2]
+        moving = c2.norm(dim=-1) > move_thr
+        cos = (c2 * v2).sum(-1) / (c2.norm(dim=-1) * v2.norm(dim=-1)).clamp(min=1e-6)
+        out["tracking"] = {"cos_v": float(cos[moving].mean()) if moving.any() else float("nan"),
+                           "lin_err": float((c2 - v2).norm(dim=-1).mean()),
+                           "ang_err": float((cmd[..., 2] - wb[..., 2]).abs().mean()),
+                           "moving_share": float(moving.float().mean())}
+    return out
+
+
+def imagined_returns(log_path: str, lo: int, hi: int) -> dict:
+    """Per agent, the mean imagined J_noboot (no critic bootstrap) and the data return ("data") over train_policy's
+    log.jsonl rows with lo < update <= hi (the last segment's)."""
+    if not os.path.exists(log_path):
+        return {}
+    rows = []
+    for line in open(log_path):
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row.get("update"), int) and lo < row["update"] <= hi:
+            rows.append(row)
+    out = {}
+    for key in ("J_noboot", "data", "J"):
+        names = {k.split("/")[0] for row in rows for k in row if k.endswith("/" + key)}
+        if names:
+            out[key] = {u: sum(row[f"{u}/{key}"] for row in rows if f"{u}/{key}" in row)
+                        / max(sum(f"{u}/{key}" in row for row in rows), 1) for u in sorted(names)}
+    return out
 
 
 def fresh_specs(rounds: list, fresh_share: float, recency: float, max_envs: int = 0) -> list:
@@ -228,11 +334,35 @@ class Loop:
         self._run(f"check_{tag}", self.cmd_collect(ckpt, out, c.check_envs, c.check_steps, c.check_seed,
                                                      c.check_args, deterministic=True))
         res = dict(real_falls(out), checkpoint=ckpt)
+        res.update(real_metrics(out, self._horizon(), c.real_gamma, c.real_stride))
         if not c.keep_check_data:
             for p in glob.glob(os.path.join(out, "chunk_*.pt")):
                 os.remove(p)
         json.dump(res, open(os.path.join(out, "falls.json"), "w"), indent=1)
         return res
+
+    def _horizon(self) -> int:
+        a = list(self.cfg.policy_args)
+        return int(a[a.index("--horizon") + 1]) if "--horizon" in a else 100
+
+    def _return_trip(self, res: dict) -> list:
+        """The agents (return_agents) whose real return fell below base - return_tol x |base|."""
+        c, base = self.cfg, self.st["base"]
+        if c.return_tol <= 0 or "returns" not in res or "returns" not in base:
+            return []
+        return [u for u in c.return_agents if u in res["returns"]
+                and res["returns"][u] < base["returns"][u] - c.return_tol * abs(base["returns"][u])]
+
+    def _gap(self, res: dict, lo: int, hi: int) -> dict:
+        """Per agent: imagined J_noboot over the segment's updates, the real return, their ratio."""
+        im = imagined_returns(os.path.join(self.policy_dir, "log.jsonl"), lo, hi).get("J_noboot", {})
+        real = res.get("returns", {})
+        out = {}
+        for u in im:
+            if u in real:
+                ratio = im[u] / real[u] if real[u] > 1e-9 else (float("inf") if im[u] > real[u] else 1.0)
+                out[u] = {"imagined": im[u], "real": real[u], "ratio": ratio}
+        return out
 
     def _ckpt(self, step: int) -> str:
         return os.path.join(self.policy_dir, "checkpoints", f"agent_{step}.pt")
@@ -250,6 +380,15 @@ class Loop:
                 st["phase"] = "improve"
                 self._save()
             elif st["phase"] == "improve":
+                if (c.return_tol > 0 or c.gap_ratio > 0) and "returns" not in st["base"]:
+                    # (a loop started before real_metrics: its base check has no returns; measure it again)
+                    if os.path.exists(os.path.join(c.out, "checks", "base", "falls.json")):
+                        os.remove(os.path.join(c.out, "checks", "base", "falls.json"))
+                    st["base"] = self.real_check(c.init, "base")
+                    self._event(event="base_check", rerun=True, falls_per_env_min=st["base"]["falls_per_env_min"],
+                                counts=st["base"]["counts"], returns=st["base"].get("returns"),
+                                tracking=st["base"].get("tracking"))
+                    self._save()
                 if st["segment"] >= n_seg:
                     st["phase"] = "collect"
                     self._save()
@@ -261,10 +400,19 @@ class Loop:
                 res = self.real_check(ck, f"r{st['round']}_agent_{st['step']}")
                 base = st["base"]["falls_per_env_min"]
                 limit = base * (1.0 + c.fall_tol)
-                trip = res["falls_per_env_min"] > limit
+                fall_trip = res["falls_per_env_min"] > limit
+                ret_trip = self._return_trip(res)
+                trip = fall_trip or bool(ret_trip)
+                gap = self._gap(res, st["step"] - c.check_every, st["step"])
+                gap_hit = c.gap_ratio > 0 and any(gap.get(u, {}).get("ratio", 0.0) > c.gap_ratio
+                                                  for u in c.return_agents)
+                st["gap_streak"] = st.get("gap_streak", 0) + 1 if gap_hit else 0
                 self._event(event="check", step=st["step"], wm=st["wm"], falls_per_env_min=res["falls_per_env_min"],
                             base_falls_per_env_min=base, limit=limit, counts=res["counts"],
-                            base_counts=st["base"]["counts"], env_minutes=res["env_minutes"], trip=trip)
+                            base_counts=st["base"]["counts"], env_minutes=res["env_minutes"], trip=trip,
+                            fall_trip=fall_trip, return_trip=ret_trip, returns=res.get("returns"),
+                            base_returns=st["base"].get("returns"), tracking=res.get("tracking"),
+                            base_tracking=st["base"].get("tracking"), gap=gap, gap_streak=st["gap_streak"])
                 state = os.path.join(self.policy_dir, "trainer_state.pt")
                 if trip:
                     st["tripped"] = True
@@ -284,6 +432,11 @@ class Loop:
                     shutil.copy(state, state + ".good")
                     st["good_step"], st["good_ckpt"] = st["step"], ck
                     st["segment"] += 1
+                    if gap_hit and st["gap_streak"] >= c.gap_segments and st["segment"] < n_seg:
+                        self._event(event="early_refit", step=st["step"], gap_streak=st["gap_streak"])
+                        st["phase"] = "collect"
+                if st["phase"] == "collect":
+                    st["gap_streak"] = 0  # (the next model's gap counts afresh)
                 self._save()
             elif st["phase"] == "collect":
                 ck = st["latest_ckpt"] if c.collect_with == "latest" else st["good_ckpt"]
