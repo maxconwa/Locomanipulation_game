@@ -607,18 +607,35 @@ class MarlMujoco:
             q = np.clip(q + np.clip(dq, -max_step, max_step), low, high)
         return q
 
+    def _wrist_error(self, q) -> float:
+        """The joint solution q's wrist position error against the command (m, the worse arm)."""
+        wrists, _ = self._kin._arm_links(self._kin_q(q))
+        return float(np.linalg.norm(wrists[0, :, 6].numpy() - self.believed[:, :3], axis=1).max())
+
     def _update_arm_command(self):
         """One policy step of the arm command (ArmTargetsCommand._update_command): re-express the stance-frame goal
-        into the current pelvis frame, then step its joint solution step_iters iterations toward it."""
+        into the current pelvis frame, then step its joint solution step_iters iterations toward it.
+        Evaluation-only guards against the posture flip-flopping (arm_ik, both off by default):
+          posture_hold_m      hysteresis: the step's new solution only if it improves the wrist error, under the
+                              current command, by more than this over the last one; else the last one is kept
+          posture_torso_rate  a slew limit (rad/s) on the solution's torso between steps"""
         p, q = self.root()
         self.seed_error = 0.0
         if not self.arm_mode:
             return
         targets = np.stack([apply(self.stance_pos(), yaw_only(q), b) for b in self.goal_v])
         self.believed = np.stack([relative(p, q, g) for g in targets])
-        self.seed_q = self._solve(self.seed_q, self.arm_ik["solve"]["step_iters"])
-        wrists, _ = self._kin._arm_links(self._kin_q(self.seed_q))
-        self.seed_error = float(np.linalg.norm(wrists[0, :, 6].numpy() - self.believed[:, :3], axis=1).max())
+        last = np.asarray(self.seed_q, float).copy()
+        new = self._solve(last, self.arm_ik["solve"]["step_iters"])
+        hold = float(self.arm_ik.get("posture_hold_m", 0.0) or 0.0)
+        if hold > 0.0 and self._wrist_error(new) > self._wrist_error(last) - hold:
+            new = last
+        rate = float(self.arm_ik.get("posture_torso_rate", 0.0) or 0.0)
+        if rate > 0.0 and self.use_torso:
+            step = rate * self.policy_dt
+            new[0] = last[0] + float(np.clip(new[0] - last[0], -step, step))
+        self.seed_q = new
+        self.seed_error = self._wrist_error(self.seed_q)
 
     # -- kinematics in the pelvis frame, sensors
     def root(self):

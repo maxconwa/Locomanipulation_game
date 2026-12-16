@@ -23,6 +23,7 @@ needs get_skill_replay (fix/settle-diag) and a mujoco python (CL_ASSETS_DIR set 
 from __future__ import annotations
 
 import argparse
+import shlex
 import json
 import re
 import subprocess
@@ -47,7 +48,7 @@ def replay(checkpoint: Path, timing: str, a) -> dict:
     deg, its joint)}} (kind: clip, the target clip; estop, GOLEM's e-stop) from its 'all' row."""
     cmd = [sys.executable, "-m", "evals.mujoco.arms.get_skill_replay", "--checkpoint", str(checkpoint),
            "--goals", a.goals, "--seq", a.seq, "--mode", "free", "--residual", "on,0", "--timing", timing,
-           "--workers", str(a.workers), "--drive", a.drive]
+           "--workers", str(a.workers), "--drive", a.drive] + shlex.split(a.replay_args)
     print("[acceptance]", " ".join(cmd), flush=True)
     out = subprocess.run(cmd, cwd=a.repo, capture_output=True, text=True)
     if out.returncode != 0:
@@ -89,8 +90,11 @@ def passes(row: dict) -> bool:
     return row["reactive_on"] > BAR["reactive"] and row["reactive_on_falls"] + row["holds_on_falls"] == 0
 
 
+TAG = ""  # the --replay_args tag (main sets it): rows with replay options go to their own files
+
+
 def stem(drive: str) -> str:
-    return "skills_acceptance" + ("_drive" if drive == "on" else "")
+    return "skills_acceptance" + ("_drive" if drive == "on" else "") + TAG
 
 
 def write(run_dir: Path, row: dict):
@@ -138,9 +142,13 @@ def main():
     p.add_argument("--seq", default="left_only", help="The skill sequence whose runs are replayed.")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--repo", default=str(REPO), help="The checkout whose get_skill_replay runs (default: this one).")
+    p.add_argument("--replay_args", default="",
+                   help="Extra get_skill_replay options, e.g. '--posture_hold_mm 5' (evaluation-only guards).")
     p.add_argument("--drive", default="off", choices=["on", "off"],
                    help="on: the replay with the robot's hip-roll drive model (its own files); off: rigid joints.")
     a = p.parse_args()
+    global TAG
+    TAG = "".join("_" + re.sub(r"[^A-Za-z0-9.]+", "", x) for x in shlex.split(a.replay_args))
     if bool(a.checkpoint) == bool(a.run):
         p.error("give --checkpoint or --run")
     if a.checkpoint:
