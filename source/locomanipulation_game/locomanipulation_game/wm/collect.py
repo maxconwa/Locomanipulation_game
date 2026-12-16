@@ -99,7 +99,8 @@ def curriculum_report(env, path: str) -> dict:
         if tol is not None else None
     out = {
         "file": path,
-        "file_state": {"lin_kernel_stage": int(state["base_velocity"]["lin_kernel_stage"]),
+        "file_state": {"goal_widen_scale": ((state.get("arm_targets") or {}).get("goal_widen") or {}).get("scale"),
+                       "lin_kernel_stage": int(state["base_velocity"]["lin_kernel_stage"]),
                        "ang_kernel_stage": int(state["base_velocity"]["ang_kernel_stage"]),
                        "arm_goals_enabled": bool(state["arm_goals_enabled"]),
                        "action_accel_started": bool(state.get("action_accel_started", False)),
@@ -107,6 +108,13 @@ def curriculum_report(env, path: str) -> dict:
         "env": {"lin_kernel_stage": vel.lin_kernel_stage, "ang_kernel_stage": vel.ang_kernel_stage,
                 "arm_goals_enabled": arm.goals_enabled, "arm_level": arm.level, "goal_ramp": arm.goal_ramp,
                 "torso_range_scale": arm.torso_range_scale, "action_accel_scale": env.action_accel_scale,
+                "goal_select_scale": getattr(arm, "goal_select_scale", None),
+                "goals_frozen": bool(getattr(arm.cfg, "warm_start_goals_frozen", False)),
+                "goal_widen_enabled": bool(getattr(getattr(arm.cfg, "goal_widen", None), "enabled", False)),
+                "goal_widen_scale": arm.widening.scale if getattr(arm, "widening", None) is not None else None,
+                "hip_roll_rigid_prob": (env.hip_roll_rigid_prob if getattr(env, "_drive_ramped", False)
+                                        else getattr(getattr(env.cfg, "hip_roll_drive", None), "rigid_prob", None)),
+                "goal_pool_file": os.path.join(getattr(env.cfg, "log_dir", "") or "", arm.cfg.pool_file),
                 "training": env.cfg.training, "goals_drawn": arm.goals_drawn,
                 "pool_rows_per_arm": [len(p) for p in arm._pool_poses],
                 "warm_start_cone_box_rows_per_arm": rows, "goal_torso_tol_rad": tol,
@@ -114,7 +122,9 @@ def curriculum_report(env, path: str) -> dict:
     }
     f, e = out["file_state"], out["env"]
     out["matches"] = (f["lin_kernel_stage"] == e["lin_kernel_stage"] and f["ang_kernel_stage"] == e["ang_kernel_stage"]
-                      and f["arm_goals_enabled"] == e["arm_goals_enabled"] and f["arm_level"] == e["arm_level"])
+                      and f["arm_goals_enabled"] == e["arm_goals_enabled"] and f["arm_level"] == e["arm_level"]
+                      and (f["goal_widen_scale"] is None or e["goal_widen_scale"] is None
+                           or abs(f["goal_widen_scale"] - e["goal_widen_scale"]) < 1e-9))
     print("[WM] curriculum state:", json.dumps(out, indent=1, default=str), flush=True)
     return out
 

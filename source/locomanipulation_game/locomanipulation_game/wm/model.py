@@ -331,7 +331,7 @@ class ExactArmTarget:
     with the true states: 0 error."""
 
     def __init__(self, schema: Schema, cfg: dict):
-        from .exact_buffers import ISAAC_JOINTS
+        from .exact_buffers import joint_names
         G = {g.name: g for g in schema.state_groups}
         P = "env.action_manager._terms[arm_pos]."
         S = lambda n: G[P + n].start  # noqa: E731
@@ -340,7 +340,8 @@ class ExactArmTarget:
         self.groups = [P + "_residual", P + "_applied"]
         self.cols = torch.cat([torch.arange(G[g].start, G[g].start + 15) for g in self.groups])
         jp, jv = G["physics/joint_pos"].start, G["physics/joint_vel"].start
-        idx = torch.tensor([ISAAC_JOINTS.index(n) for n in cfg["names"]])
+        names = joint_names(schema)
+        idx = torch.tensor([names.index(n) for n in cfg["names"]])
         self.jp, self.jv = idx + jp, idx + jv
         agents = schema.meta["possible_agents"]
         self.a0 = sum(schema.action_dims[u] for u in agents[:agents.index("arms")])

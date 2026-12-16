@@ -33,6 +33,9 @@ parser.add_argument("--rho_max", type=float, default=None, help="Per-env rho uni
 parser.add_argument("--calm_share", type=float, default=0.0, help="Share of envs with std in [std_min, calm_max].")
 parser.add_argument("--calm_max", type=float, default=0.1)
 parser.add_argument("--warmup", type=int, default=0, help="Steps run before recording starts.")
+parser.add_argument("--goal_pool", default=None,
+                    help="A run's arm goal pool (arm_goal_pool.pt): copied into the cache and used (the task loads it "
+                         "when its settings match, else rebuilds and overwrites the copy, never this file).")
 parser.add_argument("--curriculum_state", default=None,
                     help="A run's curriculum/state_<step>.pt: restored as a resume does (cfg.state_checkpoint_path, "
                          "training's warm start), and held: the warm-start gate never ends, nothing saved.")
@@ -73,6 +76,16 @@ def main(env_cfg, agent_cfg: dict):
         env_cfg.training = args_cli.training
     if args_cli.curriculum_state:
         hold_curriculum_state(env_cfg, args_cli.curriculum_state)
+    if args_cli.goal_pool:  # the cfg's pool_file is relative to log_dir (the cache): an absolute path to a copy
+        import hashlib
+        import shutil
+
+        tag = hashlib.sha256(os.path.abspath(args_cli.goal_pool).encode()).hexdigest()[:10]
+        copy = os.path.join(CACHE, f"arm_goal_pool_{tag}.pt")
+        if not os.path.exists(copy):
+            shutil.copy(args_cli.goal_pool, copy)
+        env_cfg.commands.arm_targets.pool_file = copy
+        print(f"[WM] arm goal pool: {args_cli.goal_pool} (copy {copy})")
     raw = gym.make(args_cli.task, cfg=env_cfg)
     env = raw.unwrapped
     if args_cli.curriculum_state:
