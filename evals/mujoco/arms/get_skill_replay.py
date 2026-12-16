@@ -83,6 +83,7 @@ judges every targeted arm), all errors on the grasp frame (the pinch point, <arm
   ik_mm          the joint solution's own wrist error at the goal's end (the worse arm; the solve, not the tracking)
   torso_max_deg  max |torso_joint| over the goal; torso_pp_deg its peak to peak
   ankle_margin_deg  the smallest distance of either ankle roll to its GOLEM e-stop limit (export target_limits)
+  estop_margin_deg  the same over every joint with an e-stop limit (all 27), and estop_margin_joint the joint it was on
   fell           the robot fell during it (free only); the episode ends there and its later goals are not scored
   t_traj_s       the time from the goal to the base controller's trajectory at its posture (every upper-body
                  joint within arrived_tol of the clipped joint solution: mdp.IKPostureArmAction's trajectory half of
@@ -280,9 +281,11 @@ def first_time(flags: np.ndarray, dt: float):
 
 
 def score_goal(pos_err, rot_err, pinch, torso, ankle_margin, ik_err, scored, dt, fell,
-               timeout: float = SKILL_TIMEOUT_S, traj_at=None, ik_tol: float | None = None) -> dict:
+               timeout: float = SKILL_TIMEOUT_S, traj_at=None, ik_tol: float | None = None,
+               estop_margin=None, estop_joint=None) -> dict:
     """One goal's record (module doc) from its per-step arrays: pos_err, rot_err (T, 2), pinch (T, 2, 3), torso (T,),
-    ankle_margin (T,), ik_err (T,)."""
+    ankle_margin (T,), ik_err (T,); estop_margin (T,) and estop_joint (T,) every joint's smallest e-stop margin and
+    the joint's name (None: not recorded)."""
     T = len(pos_err)
     if T == 0:
         return {"fell": True, "steps": 0, **{f"reached_{c}": False for c in REACH_CRITERIA}}
@@ -331,7 +334,10 @@ def score_goal(pos_err, rot_err, pinch, torso, ankle_margin, ik_err, scored, dt,
             "ik_mm": round(1e3 * float(ik_err[-1]), 2),
             "torso_max_deg": round(math.degrees(float(np.abs(torso).max())), 2),
             "torso_pp_deg": round(math.degrees(float(torso.max() - torso.min())), 2),
-            "ankle_margin_deg": round(math.degrees(float(ankle_margin.min())), 2)}
+            "ankle_margin_deg": round(math.degrees(float(ankle_margin.min())), 2),
+            **({} if estop_margin is None else {
+                "estop_margin_deg": round(math.degrees(float(estop_margin.min())), 2),
+                "estop_margin_joint": str(estop_joint[int(np.argmin(estop_margin))])})}
 
 
 def nearest_pool_row(pool, arm: int, goal: np.ndarray, rot_weight: float) -> np.ndarray:
@@ -413,6 +419,9 @@ def job(spec):
     lim = settings["target_limits"]
     ank_lo = np.array([lim[ALL_NAMES[i]][0] for i in ankles])
     ank_hi = np.array([lim[ALL_NAMES[i]][1] for i in ankles])
+    stops = [i for i, n in enumerate(ALL_NAMES) if n in lim]  # every joint with a GOLEM e-stop range
+    stop_lo = np.array([lim[ALL_NAMES[i]][0] for i in stops])
+    stop_hi = np.array([lim[ALL_NAMES[i]][1] for i in stops])
 
     def pinch_w(poses_w):
         return np.stack([poses_w[a, :3] + qrot(poses_w[a, 3:], offsets[a]) for a in range(2)])
@@ -449,6 +458,7 @@ def job(spec):
         pos_err, rot_err = np.zeros((steps, 2)), np.zeros((steps, 2))
         pinch, torso = np.zeros((steps, 2, 3)), np.zeros(steps)
         ankle, ik = np.zeros(steps), np.zeros(steps)
+        estop, estop_j = np.zeros(steps), np.empty(steps, dtype=object)
         traj_at = np.zeros(steps, bool)
         jerr = np.zeros((steps, sim.n_up))
         c_ik = settings["arm_ik"]
@@ -468,6 +478,8 @@ def job(spec):
             q = sim.d.qpos[sim.qadr]
             torso[k] = q[TORSO]
             ankle[k] = np.minimum(q[ankles] - ank_lo, ank_hi - q[ankles]).min()
+            m_ = np.minimum(q[stops] - stop_lo, stop_hi - q[stops])
+            estop[k], estop_j[k] = m_.min(), ALL_NAMES[stops[int(np.argmin(m_))]]
             ik[k] = sim.seed_error
             # the trajectory half of IKPostureArmAction's arrived, on the state the step left (the posture as the
             # next step clips it)
@@ -481,7 +493,7 @@ def job(spec):
                     break
         n = k if fell else k + 1
         rec = score_goal(pos_err[:n], rot_err[:n], pinch[:n], torso[:n], ankle[:n], ik[:n], scored, sim.policy_dt,
-                         fell, goal_timeout, traj_at[:n], c_ik["arrived_reach_tol"])
+                         fell, goal_timeout, traj_at[:n], c_ik["arrived_reach_tol"], estop[:n], estop_j[:n])
         last_n = max(1, min(n, int(round(FINAL_S / sim.policy_dt))))
         import mujoco as _mj
         R_p = np.zeros(9)
@@ -522,6 +534,10 @@ def summarize(episodes: list[list[dict]]) -> list[dict]:
             "torso_max_deg": round(max(r["torso_max_deg"] for r in run), 2) if run else None,
             "torso_pp_deg": round(max(r["torso_pp_deg"] for r in run), 2) if run else None,
             "ankle_margin_deg": round(min(r["ankle_margin_deg"] for r in run), 2) if run else None,
+            **(lambda m: {"estop_margin_deg": m["estop_margin_deg"], "estop_margin_joint": m["estop_margin_joint"]}
+               if m else {"estop_margin_deg": None, "estop_margin_joint": None})(
+                min((r for r in run if r.get("estop_margin_deg") is not None), key=lambda r: r["estop_margin_deg"],
+                    default=None)),
             "falls": sum(bool(r.get("fell")) and not r.get("skipped") for r in recs),
             "skipped": sum(bool(r.get("skipped")) for r in recs)})
     return rows
@@ -558,7 +574,7 @@ def table(rows: list[dict]) -> str:
     head = ("| goal | hold s (med) | reached 15mm/0.1 | t (med) s | reached 30mm/0.15 | t (med) s |"
             " reached 15mm (pos only) | settled 2cm/0.1 |"
             " settle s (med) | final mm | final deg | jitter mm | wobble RMS mm | wobble p-p mm | IK mm | max torso deg | torso p-p deg |"
-            " min ankle-roll margin deg | falls |")
+            " min ankle-roll margin deg | min e-stop margin deg (joint) | falls |")
     lines = [head, "|" + "|".join(["---"] * (head.count("|") - 1)) + "|"]
     f = lambda v: "-" if v is None else f"{v:g}" if isinstance(v, (int, float)) else str(v)  # noqa: E731
     for r in rows:
@@ -570,6 +586,7 @@ def table(rows: list[dict]) -> str:
                                         f(r["jitter_mm"]), f(r["wobble_rms_mm"]), f(r["wobble_pp_mm"]),
                                         f(r["ik_mm"]), f(r["torso_max_deg"]),
                                         f(r["torso_pp_deg"]), f(r["ankle_margin_deg"]),
+                                        f"{f(r.get('estop_margin_deg'))} ({r.get('estop_margin_joint') or '-'})",
                                         f"{r['falls']}" + (f" (+{r['skipped']} after a fall)" if r["skipped"] else "")])
                      + " |")
     return "\n".join(lines)
