@@ -11,7 +11,8 @@ deterministic actions, and every step compares, on env 0:
 and, with lmg_deploy's controller (MarlController, numpy + pinocchio) synced to the env's command and action state
 (arm goal, joint solution and its error, velocity command and its low-pass, gait clock, last actions, the arms'
 residual, trajectory, integral and latch, each agent's reward-share lambda):
-  legs/*, arms/*     both agents' observations, term by term
+  legs/*, arms/*     both agents' observations, term by term (the controller fed the joints as the encoders read
+                     them, the hip rolls' rotors with the series drive, as the env's observations are)
   target/*           the controller's joint targets for the env's action vs the targets the env applied
   rest_pose          the controller's rest pose vs the env's
 A controller that refuses the export (a format it does not run) is recorded with its reason ("controller_refused")
@@ -64,6 +65,7 @@ from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.assets.h1_2 import CL_ASSETS_DIR  # noqa: E402
+from locomanipulation_game.tasks.locomanip_marl.hip_roll_drive import reported_joint_state  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, replay_run  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -182,11 +184,14 @@ def main(env_cfg, agent_cfg: dict):
     def env_state(i: int = 0) -> RobotState:
         d = robot.data
         gyro = deploy_gyro.value if deploy_gyro.value is not None else imu.data.ang_vel_b[i].double().cpu().numpy()
+        # the joints as the encoders read them, as the env's observations do (with the hip-roll series drive, the
+        # rotors in place of the links: the robot's encoders sit on the motors)
+        q, dq = reported_joint_state(base, d.joint_pos, d.joint_vel)
+        q, dq = q[i], dq[i].clone()
         # the velocities as /lowstate reports them: the drivers' low-pass where the env applies it (the robot does it)
-        dq = d.joint_vel[i].clone()
         if base.joint_vel_lowpass is not None:
             dq[base.joint_vel_lowpass_ids] = base.joint_vel_lowpass.output[i].to(dq.dtype)
-        return RobotState(q=d.joint_pos[i, ids].double().cpu().numpy(), dq=dq[ids].double().cpu().numpy(),
+        return RobotState(q=q[ids].double().cpu().numpy(), dq=dq[ids].double().cpu().numpy(),
                           quat=reported_quat(imu.data.quat_w[i]), gyro=gyro)
 
     def reported_quat(quat_w: torch.Tensor) -> np.ndarray:
