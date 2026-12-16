@@ -20,7 +20,7 @@ every joint's q and dq reading (all 27 joints, not the IMU).
 ## `hung_fit.py`: the hung robot's chirp and step (2026-12-16 SysID plan, item 4)
 
 Run it on golem_sys_id `joint_excite` bags after `analysis/extract.py`. The sim replays each bag's own /lowcmd with
-the robot hung by its pelvis: the excited hip roll goes through the drive, and the other joints are passive (motors
+the robot hung by its pelvis (welded to the world; contacts off): the excited hip roll goes through the drive, and the other joints are passive (motors
 off). The sim's encoder angle is then compared with the bag's:
 - chirp: q / q_cmd in 2 Hz bins (log error, 16–24 Hz weighted ×4);
 - step: rms error over the step amplitude.
@@ -37,5 +37,6 @@ python -m evals.mujoco.drive_fit.hung_fit grid --bags <npz>/0216_excite_left_hip
 ```
 
 Pass `--mjcf <CL_Assets>/mujoco_assets/h1_2_magpie.xml` for an MJCF that already carries the table (c47975e or later);
-only the hip-roll line is then applied. Run on the E-cores with nice 19 while a training runs:
+only the hip-roll line is then applied. `--plant mjcf` keeps the MJCF's own joints (GOLEM's sim before
+c47975e: link damping 10), for comparing with a GOLEM sim dry run. Run on the E-cores with nice 19 while a training runs:
 `taskset -c 16-31 nice -n 19`.

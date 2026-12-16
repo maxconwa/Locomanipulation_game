@@ -5,7 +5,7 @@ The bags: golem_sys_id's joint_excite on the hanging H1-2, one hip roll on at kp
 lc_kd, lc_mode; 27 body slots in LowCmd's order, which is sim.ALL_NAMES's).
 
 The sim replays each bag's own /lowcmd: the measured plant (plant.py) hung by its pelvis with contacts off, every joint
-starting where the bag's first /lowstate has it; the excited hip roll through the drive (its rotor under the bag's kp,
+starting where the bag's first /lowstate has it (the pelvis welded to the world, contacts off); the excited hip roll through the drive (its rotor under the bag's kp,
 kd and target, delay_ms late; the encoder on the rotor), the other joints passive (motors off: the plant's damping and
 friction only). The sim's encoder angle is then compared with the bag's:
 - chirp: the frequency response q / q_cmd in 2 Hz bins (log error; 16-24 Hz weighted x4, as the walking fit);
@@ -36,14 +36,13 @@ from scipy import signal
 
 from evals.mujoco import common as C
 from evals.mujoco.drive import SeriesDrive
-from evals.mujoco.sim import ALL_NAMES, mjcf_path
+from evals.mujoco.sim import ALL_NAMES, mjcf_path, with_pelvis_weld
 
 from .plant import apply_table
 
 TABLE = os.environ.get("JOINT_DYNAMICS", "/tmp/claude-1000/align/h1_2_joint_dynamics.yaml")
 FS = 500.0
 BINS = np.arange(2.0, 25.0, 2.0)
-HANG_Z = 2.0
 
 
 def load_bag(path: str, joint: str | None = None) -> dict:
@@ -63,9 +62,15 @@ def load_bag(path: str, joint: str | None = None) -> dict:
 
 
 def build_model(mjcf: str | None = None, table: str | None = TABLE, hip_roll_only: bool = False) -> mujoco.MjModel:
-    m = mujoco.MjModel.from_xml_path(str(mjcf or mjcf_path(C.DEFAULT_ASSETS)))
+    # hung: the pelvis welded to the world where qpos0 has it (resetting its qpos after each step alone would leave the
+    # robot falling freely within the step, the legs weightless)
+    m = with_pelvis_weld(mujoco.MjSpec.from_file(str(mjcf or mjcf_path(C.DEFAULT_ASSETS)))).compile()
     m.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
-    apply_table(m, table, hip_roll_only=hip_roll_only)
+    if table == "mjcf":  # the MJCF's own joints (e.g. damping 10 before c47975e), the hip rolls' links at armature 0.01
+        for side in ("left", "right"):
+            m.dof_armature[m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"{side}_hip_roll_joint")]] = 0.01
+    else:
+        apply_table(m, table, hip_roll_only=hip_roll_only)
     return m
 
 
@@ -75,8 +80,7 @@ def simulate(bag: dict, J: float, k: float, c: float, delay_ms: float, model: mu
     d = mujoco.MjData(m)
     jid = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n) for n in ALL_NAMES]
     qadr, vadr = np.array([m.jnt_qposadr[j] for j in jid]), np.array([m.jnt_dofadr[j] for j in jid])
-    hang = np.array([0.0, 0.0, HANG_Z, 1.0, 0.0, 0.0, 0.0])
-    d.qpos[:7] = hang
+    d.qpos[:7] = m.qpos0[:7]
     d.qpos[qadr] = bag["q0"]
     mujoco.mj_forward(m, d)
     drive = SeriesDrive(ALL_NAMES, {"joints": [bag["joint"]], "J": J, "k": k, "c": c})
@@ -99,7 +103,6 @@ def simulate(bag: dict, J: float, k: float, c: float, delay_ms: float, model: mu
         d.qfrc_applied[:] = 0.0
         d.qfrc_applied[dof] = spring[0]
         mujoco.mj_step(m, d)
-        d.qpos[:7], d.qvel[:6] = hang, 0.0  # hung: the pelvis held still
         th[i] = drive.th[0]
     return np.interp(bag["ts"], t_sim, th)
 
@@ -142,8 +145,8 @@ def score_bag(bag: dict, q_sim: np.ndarray) -> dict:
 
 
 def evaluate(args) -> dict:
-    paths, J, k, c, delay, mjcf, hip_roll_only = args
-    model = build_model(mjcf, TABLE, hip_roll_only)
+    paths, J, k, c, delay, mjcf, hip_roll_only, table = args
+    model = build_model(mjcf, table, hip_roll_only)
     rows = []
     for p in paths:
         bag = load_bag(p)
@@ -178,7 +181,7 @@ def synth(a) -> None:
     ts = tc + 0.0005
     bag = {"name": "synth", "joint": a.joint, "slot": slot, "ts": ts, "q": np.zeros(len(ts)), "q0": q0, "tc": tc,
            "q_cmd": q_cmd, "kp": kp, "kd": np.full(len(tc), a.kd), "chirp": a.mode == "chirp"}
-    q = simulate(bag, a.J, a.k, a.c, a.delay, build_model(a.mjcf))
+    q = simulate(bag, a.J, a.k, a.c, a.delay, build_model(a.mjcf, a.plant, a.mjcf is not None))
     q += np.random.default_rng(0).normal(0, a.noise, len(q))
     ls_q = np.tile(q0, (len(ts), 1))
     ls_q[:, slot] = q
@@ -207,6 +210,8 @@ def main():
     ap.add_argument("--delay", type=float, nargs="*", default=[2, 4, 6, 8, 10, 12])
     ap.add_argument("--mjcf", default=None, help="an MJCF that carries the table already (CL_Assets c47975e+): "
                                                  "only the hip rolls' line is applied")
+    ap.add_argument("--plant", default=TABLE, help="the joint-dynamics yaml (default: GolemSysID's table), or 'mjcf': the "
+                                                   "MJCF's own joints, the hip rolls' links at armature 0.01")
     ap.add_argument("--walking", default=None, help="walking_fit.py's grid json to join")
     ap.add_argument("--obs_delay", type=float, default=0.0, help="the walking rows' reading delay to join on")
     ap.add_argument("--jobs", type=int, default=14)
@@ -224,9 +229,9 @@ def main():
         synth(a)
         return
     if a.cmd == "eval":
-        print(show(evaluate((a.bags, a.J[0], a.k[0], a.c[0], a.delay[0], a.mjcf, hro))))
+        print(show(evaluate((a.bags, a.J[0], a.k[0], a.c[0], a.delay[0], a.mjcf, hro, a.plant))))
         return
-    grid = [(a.bags, J, k, c, dl, a.mjcf, hro) for J, k, c, dl in itertools.product(a.J, a.k, a.c, a.delay)]
+    grid = [(a.bags, J, k, c, dl, a.mjcf, hro, a.plant) for J, k, c, dl in itertools.product(a.J, a.k, a.c, a.delay)]
     with Pool(a.jobs) as p:
         rows = p.map(evaluate, grid)
     if a.walking:
