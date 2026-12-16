@@ -5,7 +5,7 @@ and deployment (Max, 2026-12-15):
     target clip  2 deg inside, 2 deg + 0.02 rad on the ankles: always 1 deg inside the e-stop
 
 Positions only; velocity and effort limits are unchanged (the URDF's). The stops are read from CL_Assets'
-ros_assets/h1_2_joint_limits.yaml when it is there, else from the copy beside this file. Isaac keeps the USD and
+robots/h1_2/joint_limits.yaml (GOLEM's single source; `stop` keys) when it is there, else from the copy beside this file. Isaac keeps the USD and
 overrides its joint limits at load (LocoManipMarlEnv); golem_safety.py's mirror, the MuJoCo evals and the export read
 the same table through this module.
 
@@ -31,7 +31,7 @@ TABLE_SHA256 = "3c516256c45fa72c3fd5df1fce924e01108783800abc6fdb261388c45908631b
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 CL_ASSETS_DIR = Path(os.environ.get("CL_ASSETS_DIR", _REPO_ROOT / "third_party" / "CL_Assets"))
-CL_ASSETS_TABLE = CL_ASSETS_DIR / "ros_assets" / "h1_2_joint_limits.yaml"
+CL_ASSETS_TABLE = CL_ASSETS_DIR / "robots" / "h1_2" / "joint_limits.yaml"
 REPO_TABLE = Path(__file__).with_name("h1_2_joint_limits.yaml")
 
 
@@ -48,10 +48,11 @@ def load_stops(path: str | Path | None = None) -> dict[str, tuple[float, float]]
 
 
 def parse_stops(data) -> dict[str, tuple[float, float]]:
-    """The stops from the table's YAML: joints.<name>.lower / upper.measured_stop, in the robot's reported frame (the
+    """The stops from the table's YAML: joints.<name>.lower / upper.measured_stop (this repo's copy) or .stop (CL_Assets'), in the robot's reported frame (the
     right ankle pitch's encoder residual included, per side: no symmetrising)."""
-    return {name: (float(j["lower"]["measured_stop"]), float(j["upper"]["measured_stop"]))
-            for name, j in data["joints"].items()}
+    def stop(side):
+        return float(side["measured_stop"] if "measured_stop" in side else side["stop"])
+    return {name: (stop(j["lower"]), stop(j["upper"])) for name, j in data["joints"].items()}
 
 
 def table_rule_values(data) -> dict[str, dict[str, tuple[float, float]]]:

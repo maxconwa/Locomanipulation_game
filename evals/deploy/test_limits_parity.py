@@ -4,7 +4,7 @@
 
 Checks (each PASS / FAIL; exit 1 on any FAIL):
   table      the repo's copy (assets/h1_2_joint_limits.yaml) is the table h1_2_limits.TABLE_SHA256 names, and equals
-             CL_Assets' ros_assets/h1_2_joint_limits.yaml when CL_Assets has it (--table: compare that file too)
+             CL_Assets' robots/h1_2/joint_limits.yaml when CL_Assets has it (--table: compare that file too)
   rule       h1_2_limits' rule (e-stop 1 deg inside each stop, the ankles 1 deg + 0.02; clip 2 deg, the ankles
              2 deg + 0.02) reproduces the table's own estop and target clip (target_clip_recommended on the ankles)
   mirror     golem_safety.GOLEM_LIMITS (what training clips and e-stops at) is the table's stops with the rule's clip and
