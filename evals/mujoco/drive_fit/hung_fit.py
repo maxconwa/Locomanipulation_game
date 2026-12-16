@@ -42,6 +42,11 @@ from .plant import apply_table
 
 TABLE = os.environ.get("JOINT_DYNAMICS", "/tmp/claude-1000/align/h1_2_joint_dynamics.yaml")
 FS = 500.0
+# --hang band: GOLEM's RoboCasa elastic band (golem_robocasa/h12_robot.py, mujoco_env.ElasticBand at 4c020ab): a rope
+# hooked BAND_HOOK above torso_link's origin, k N/m and c N s/m on the hook point's whole velocity, never pushing down,
+# its torque about the torso's centre of mass; anchored where the robot hangs at rest
+BAND = {"body": "torso_link", "k": 1e4, "c": 2e3, "hook": (0.0, 0.0, 0.55)}
+BAND_SETTLE_S = 3.0  # s with the joints held at the bag's first reading, the pelvis free, before the replay
 BINS = np.arange(2.0, 25.0, 2.0)
 
 
@@ -62,10 +67,11 @@ def load_bag(path: str, joint: str | None = None) -> dict:
 
 
 def build_model(mjcf: str | None = None, table: str | None = TABLE, hip_roll_only: bool = False,
-                hip_roll_damping: float | None = None) -> mujoco.MjModel:
-    # hung: the pelvis welded to the world where qpos0 has it (resetting its qpos after each step alone would leave the
-    # robot falling freely within the step, the legs weightless)
-    m = with_pelvis_weld(mujoco.MjSpec.from_file(str(mjcf or mjcf_path(C.DEFAULT_ASSETS)))).compile()
+                hip_roll_damping: float | None = None, hang: str = "weld") -> mujoco.MjModel:
+    # hang weld: the pelvis welded to the world where qpos0 has it (resetting its qpos after each step alone would leave
+    # the robot falling freely within the step, the legs weightless); band: the pelvis free, the band on the torso
+    spec = mujoco.MjSpec.from_file(str(mjcf or mjcf_path(C.DEFAULT_ASSETS)))
+    m = (with_pelvis_weld(spec) if hang == "weld" else spec).compile()
     m.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
     if table == "mjcf":  # the MJCF's own joints (e.g. damping 10 before c47975e), the hip rolls' links at armature 0.01
         for side in ("left", "right"):
@@ -78,7 +84,8 @@ def build_model(mjcf: str | None = None, table: str | None = TABLE, hip_roll_onl
     return m
 
 
-def simulate(bag: dict, J: float, k: float, c: float, delay_ms: float, model: mujoco.MjModel) -> np.ndarray:
+def simulate(bag: dict, J: float, k: float, c: float, delay_ms: float, model: mujoco.MjModel,
+             hang: str = "weld") -> np.ndarray:
     """The encoder angle of the bag's joint at its /lowstate times, the sim replaying its /lowcmd."""
     m = model
     d = mujoco.MjData(m)
@@ -87,6 +94,27 @@ def simulate(bag: dict, J: float, k: float, c: float, delay_ms: float, model: mu
     d.qpos[:7] = m.qpos0[:7]
     d.qpos[qadr] = bag["q0"]
     mujoco.mj_forward(m, d)
+    band = hang == "band"  # the model from build_model(hang="band")
+    if band:
+        body = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, BAND["body"])
+        hook = np.array(BAND["hook"])
+        sag = float(m.body_mass.sum()) * 9.81 / BAND["k"]
+        anchor = d.xpos[body] + d.xmat[body].reshape(3, 3) @ hook + np.array([0.0, 0.0, sag])
+        vel = np.zeros(6)
+
+        def apply_band():
+            mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, body, vel, 0)
+            arm = d.xmat[body].reshape(3, 3) @ hook + d.xpos[body] - d.xipos[body]
+            x, v = d.xipos[body] + arm, vel[3:] + np.cross(vel[:3], arm)
+            f = -BAND["k"] * (x - anchor) - BAND["c"] * v
+            f[2] = max(f[2], 0.0)
+            d.xfrc_applied[body, :3], d.xfrc_applied[body, 3:] = f, np.cross(arm, f)
+
+        for _ in range(int(BAND_SETTLE_S / m.opt.timestep)):  # hang at rest, the joints held at the first reading
+            apply_band()
+            mujoco.mj_step(m, d)
+            d.qpos[qadr], d.qvel[vadr] = bag["q0"], 0.0
+        mujoco.mj_forward(m, d)
     drive = SeriesDrive(ALL_NAMES, {"joints": [bag["joint"]], "J": J, "k": k, "c": c})
     drive.reset(d.qpos[qadr].copy(), d.qvel[vadr].copy())
     s, dof = bag["slot"], vadr[bag["slot"]]
@@ -106,6 +134,8 @@ def simulate(bag: dict, J: float, k: float, c: float, delay_ms: float, model: mu
         spring = drive.step(target, q, qd, kp, kd, effort, enc, dt)
         d.qfrc_applied[:] = 0.0
         d.qfrc_applied[dof] = spring[0]
+        if band:
+            apply_band()
         mujoco.mj_step(m, d)
         th[i] = drive.th[0]
     return np.interp(bag["ts"], t_sim, th)
@@ -149,12 +179,12 @@ def score_bag(bag: dict, q_sim: np.ndarray) -> dict:
 
 
 def evaluate(args) -> dict:
-    paths, J, k, c, delay, mjcf, hip_roll_only, table, link_d = args
-    model = build_model(mjcf, table, hip_roll_only, link_d)
+    paths, J, k, c, delay, mjcf, hip_roll_only, table, link_d, hang = args
+    model = build_model(mjcf, table, hip_roll_only, link_d, hang)
     rows = []
     for p in paths:
         bag = load_bag(p)
-        rows.append(score_bag(bag, simulate(bag, J, k, c, delay, model)))
+        rows.append(score_bag(bag, simulate(bag, J, k, c, delay, model, hang)))
     err = float(np.mean([r["err"] for r in rows]))
     return {"J": J, "k": k, "c": c, "delay_ms": delay, "hip_roll_damping": link_d, "err": err, "bags": rows}
 
@@ -185,7 +215,7 @@ def synth(a) -> None:
     ts = tc + 0.0005
     bag = {"name": "synth", "joint": a.joint, "slot": slot, "ts": ts, "q": np.zeros(len(ts)), "q0": q0, "tc": tc,
            "q_cmd": q_cmd, "kp": kp, "kd": np.full(len(tc), a.kd), "chirp": a.mode == "chirp"}
-    q = simulate(bag, a.J, a.k, a.c, a.delay, build_model(a.mjcf, a.plant, a.mjcf is not None))
+    q = simulate(bag, a.J, a.k, a.c, a.delay, build_model(a.mjcf, a.plant, a.mjcf is not None, None, a.hang), a.hang)
     q += np.random.default_rng(0).normal(0, a.noise, len(q))
     ls_q = np.tile(q0, (len(ts), 1))
     ls_q[:, slot] = q
@@ -221,6 +251,8 @@ def main():
                                                    "MJCF's own joints, the hip rolls' links at armature 0.01")
     ap.add_argument("--hip_roll_damping", type=float, nargs="*", default=[None],
                     help="the hip rolls' link damping (a grid axis); default: the plant's")
+    ap.add_argument("--hang", default="weld", choices=["weld", "band"],
+                    help="weld: the pelvis welded to the world (a rigid gantry); band: GOLEM's RoboCasa elastic band")
     ap.add_argument("--walking", default=None, help="walking_fit.py's grid json to join")
     ap.add_argument("--obs_delay", type=float, default=0.0, help="the walking rows' reading delay to join on")
     ap.add_argument("--jobs", type=int, default=2)
@@ -238,9 +270,9 @@ def main():
         synth(a)
         return
     if a.cmd == "eval":
-        print(show(evaluate((a.bags, a.J[0], a.k[0], a.c[0], a.delay[0], a.mjcf, hro, a.plant, a.hip_roll_damping[0]))))
+        print(show(evaluate((a.bags, a.J[0], a.k[0], a.c[0], a.delay[0], a.mjcf, hro, a.plant, a.hip_roll_damping[0], a.hang))))
         return
-    grid = [(a.bags, J, k, c, dl, a.mjcf, hro, a.plant, hd)
+    grid = [(a.bags, J, k, c, dl, a.mjcf, hro, a.plant, hd, a.hang)
             for J, k, c, dl, hd in itertools.product(a.J, a.k, a.c, a.delay, a.hip_roll_damping)]
     with Pool(a.jobs) as p:
         rows = p.map(evaluate, grid)

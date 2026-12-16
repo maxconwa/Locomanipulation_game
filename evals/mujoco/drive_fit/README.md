@@ -37,6 +37,9 @@ python -m evals.mujoco.drive_fit.hung_fit grid --bags <npz>/0216_excite_left_hip
 ```
 
 Pass `--mjcf <CL_Assets>/mujoco_assets/h1_2_magpie.xml` for an MJCF that already carries the table (c47975e or later);
-only the hip-roll line is then applied. `--plant mjcf` keeps the MJCF's own joints (GOLEM's sim before
+only the hip-roll line is then applied. `--hang band` hangs the robot from GOLEM's RoboCasa elastic band
+(1e4 N/m, 2e3 N s/m, a rope hooked 0.55 m above torso_link) instead of welding the pelvis: for GOLEM sim dry runs; on
+GOLEM's 2026-12-16 dry run the true parameters score 0.008 with it, 0.062 welded. `--hip_roll_damping` makes the hip
+rolls' link damping a grid axis. `--plant mjcf` keeps the MJCF's own joints (GOLEM's sim before
 c47975e: link damping 10), for comparing with a GOLEM sim dry run. Beside a training: at most 2 workers, nice 19, on the E-cores:
 `taskset -c 16-23 nice -n 19 ... --jobs 2`.
