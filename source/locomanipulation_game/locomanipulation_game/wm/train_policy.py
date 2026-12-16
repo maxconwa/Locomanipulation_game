@@ -59,6 +59,7 @@ class PolicyCfg:
     max_envs: int = 0
     seed: int = 0
     sport_every: int = 0          # > 0 with a schedule: feed the gate sport metrics every this many updates (phase 5)
+    save_every: int = 0           # > 0: also write checkpoints/agent_<n>.pt every this many updates
 
 
 class PolicyTrainer:
@@ -205,7 +206,7 @@ class PolicyTrainer:
 def run(wm_path: str, data_dir: str, out_dir: str, cfg: PolicyCfg, init_checkpoint: str | None = None,
         device="cuda", log=print, run_dir: str | None = None, state_file: str | None = None):
     """Train for cfg.updates updates; log.jsonl, checkpoints/agent_<n>.pt (skrl layout) and params/ in out_dir."""
-    os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(os.path.join(out_dir, "checkpoints"), exist_ok=True)
     wm = WorldModel.load(wm_path, device).eval()
     schedule = None
     if run_dir:
@@ -219,9 +220,10 @@ def run(wm_path: str, data_dir: str, out_dir: str, cfg: PolicyCfg, init_checkpoi
             f.flush()
             if tr.step % cfg.log_every == 0:
                 log(json.dumps(row))
+            if cfg.save_every and tr.step % cfg.save_every == 0 and tr.step < cfg.updates:
+                tr.save(os.path.join(out_dir, "checkpoints", f"agent_{tr.step}.pt"))
     # a skrl-style run dir, so scripts/skrl/export_marl.py takes it as a PPO run: checkpoints/agent_<n>.pt and the
     # recipe's params/ (env.yaml, agent.yaml, task.txt) copied from run_dir
-    os.makedirs(os.path.join(out_dir, "checkpoints"), exist_ok=True)
     tr.save(os.path.join(out_dir, "checkpoints", f"agent_{tr.step}.pt"))
     if run_dir and os.path.isdir(os.path.join(run_dir, "params")):
         import shutil
