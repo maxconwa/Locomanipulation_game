@@ -67,6 +67,8 @@ GOLEM_TARGET_CLIP = HL.CLIP_INSET_DEG * HL.DEG
 """rad: the smallest target clip (every joint's is at least this far inside its stop): the action terms' margin inside
 the hard limits, which LocoManipMarlEnv sets to the measured stops; the per-joint clip is position_envelope's."""
 
+CAUSES = ("velocity", "position", "torque")
+
 
 @configclass
 class GolemEstopCfg:
