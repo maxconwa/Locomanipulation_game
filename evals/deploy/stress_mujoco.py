@@ -35,9 +35,10 @@ run trained with) and adds the perturbations (CONDITIONS):
                  for raw the offset itself; and its gyro's vibration tied to leg motion, x TORSO_GYRO_PER_DQ (a
                  20-21 Hz wave)
 Per job (one condition, profile, plant and seed) one robot for --seconds; jobs run in parallel processes. Every job
-also records GOLEM's position e-stop margins (golem_safety robots/h12.yaml) on the angles the robot reports (the
-encoders: the rotors with the drive, the offsets included), every step until the end or the fall step included:
-ankle roll within +-0.262, hip roll above -0.43 (left) / below 0.43 (right). Only from the first step a foot is on
+also records GOLEM's position e-stop margins on the angles the robot reports (the encoders: the rotors with the drive,
+the offsets included), every step until the end or the fall step included: every joint 1 deg inside GolemSysID's
+measured stop, the ankles 1 deg + 0.02 rad (assets/h1_2_limits.py; reported as the ankle rolls, the hip rolls and the
+other joints). Only from the first step a foot is on
 the ground (CONTACT_N) on: the robot is engaged with its feet in contact, so the legs flailing in the air (hang's 8 cm
 lift) are recorded (estop_all) but not counted. A cell's estop % counts its runs that crossed one from contact on,
 falls or not. --video COND
@@ -72,7 +73,7 @@ from evals.mujoco.common import load_deploy_cfg  # noqa: E402
 from evals.mujoco.drive import load_params as drive_params  # noqa: E402
 from evals.mujoco.policy import Recurrent  # noqa: E402
 from evals.mujoco.sim import (  # noqa: E402
-    ALL_NAMES, ROBOT_JOINT_VEL_LOWPASS, MarlMujoco, imu_bias_ranges, mjcf_path, qrot)
+    ALL_NAMES, HL, ROBOT_JOINT_VEL_LOWPASS, MarlMujoco, imu_bias_ranges, mjcf_path, qrot)
 
 # the conditions; hw: the measured hardware effects together, its velocity lag the drivers' 21 Hz low-pass on the hips,
 # knees and torso
@@ -129,11 +130,13 @@ ANKLE_IDX = [ALL_NAMES.index(n) for n in ("left_ankle_pitch_joint", "right_ankle
 KNEE_IDX = [ALL_NAMES.index(n) for n in ("left_knee_joint", "right_knee_joint")]
 FALL_TILT, FALL_HEIGHT = 0.8, 0.55
 CONTACT_N = 5.0  # N: a foot counts as on the ground (evals.mujoco.runner.CONTACT_N)
-# GOLEM's position e-stop (golem_safety robots/h12.yaml) on the joints the stance nears: [low, high] rad
-ESTOP_LIMITS = {"left_ankle_roll_joint": (-0.261799, 0.261799), "right_ankle_roll_joint": (-0.261799, 0.261799),
-                "left_hip_roll_joint": (-0.43, 3.14), "right_hip_roll_joint": (-3.14, 0.43)}
+# GOLEM's position e-stop on every joint: GolemSysID's measured stops moved in 1 deg, the ankles 1 deg + 0.02 rad
+# (assets/h1_2_limits.py, the rule training and GOLEM share): [low, high] rad. The groups the reports name: the ankle
+# and hip rolls, which the stance nears, and every other joint
+ESTOP_LIMITS = {n: tuple(v) for n, v in HL.estop_range(HL.load_stops()).items()}
 ESTOP_GROUPS = {"ankle_roll": ["left_ankle_roll_joint", "right_ankle_roll_joint"],
                 "hip_roll": ["left_hip_roll_joint", "right_hip_roll_joint"]}
+ESTOP_GROUPS["other"] = [n for n in ALL_NAMES if not any(n in g for g in ESTOP_GROUPS.values())]
 
 
 class EstopMargins:
@@ -678,12 +681,13 @@ def main():
 
     md = [f"# MuJoCo stress test: {args.label}", "", f"`{os.path.abspath(args.export)}`, {args.seeds} seeds per cell,"
           f" {args.seconds:g} s, CL_Assets h1_2_magpie.xml at 500 Hz, hip-roll drive {args.drive}. E-stop: the runs that"
-          " crossed GOLEM's position e-stop (ankle roll +-0.262, hip roll -0.43 left / 0.43 right) on the reported"
-          " angles from the first foot contact on, falls included, and the smallest margins (rad); in brackets the"
-          " whole run's, the airborne part too.", "",
+          " crossed GOLEM's position e-stop (every joint, 1 deg inside its measured stop, the ankles 1 deg + 0.02:"
+          " assets/h1_2_limits.py) on the reported angles from the first foot contact on, falls included, and the"
+          " smallest margins (rad) of the ankle rolls, the hip rolls and the other joints; in brackets the ankle and hip"
+          " rolls' over the whole run, the airborne part too.", "",
           "| cell | fell % | fall t s | ankle floor % | worst dq rms | f Hz | knee q L/R | knee tau L/R | left load |"
           " imbalance | ankle tgt L/R | roll deg | LSTM |c| 5 s / end | last 2 s ankle tgt | e-stop % |"
-          " margin ankle / hip roll |", "|" + "---|" * 16]
+          " margin ankle / hip roll / other |", "|" + "---|" * 16]
     for key, r in cells.items():
         md.append(f"| {key} | {r['fell_pct']:.0f} | {fmt(r['fall_t_median'], '{:.1f}')} | {r['ankle_floor_pct']:.0f} |"
                   f" {r['worst_dq_rms_median']:.2f} | {r['freq_median']:.1f} | {fmt(r['knee_q'])} |"
@@ -691,8 +695,8 @@ def main():
                   f" {fmt(r['ankle_target'])} | {fmt(r['roll_deg'], '{:.1f}')} |"
                   f" {r['lstm_c_5s']:.3f} / {r['lstm_c_end']:.3f} | {fmt(r['last_ankle_target'])} |"
                   f" {r['estop_pct']:.0f} ({r['estop_all_pct']:.0f}) | {fmt(r['estop_margin_ankle_roll'], '{:.3f}')} /"
-                  f" {fmt(r['estop_margin_hip_roll'], '{:.3f}')} ({r['estop_margin_ankle_roll_all']:.3f} /"
-                  f" {r['estop_margin_hip_roll_all']:.3f}) |")
+                  f" {fmt(r['estop_margin_hip_roll'], '{:.3f}')} / {fmt(r.get('estop_margin_other'), '{:.3f}')}"
+                  f" ({r['estop_margin_ankle_roll_all']:.3f} / {r['estop_margin_hip_roll_all']:.3f}) |")
     if pp_cells:
         md += ["", f"Pre-pose engage (zero command; the first 0.5 s after the engage, the stance from 2 s on). Pass: no"
                f" fall, mean leg target jump <= {PP_MAX_MEAN_JUMP} rad (worst seed) in 0-0.5 s and in 0.5-1 s, leg torque"

@@ -67,6 +67,19 @@ AK = _task_module("mdp", "arm_kinematics.py")  # the arms' kinematics: the joint
 JN = _task_module("joint_noise.py")            # the encoders' noise
 
 
+def _asset_module(name: str):
+    """A plain module of the assets package, loaded by path."""
+    import importlib.util
+    file = C.REPO.joinpath("source", "locomanipulation_game", "locomanipulation_game", "assets", name)
+    spec = importlib.util.spec_from_file_location(file.stem, file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+HL = _asset_module("h1_2_limits.py")           # GolemSysID's measured joint stops and the e-stop / clip rule on them
+
+
 def arm_kinematics(assets: Path = C.DEFAULT_ASSETS, torso_q: float = 0.0):
     """The task's ArmKinematics on the CL_Assets URDF and collision spheres, in double precision."""
     return AK.ArmKinematics(assets / "ros_assets" / "h1_2_magpie.urdf",
@@ -228,7 +241,8 @@ class MarlMujoco:
 
     def __init__(self, actors: dict, settings: dict, physics: str = "robocasa", assets: Path = C.DEFAULT_ASSETS,
                  model: mujoco.MjModel | None = None, pinned: bool = False, arms_hold_zero: bool = False,
-                 whole_drives: tuple[str, ...] = ("legs", "arms"), drive: dict | None = None):
+                 whole_drives: tuple[str, ...] = ("legs", "arms"), drive: dict | None = None,
+                 measured_limits: bool = True):
         # model: the CL_Assets MJCF compiled with changes that leave the robot's joints untouched; default as it is.
         # pinned: the pelvis held still where each reset leaves it, upright (LocoManip-ArmsOnly-v0's fix_root_link), by
         # a weld (with_pelvis_weld; a model passed in needs it, pinned_model).
@@ -238,7 +252,9 @@ class MarlMujoco:
         # names the bodies its actions drive; a body it does not is as with no policy for it (its actions 0).
         # drive: the robot's hip-roll drive (drive.py, drive.load_params(physics); the evals' --drive on, GOLEM's sim's
         # default): each hip roll a rotor carrying the motor's PD, a gear spring to the link, the encoder on the rotor,
-        # and every joint target delay_ms late; None: rigid joints, the PD on the link, the targets at once
+        # and every joint target delay_ms late; None: rigid joints, the PD on the link, the targets at once.
+        # measured_limits: the joint limits GolemSysID's measured stops (assets/h1_2_joint_limits.yaml), written over
+        # the MJCF's ranges too; False: the URDF's and the MJCF's own
         self.pinned, self._pin = pinned, None
         self.arms_hold_zero = arms_hold_zero
         if model is None:
@@ -303,7 +319,17 @@ class MarlMujoco:
         self.kp, self.kd = np.array(settings["kp"], float), np.array(settings["kd"], float)
         self.effort = np.array(settings["effort_limits"], float)
         self.torque_headroom = float(settings["torque_headroom"])
-        lim = urdf_limits(assets / "ros_assets" / "h1_2_magpie.urdf")
+        # the joint limits: GolemSysID's measured stops (assets/h1_2_joint_limits.yaml), also written over the MJCF's
+        # joint ranges (the robot's hard stops, as Isaac overrides the USD's); measured_limits False: the URDF's and
+        # the MJCF's own
+        if measured_limits:
+            lim = HL.load_stops()
+            for n in ALL_NAMES:
+                m.jnt_range[jid[n]] = lim[n]
+                m.jnt_limited[jid[n]] = 1
+        else:
+            lim = urdf_limits(assets / "ros_assets" / "h1_2_magpie.urdf")
+        self.joint_stops = {n: tuple(lim[n]) for n in ALL_NAMES}
         margin = float(settings["target_margin"])
         self.lower = np.array([lim[n][0] for n in ALL_NAMES]) - margin
         self.upper = np.array([lim[n][1] for n in ALL_NAMES]) + margin

@@ -1,16 +1,23 @@
 """GOLEM's safety-layer e-stops, checked in the sim at every physics substep.
 
 On the robot, GOLEM's h12_safety_layer (preset relax_safety_split, the one the real launch uses) clips each position
-target into the URDF range shrunk by 0.001 rad, and e-stops the robot when the measured state leaves the e-stop range,
-polled at 500 Hz: a joint within its position offset of a URDF limit, |dq| above the URDF velocity limit times its
-ratio, or |tau_est| above the URDF torque limit times its ratio. The action terms clip every joint target into
-position_envelope, GOLEM's edges (its target clip, or its position e-stop where tighter) tightened by GolemEstopCfg's
-position margins, so a target never asks for a position GOLEM would clip or e-stop at. GolemEstopMonitor checks the
-measured state against GOLEM's own position thresholds and its velocity and torque thresholds times GolemEstopCfg's
-margins, for the golem_estop term (trips are logged and charged, never end an episode). Torque is the motor's PD demand
-at the current state. The table is copied from GOLEM (core/joint_limits.py and config/relax_safety_split.yaml), with
-the ankle pitches' torque e-stop at 95 Nm (ratio 1.58334): Unitree's sport mode peaks at 93 Nm on an ankle pitch
-while walking.
+target inside each joint's limit, and e-stops the robot when the measured state leaves the e-stop range, polled at
+500 Hz: a joint within its e-stop offset of its limit, |dq| above the velocity limit times its ratio, or |tau_est| above
+the torque limit times its ratio.
+
+The joint limits are GolemSysID's measured stops (assets/h1_2_joint_limits.yaml, per side, in the robot's reported
+frame; assets/h1_2_limits.py), with the rule Max set for training and deployment alike (2026-12-15): the e-stop 1 deg
+inside each stop (the ankles 1 deg + 0.02 rad), the target clip 2 deg inside (the ankles 2 deg + 0.02): 1 deg inside
+the e-stop. The velocity and torque limits and ratios are GOLEM's (core/joint_limits.py and
+config/relax_safety_split.yaml): unchanged by the measured stops, with the ankle pitches' torque e-stop at 95 Nm (ratio
+1.58334): Unitree's sport mode peaks at 93 Nm on an ankle pitch while walking.
+
+The action terms clip every joint target into position_envelope: h1_2_limits.target_envelope (the clip; the arms at
+least ARM_TARGET_MIN_INSET inside) tightened by GolemEstopCfg's position margins (0 by default), so a target never asks
+for a position GOLEM would clip or e-stop at. GolemEstopMonitor checks the measured state against the e-stop and the
+velocity and torque thresholds times GolemEstopCfg's margins, for the golem_estop term (trips are logged and charged,
+never end an episode). Torque is the motor's PD demand at the current state. evals/deploy/test_limits_parity.py checks
+this mirror against the table and GOLEM's own config.
 """
 
 from __future__ import annotations
@@ -21,44 +28,44 @@ import torch
 
 from isaaclab.utils import configclass
 
+from locomanipulation_game.assets import h1_2_limits as HL
+
 GOLEM_PRESET = "relax_safety_split"
 
-# (motor, URDF low, URDF high, URDF velocity, URDF torque, clip position_offset,
-#  estop position_offset, estop velocity_ratio, estop torque_ratio); Unitree LowCmd motor order
+# GOLEM's velocity limit, torque limit, velocity ratio and torque ratio per motor (relax_safety_split), Unitree LowCmd
+# motor order; unchanged by the measured stops
+GOLEM_RATES = {
+    "left_hip_yaw_joint": (23.0, 200.0, 1.0, 1.0), "left_hip_pitch_joint": (23.0, 200.0, 1.0, 1.0),
+    "left_hip_roll_joint": (23.0, 200.0, 1.0, 1.0), "left_knee_joint": (14.0, 300.0, 1.0, 1.0),
+    "left_ankle_pitch_joint": (9.0, 60.0, 3.0, 1.58334), "left_ankle_roll_joint": (9.0, 40.0, 3.0, 1.0),
+    "right_hip_yaw_joint": (23.0, 200.0, 1.0, 1.0), "right_hip_pitch_joint": (23.0, 200.0, 1.0, 1.0),
+    "right_hip_roll_joint": (23.0, 200.0, 1.0, 1.0), "right_knee_joint": (14.0, 300.0, 1.0, 1.0),
+    "right_ankle_pitch_joint": (9.0, 60.0, 3.0, 1.58334), "right_ankle_roll_joint": (9.0, 40.0, 3.0, 1.0),
+    "torso_joint": (23.0, 200.0, 1.0, 1.0),
+    "left_shoulder_pitch_joint": (9.0, 40.0, 1.0, 1.0), "left_shoulder_roll_joint": (9.0, 40.0, 1.0, 1.0),
+    "left_shoulder_yaw_joint": (20.0, 18.0, 1.0, 1.0), "left_elbow_joint": (20.0, 18.0, 1.0, 1.2),
+    "left_wrist_roll_joint": (31.4, 19.0, 1.0, 1.0), "left_wrist_pitch_joint": (31.4, 19.0, 1.0, 2.0),
+    "left_wrist_yaw_joint": (31.4, 19.0, 1.0, 2.0),
+    "right_shoulder_pitch_joint": (9.0, 40.0, 1.0, 1.0), "right_shoulder_roll_joint": (9.0, 40.0, 1.0, 1.0),
+    "right_shoulder_yaw_joint": (20.0, 18.0, 1.0, 1.0), "right_elbow_joint": (20.0, 18.0, 1.0, 1.2),
+    "right_wrist_roll_joint": (31.4, 19.0, 1.0, 1.0), "right_wrist_pitch_joint": (31.4, 19.0, 1.0, 2.0),
+    "right_wrist_yaw_joint": (31.4, 19.0, 1.0, 2.0),
+}
+JOINT_STOPS = HL.load_stops()
+"""joint name -> (low, high) rad: GolemSysID's measured stops (the joint limits everywhere)."""
+if set(JOINT_STOPS) != set(GOLEM_RATES):
+    raise ValueError(f"{HL.table_path()}: its joints are not GOLEM's 27 ({sorted(set(JOINT_STOPS) ^ set(GOLEM_RATES))})")
+
+# (motor, limit low, limit high, velocity, torque, clip position_offset, estop position_offset, estop velocity_ratio,
+#  estop torque_ratio); Unitree LowCmd motor order
 GOLEM_LIMITS = [
-    ("left_hip_yaw_joint", -0.43, 0.43, 23.0, 200.0, 0.001, 0.0001, 1.0, 1.0),
-    ("left_hip_pitch_joint", -3.14, 2.5, 23.0, 200.0, 0.001, 0.0001, 1.0, 1.0),
-    ("left_hip_roll_joint", -0.43, 3.14, 23.0, 200.0, 0.001, 0.0001, 1.0, 1.0),
-    ("left_knee_joint", -0.12, 2.19, 14.0, 300.0, 0.001, 0.0001, 1.0, 1.0),
-    ("left_ankle_pitch_joint", -0.897334, 0.523598, 9.0, 60.0, 0.001, 0.0001, 3.0, 1.58334),
-    ("left_ankle_roll_joint", -0.261799, 0.261799, 9.0, 40.0, 0.001, 0.0001, 3.0, 1.0),
-    ("right_hip_yaw_joint", -0.43, 0.43, 23.0, 200.0, 0.001, 0.0001, 1.0, 1.0),
-    ("right_hip_pitch_joint", -3.14, 2.5, 23.0, 200.0, 0.001, 0.0001, 1.0, 1.0),
-    ("right_hip_roll_joint", -3.14, 0.43, 23.0, 200.0, 0.001, 0.0001, 1.0, 1.0),
-    ("right_knee_joint", -0.12, 2.19, 14.0, 300.0, 0.001, 0.0001, 1.0, 1.0),
-    ("right_ankle_pitch_joint", -0.897334, 0.523598, 9.0, 60.0, 0.001, 0.0001, 3.0, 1.58334),
-    ("right_ankle_roll_joint", -0.261799, 0.261799, 9.0, 40.0, 0.001, 0.0001, 3.0, 1.0),
-    ("torso_joint", -2.35, 2.35, 23.0, 200.0, 0.001, 0.0001, 1.0, 1.0),
-    ("left_shoulder_pitch_joint", -3.14, 1.57, 9.0, 40.0, 0.001, 0.0001, 1.0, 1.0),
-    ("left_shoulder_roll_joint", -0.38, 3.4, 9.0, 40.0, 0.001, 0.0001, 1.0, 1.0),
-    ("left_shoulder_yaw_joint", -2.66, 3.01, 20.0, 18.0, 0.001, 0.0001, 1.0, 1.0),
-    ("left_elbow_joint", -0.95, 3.18, 20.0, 18.0, 0.001, 0.0001, 1.0, 1.2),
-    ("left_wrist_roll_joint", -3.01, 2.75, 31.4, 19.0, 0.001, 0.0001, 1.0, 1.0),
-    ("left_wrist_pitch_joint", -0.4625, 0.4625, 31.4, 19.0, 0.001, -0.1, 1.0, 2.0),
-    ("left_wrist_yaw_joint", -1.27, 1.27, 31.4, 19.0, 0.001, -0.1, 1.0, 2.0),
-    ("right_shoulder_pitch_joint", -3.14, 1.57, 9.0, 40.0, 0.001, 0.0001, 1.0, 1.0),
-    ("right_shoulder_roll_joint", -3.4, 0.38, 9.0, 40.0, 0.001, 0.0001, 1.0, 1.0),
-    ("right_shoulder_yaw_joint", -3.01, 2.66, 20.0, 18.0, 0.001, 0.0001, 1.0, 1.0),
-    ("right_elbow_joint", -0.95, 3.18, 20.0, 18.0, 0.001, 0.0001, 1.0, 1.2),
-    ("right_wrist_roll_joint", -2.75, 3.01, 31.4, 19.0, 0.001, 0.0001, 1.0, 1.0),
-    ("right_wrist_pitch_joint", -0.4625, 0.4625, 31.4, 19.0, 0.001, -0.1, 1.0, 2.0),
-    ("right_wrist_yaw_joint", -1.27, 1.27, 31.4, 19.0, 0.001, -0.1, 1.0, 2.0),
+    (name, *JOINT_STOPS[name], vel, tau, HL.clip_inset(name), HL.estop_inset(name), vel_ratio, tau_ratio)
+    for name, (vel, tau, vel_ratio, tau_ratio) in GOLEM_RATES.items()
 ]
 GOLEM_JOINT_NAMES = [row[0] for row in GOLEM_LIMITS]
-GOLEM_TARGET_CLIP = 0.001
-"""GOLEM's clip.position_offset (every joint): position targets are clipped to the URDF range shrunk by this."""
-
-CAUSES = ("velocity", "position", "torque")
+GOLEM_TARGET_CLIP = HL.CLIP_INSET_DEG * HL.DEG
+"""rad: the smallest target clip (every joint's is at least this far inside its stop): the action terms' margin inside
+the hard limits, which LocoManipMarlEnv sets to the measured stops; the per-joint clip is position_envelope's."""
 
 
 @configclass
@@ -70,22 +77,22 @@ class GolemEstopCfg:
     """Trip at this fraction of GOLEM's velocity e-stop."""
     torque_margin: float = 0.9
     """Trip at this fraction of GOLEM's torque e-stop."""
-    position_margin: float = 0.02
-    """Clip targets this far (rad) inside GOLEM's edges (position_envelope)."""
+    position_margin: float = 0.0
+    """Clip targets this far (rad) further inside the target envelope (position_envelope); 0: at the measured-limits
+    rule's clip, as GOLEM clips."""
     joint_position_margins: dict[str, tuple[float, float]] = {}
     """Per-joint overrides of position_margin: joint-name regex -> (margin at the lower limit, at the upper)."""
 
 
 def position_envelope(cfg: GolemEstopCfg) -> dict[str, tuple[float, float]]:
-    """joint name -> (low, high): GOLEM's edges, the tighter of its target clip and its position e-stop (the wrists'
-    e-stop lies past their URDF limits), tightened by cfg's margins."""
+    """joint name -> (low, high): h1_2_limits.target_envelope (the target clip inside the measured stop, the arms at
+    least ARM_TARGET_MIN_INSET), tightened by cfg's margins (0 by default)."""
     out = {}
-    for name, low, high, _, _, _, q_off, _, _ in GOLEM_LIMITS:
+    for name, (edge_low, edge_high) in HL.target_envelope(JOINT_STOPS).items():
         m_low = m_high = cfg.position_margin
         for pattern, (p_low, p_high) in cfg.joint_position_margins.items():
             if re.fullmatch(pattern, name):
                 m_low, m_high = p_low, p_high
-        edge_low, edge_high = low + max(q_off, GOLEM_TARGET_CLIP), high - max(q_off, GOLEM_TARGET_CLIP)
         out[name] = (edge_low + m_low, edge_high - m_high)
     return out
 

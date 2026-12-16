@@ -612,6 +612,14 @@ class ArmTargetsCommand(CommandTerm):
         for name, (low, high) in (cfg.solve_limit_overrides or {}).items():
             i = upper_names.index(name)
             self._solve_low[i], self._solve_high[i] = float(low), float(high)
+        # never past where the joint's targets are clipped (cfg.solve_clip: the action terms' joint_limits)
+        for i, name in enumerate(upper_names):
+            if cfg.solve_clip and name in cfg.solve_clip:
+                low, high = cfg.solve_clip[name]
+                self._solve_low[i] = max(float(self._solve_low[i]), float(low))
+                self._solve_high[i] = min(float(self._solve_high[i]), float(high))
+        if bool((self._solve_low >= self._solve_high).any()):
+            raise ValueError(f"empty solve range: {dict(zip(upper_names, zip(self._solve_low.tolist(), self._solve_high.tolist())))}")
         self.seed_q = self._default_arm_q.unsqueeze(0).repeat(self.num_envs, 1)  # (N, 15)
 
         pool = self._load_or_build_pool(env)
@@ -1422,6 +1430,9 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     solve_limit_overrides: dict = {}
     """Joint name -> (low, high) rad: the solve's bounds for that joint in place of the soft limit less
     joint_range_margin (the pool's and every per-step solve's; exported as arm_ik.solve.low/high)."""
+    solve_clip: dict | None = None
+    """joint name -> (low, high) the solve's bounds never pass (after joint_range_margin and solve_limit_overrides):
+    the target clip (the action terms' joint_limits; LocoManipMarlEnvCfg.sync_derived sets it). None: none."""
     reach_random_starts: int = 3
     """Random start configurations, besides the rest pose, from which a proposal is tried."""
     reach_check_pos_tol: float = 0.01

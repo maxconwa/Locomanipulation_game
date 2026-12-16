@@ -24,6 +24,7 @@ stress:                      # evals/deploy/stress_mujoco.py
   small60_conditions: [nominal, hw, hang, hang_hw, hang_contact_hw_drive, strength085]  # a small command after a 60 s stand: no falls
   seeds: 8
   pp_seeds: 4                # the pre-pose engage grid: every cell passes its own marks
-  no_estop: true             # no run of the gated cells above crosses GOLEM's position e-stop (ankle roll +-0.262,
-                             # hip roll 0.43 inward; golem_safety robots/h12.yaml) from its first foot contact on
+  no_estop: true             # no run of the gated cells above crosses GOLEM's position e-stop (every joint 1 deg
+                             # inside its measured stop, the ankles 1 deg + 0.02; assets/h1_2_limits.py) from its first
+                             # foot contact on
                              # (the airborne part of hang's 8 cm lift is recorded, not gated), falls included

@@ -127,12 +127,14 @@ TARGET_BOUND_MARGIN = 0.05    # rad: target_near_bounds grows from this far insi
 # motor torque beyond GOLEM_RATE_MARGIN of its velocity or torque e-stop
 GOLEM_POSITION_MARGIN = 0.03
 GOLEM_KNEE_POSITION_MARGIN = 0.08
-GOLEM_ANKLE_ROLL_POSITION_MARGIN = 0.06
+# 0.06 before the measured limits, when the ankle roll's target clip sat 0.041 inside its e-stop (0.0001 inside the
+# URDF limit): it charged from 0.019 inside the clip. Now the clip sits 1 deg (0.0175) inside the e-stop, so 0.04 keeps
+# the charge starting about as far inside the clip (0.0225)
+GOLEM_ANKLE_ROLL_POSITION_MARGIN = 0.04
 GOLEM_RATE_MARGIN = 0.8
-# joint targets are clipped this far (rad) inside GOLEM's position e-stops: the default, the ankle rolls', the arms'
-GOLEM_TARGET_MARGIN = 0.02
-GOLEM_ANKLE_ROLL_TARGET_MARGIN = 0.04
-GOLEM_ARM_TARGET_MARGIN = 0.1
+# joint targets are clipped at the measured-limits rule's clip (golem_safety.position_envelope: 2 deg inside each
+# measured stop, the ankles 2 deg + 0.02, the arms at least 0.101; assets/h1_2_limits.py), as GOLEM clips: no extra
+# margin. Before the measured limits: 0.02 inside GOLEM's e-stop, the ankle rolls 0.04, the arms 0.1
 # The torso IMU's gyro is low-passed at this cutoff, as the deploy does (lowstate_imu.py, export.yaml imu)
 GYRO_LOWPASS_HZ = 8.0
 # The joint velocities /lowstate reports for these joints come through the motor drivers' 2nd-order Butterworth
@@ -176,7 +178,9 @@ _MIRROR = (-1.0, 1.0, -1.0, 1.0, 1.0, -1.0)  # q_left = mirror x q_right in a sy
 # e-stop envelope) less 0.03: home's shoulder roll 0 (bound 0.02 at the margin), prep's elbows -0.70 (-0.714); staging's
 # wrist yaw 1.263 lies beyond the target limit 1.169, so its bound stops at 1.139 and the solve reaches staging with the
 # other joints. At the paper's first 0.1 margin prep's elbows sat 0.06 rad outside it and the solve swung the torso
-# ~18 deg to reach prep; at 0.03 prep, staging and LMG prep are reached with the torso at 0
+# ~18 deg to reach prep; at 0.03 prep, staging and LMG prep are reached with the torso at 0. Every bound is then cut to
+# the target clip (commands.arm_targets.solve_clip, set in sync_derived): with the measured stops the wrist yaws' +-1.139
+# below becomes the clip (left -1.127 / +1.129, right -1.114 / +1.176; assets/h1_2_limits.target_envelope)
 ARM_JOINT_RANGE_MARGIN = 0.03
 ARM_SOLVE_LIMIT_OVERRIDES = {
     "left_shoulder_roll_joint": (-0.05, 3.191), "right_shoulder_roll_joint": (-3.191, 0.05),
@@ -697,12 +701,7 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     # GOLEM's e-stops. Every joint target is clipped inside GOLEM's edges; trips are logged under Safety/ and cost the
     # agent whose joint tripped (the torso: both) golem_estop_penalty on the trip's first step, without ending the
     # episode
-    golem_estop: GolemEstopCfg = GolemEstopCfg(
-        position_margin=GOLEM_TARGET_MARGIN,
-        joint_position_margins={
-            ".*_ankle_roll_joint": (GOLEM_ANKLE_ROLL_TARGET_MARGIN, GOLEM_ANKLE_ROLL_TARGET_MARGIN),
-            ".*_(shoulder|elbow|wrist)_.*": (GOLEM_ARM_TARGET_MARGIN, GOLEM_ARM_TARGET_MARGIN)},
-    )
+    golem_estop: GolemEstopCfg = GolemEstopCfg()
     golem_estop_penalty: float = -1.0
     gyro_lowpass_hz: float = GYRO_LOWPASS_HZ
     """Hz: the policy's gyro low-pass (imu_filter.GyroLowpass, as the deploy filters its IMU's gyro)."""
@@ -807,6 +806,10 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     # soft limits as a share of the hard range, over the asset's 0.9: the knee and ankle pitch may use more of their
     # range before dof_pos_limits charges
     soft_joint_pos_limit_factors: dict[str, float] = {".*_knee_joint": 0.95, ".*_ankle_pitch_joint": 0.95}
+    measured_joint_limits: bool = True
+    """The joint position limits: GolemSysID's measured stops (assets/h1_2_joint_limits.yaml) written over the USD's at
+    load (LocoManipMarlEnv._set_measured_joint_limits); False: the USD's. The target clip and the e-stop follow the
+    measured stops either way (golem_safety.py)."""
     action_delay_range: tuple[int, int] | None = ACTION_DELAY_RANGE
     """Physics substeps each env's joint targets reach the robot late, drawn at each reset; None: on time."""
     encoder_offset_rad: dict[str, float] | None = ENCODER_OFFSET_RAD
@@ -834,6 +837,8 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
         envelope = {name: list(bounds) for name, bounds in position_envelope(self.golem_estop).items()}
         self.actions.joint_pos.joint_limits = envelope
         self.actions.arm_pos.joint_limits = envelope
+        # the arm goals' joint solve never past the target clip
+        self.commands.arm_targets.solve_clip = envelope
         # the hip rolls in their own series-elastic actuator group (written to the cfg so params/env.yaml records it)
         robot = self.scene.robot
         if self.hip_roll_drive.enabled:

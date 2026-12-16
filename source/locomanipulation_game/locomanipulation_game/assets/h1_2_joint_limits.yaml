@@ -1,0 +1,915 @@
+robot: h1_2
+units: rad, joint angle as rt/lowstate reports it (PR ankle mode, mode_pr 0)
+date_measured: '2026-12-15'
+method: 'Every body motor off (golem_sys_id h12_zero_motors, motor_mode 0), robot on its gantry, each joint pushed
+  by hand to both hard stops; /lowstate at 500 Hz. measured_stop is the extreme over the runs listed in source (whole-body
+  runs joint_limits_test and joint_limits_test_2; ankles also ankle_limits_test). Bags: GOLEM main, core_ws/src/golem_sys_id/bags/
+  (PRs #99-#101).'
+rules:
+  estop: measured_stop moved inward by 1 deg (0.017453 rad); ankles by 1 deg + 0.02 rad
+  target_clip: measured_stop moved inward by 2 deg (0.034907 rad), every joint
+  target_clip_recommended: 'ankles only: 2 deg + 0.02 rad inward. With the rules as given, an ankle target_clip
+    (0.0349 inside the stop) lies OUTSIDE its estop (0.0375 inside), so a policy could command an ankle past its
+    own estop. Decide which applies.'
+uncertainty_meaning: 'rad. 0.015: the stop was held >= 0.1 s and reached within 0.02 rad in at least two runs. 0.03:
+  touched briefly or reached in one run only. A hand-pushed stop is at most this far INSIDE the true stop (a stop
+  is never overshot), so a measured_stop errs toward narrow.'
+measured_flag: 'true on every entry: every joint end was swept. The torso and the left hip roll upper end were swept
+  in joint_limits_test only (see reached_within_0p02_in).'
+calibration:
+  right_ankle_pitch_joint_encoder_residual:
+    value: 0.021
+    units: rad, reported minus true (right reads higher than left)
+    evidence: 'ankle_limits_test, foot square: right pitch stops -0.871 / +0.560 against left -0.893 / +0.541, the
+      same +0.021 (+-0.002) at both ends; golem_sys_id ankle_limits'
+    holds_with: 'motor controller zero offsets set 2026-11-24 in the Unitree app: motor 10 (right_ankle_pitch) -3.4,
+      motor 11 (right_ankle_roll) 4.7. Re-zeroing invalidates it.'
+    not_folded_in: The limits below are as /lowstate reports them, residual included. If the residual is corrected
+      (q_true = q_reported - 0.021), subtract 0.021 from every right_ankle_pitch_joint value below too, or the right
+      ankle limits shift by 0.021.
+    right_ankle_roll: 'no residual: roll stops mirror the left within 0.002 rad'
+ankle_linkage_coupling: 'Pitch and roll are driven through a two-motor linkage, so the pitch stop depends on roll.
+  ankle_limits_test: the right pitch upper stop is +0.592 at roll -0.27 and +0.516 at roll +0.27; the left is flat.
+  The measured_stop values are the outer envelope over all roll; at large |roll| the true pitch stop is up to ~0.04
+  rad tighter. A box (independent pitch, roll) limit is an approximation; the extra 0.02 rad on the ankle estop
+  is for this.'
+mirror_note: Left and right are measured independently and differ by up to ~0.05 rad (hand-push spread plus the
+  right ankle residual). A model that needs symmetric limits should take, per mirrored pair, the narrower of the
+  two.
+not_identified: velocity and effort limits (unchanged, all sources agree), PD, armature, friction, inertia, hip-roll
+  drive, delays
+joints:
+  left_hip_yaw_joint:
+    slot: 0
+    model_urdf:
+    - -0.43
+    - 0.43
+    model_golem_safety:
+    - -0.43
+    - 0.43
+    lower:
+      measured_stop: -0.4811
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 14.61
+      estop: -0.4636
+      target_clip: -0.4462
+      vs_urdf: -0.0511
+    upper:
+      measured_stop: 0.5321
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 1.4
+      estop: 0.5147
+      target_clip: 0.4972
+      vs_urdf: 0.1021
+  left_hip_pitch_joint:
+    slot: 1
+    model_urdf:
+    - -3.14
+    - 2.5
+    model_golem_safety:
+    - -3.14
+    - 2.5
+    lower:
+      measured_stop: -3.1498
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.69
+      estop: -3.1324
+      target_clip: -3.1149
+      vs_urdf: -0.0098
+    upper:
+      measured_stop: 2.5401
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.69
+      estop: 2.5227
+      target_clip: 2.5052
+      vs_urdf: 0.0401
+  left_hip_roll_joint:
+    slot: 2
+    model_urdf:
+    - -0.43
+    - 3.14
+    model_golem_safety:
+    - -0.43
+    - 3.14
+    lower:
+      measured_stop: -0.4193
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.06
+      estop: -0.4018
+      target_clip: -0.3844
+      vs_urdf: 0.0107
+    upper:
+      measured_stop: 3.1744
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      seconds_on_stop: 0.05
+      estop: 3.157
+      target_clip: 3.1395
+      vs_urdf: 0.0344
+  left_knee_joint:
+    slot: 3
+    model_urdf:
+    - -0.12
+    - 2.19
+    model_golem_safety:
+    - -0.12
+    - 2.19
+    lower:
+      measured_stop: -0.1374
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 6.5
+      estop: -0.1199
+      target_clip: -0.1025
+      vs_urdf: -0.0174
+    upper:
+      measured_stop: 2.0852
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.25
+      estop: 2.0678
+      target_clip: 2.0503
+      vs_urdf: -0.1048
+  left_ankle_pitch_joint:
+    slot: 4
+    model_urdf:
+    - -0.8973
+    - 0.5236
+    model_golem_safety:
+    - -0.8973
+    - 0.5236
+    lower:
+      measured_stop: -0.8954
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      - ankle_limits_test
+      seconds_on_stop: 0.39
+      estop: -0.8579
+      target_clip: -0.8605
+      target_clip_recommended: -0.8405
+      vs_urdf: 0.002
+    upper:
+      measured_stop: 0.5483
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test_2
+      - ankle_limits_test
+      seconds_on_stop: 0.03
+      estop: 0.5108
+      target_clip: 0.5134
+      target_clip_recommended: 0.4934
+      vs_urdf: 0.0247
+  left_ankle_roll_joint:
+    slot: 5
+    model_urdf:
+    - -0.2618
+    - 0.2618
+    model_golem_safety:
+    - -0.2618
+    - 0.2618
+    lower:
+      measured_stop: -0.3113
+      measured: true
+      uncertainty: 0.03
+      source: ankle_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      - ankle_limits_test
+      seconds_on_stop: 0.06
+      estop: -0.2739
+      target_clip: -0.2764
+      target_clip_recommended: -0.2564
+      vs_urdf: -0.0495
+    upper:
+      measured_stop: 0.296
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      - ankle_limits_test
+      seconds_on_stop: 0.01
+      estop: 0.2585
+      target_clip: 0.261
+      target_clip_recommended: 0.241
+      vs_urdf: 0.0342
+  right_hip_yaw_joint:
+    slot: 6
+    model_urdf:
+    - -0.43
+    - 0.43
+    model_golem_safety:
+    - -0.43
+    - 0.43
+    lower:
+      measured_stop: -0.5295
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 3.96
+      estop: -0.5121
+      target_clip: -0.4946
+      vs_urdf: -0.0995
+    upper:
+      measured_stop: 0.4792
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 75.93
+      estop: 0.4618
+      target_clip: 0.4443
+      vs_urdf: 0.0492
+  right_hip_pitch_joint:
+    slot: 7
+    model_urdf:
+    - -3.14
+    - 2.5
+    model_golem_safety:
+    - -3.14
+    - 2.5
+    lower:
+      measured_stop: -3.1465
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.71
+      estop: -3.129
+      target_clip: -3.1116
+      vs_urdf: -0.0065
+    upper:
+      measured_stop: 2.5464
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.84
+      estop: 2.5289
+      target_clip: 2.5115
+      vs_urdf: 0.0464
+  right_hip_roll_joint:
+    slot: 8
+    model_urdf:
+    - -3.14
+    - 0.43
+    model_golem_safety:
+    - -3.14
+    - 0.43
+    lower:
+      measured_stop: -3.1564
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.87
+      estop: -3.139
+      target_clip: -3.1215
+      vs_urdf: -0.0164
+    upper:
+      measured_stop: 0.4468
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.39
+      estop: 0.4293
+      target_clip: 0.4118
+      vs_urdf: 0.0168
+  right_knee_joint:
+    slot: 9
+    model_urdf:
+    - -0.12
+    - 2.19
+    model_golem_safety:
+    - -0.12
+    - 2.19
+    lower:
+      measured_stop: -0.1377
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.07
+      estop: -0.1203
+      target_clip: -0.1028
+      vs_urdf: -0.0177
+    upper:
+      measured_stop: 2.1026
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.04
+      estop: 2.0852
+      target_clip: 2.0677
+      vs_urdf: -0.0874
+  right_ankle_pitch_joint:
+    slot: 10
+    model_urdf:
+    - -0.8973
+    - 0.5236
+    model_golem_safety:
+    - -0.8973
+    - 0.5236
+    lower:
+      measured_stop: -0.8843
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      - ankle_limits_test
+      seconds_on_stop: 0.03
+      estop: -0.8468
+      target_clip: -0.8494
+      target_clip_recommended: -0.8294
+      vs_urdf: 0.013
+    upper:
+      measured_stop: 0.5956
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test_2
+      - ankle_limits_test
+      seconds_on_stop: 0.04
+      estop: 0.5581
+      target_clip: 0.5607
+      target_clip_recommended: 0.5407
+      vs_urdf: 0.072
+  right_ankle_roll_joint:
+    slot: 11
+    model_urdf:
+    - -0.2618
+    - 0.2618
+    model_golem_safety:
+    - -0.2618
+    - 0.2618
+    lower:
+      measured_stop: -0.2882
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      - ankle_limits_test
+      seconds_on_stop: 0.26
+      estop: -0.2508
+      target_clip: -0.2533
+      target_clip_recommended: -0.2333
+      vs_urdf: -0.0264
+    upper:
+      measured_stop: 0.3249
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      - ankle_limits_test
+      seconds_on_stop: 0.08
+      estop: 0.2874
+      target_clip: 0.29
+      target_clip_recommended: 0.27
+      vs_urdf: 0.0631
+  torso_joint:
+    slot: 12
+    model_urdf:
+    - -2.35
+    - 2.35
+    model_golem_safety:
+    - -2.35
+    - 2.35
+    lower:
+      measured_stop: -2.363
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      seconds_on_stop: 0.63
+      estop: -2.3456
+      target_clip: -2.3281
+      vs_urdf: -0.013
+    upper:
+      measured_stop: 2.3634
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      seconds_on_stop: 0.38
+      estop: 2.3459
+      target_clip: 2.3284
+      vs_urdf: 0.0134
+  left_shoulder_pitch_joint:
+    slot: 13
+    model_urdf:
+    - -3.14
+    - 1.57
+    model_golem_safety:
+    - -3.14
+    - 1.57
+    lower:
+      measured_stop: -3.1444
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.43
+      estop: -3.1269
+      target_clip: -3.1095
+      vs_urdf: -0.0044
+    upper:
+      measured_stop: 1.5824
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.39
+      estop: 1.565
+      target_clip: 1.5475
+      vs_urdf: 0.0124
+  left_shoulder_roll_joint:
+    slot: 14
+    model_urdf:
+    - -0.19
+    - 3.4
+    model_golem_safety:
+    - -0.38
+    - 3.4
+    lower:
+      measured_stop: -0.2037
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.49
+      estop: -0.1862
+      target_clip: -0.1687
+      vs_urdf: -0.0137
+    upper:
+      measured_stop: 3.4074
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 254.87
+      estop: 3.3899
+      target_clip: 3.3725
+      vs_urdf: 0.0074
+  left_shoulder_yaw_joint:
+    slot: 15
+    model_urdf:
+    - -2.66
+    - 3.01
+    model_golem_safety:
+    - -2.66
+    - 3.01
+    lower:
+      measured_stop: -2.6575
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.27
+      estop: -2.64
+      target_clip: -2.6226
+      vs_urdf: 0.0025
+    upper:
+      measured_stop: 3.0439
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.53
+      estop: 3.0264
+      target_clip: 3.009
+      vs_urdf: 0.0339
+  left_elbow_joint:
+    slot: 16
+    model_urdf:
+    - -0.95
+    - 3.18
+    model_golem_safety:
+    - -0.95
+    - 3.18
+    lower:
+      measured_stop: -0.965
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.32
+      estop: -0.9475
+      target_clip: -0.9301
+      vs_urdf: -0.015
+    upper:
+      measured_stop: 3.1471
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.19
+      estop: 3.1296
+      target_clip: 3.1122
+      vs_urdf: -0.0329
+  left_wrist_roll_joint:
+    slot: 17
+    model_urdf:
+    - -3.01
+    - 2.75
+    model_golem_safety:
+    - -3.01
+    - 2.75
+    lower:
+      measured_stop: -3.0334
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.11
+      estop: -3.0159
+      target_clip: -2.9985
+      vs_urdf: -0.0234
+    upper:
+      measured_stop: 2.7809
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.46
+      estop: 2.7634
+      target_clip: 2.746
+      vs_urdf: 0.0309
+  left_wrist_pitch_joint:
+    slot: 18
+    model_urdf:
+    - -0.4625
+    - 0.4625
+    model_golem_safety:
+    - -0.4625
+    - 0.4625
+    lower:
+      measured_stop: -0.4908
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.15
+      estop: -0.4734
+      target_clip: -0.4559
+      vs_urdf: -0.0283
+    upper:
+      measured_stop: 0.4882
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 1.71
+      estop: 0.4707
+      target_clip: 0.4533
+      vs_urdf: 0.0257
+  left_wrist_yaw_joint:
+    slot: 19
+    model_urdf:
+    - -1.27
+    - 1.27
+    model_golem_safety:
+    - -1.27
+    - 1.27
+    lower:
+      measured_stop: -1.228
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      seconds_on_stop: 0.24
+      estop: -1.2106
+      target_clip: -1.1931
+      vs_urdf: 0.042
+    upper:
+      measured_stop: 1.2299
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.03
+      estop: 1.2124
+      target_clip: 1.195
+      vs_urdf: -0.0401
+  right_shoulder_pitch_joint:
+    slot: 20
+    model_urdf:
+    - -3.14
+    - 1.57
+    model_golem_safety:
+    - -3.14
+    - 1.57
+    lower:
+      measured_stop: -3.1597
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 1.11
+      estop: -3.1422
+      target_clip: -3.1248
+      vs_urdf: -0.0197
+    upper:
+      measured_stop: 1.5638
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.78
+      estop: 1.5463
+      target_clip: 1.5289
+      vs_urdf: -0.0062
+  right_shoulder_roll_joint:
+    slot: 21
+    model_urdf:
+    - -3.4
+    - 0.19
+    model_golem_safety:
+    - -3.4
+    - 0.38
+    lower:
+      measured_stop: -3.4056
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.86
+      estop: -3.3881
+      target_clip: -3.3707
+      vs_urdf: -0.0056
+    upper:
+      measured_stop: 0.2177
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 5.51
+      estop: 0.2003
+      target_clip: 0.1828
+      vs_urdf: 0.0277
+  right_shoulder_yaw_joint:
+    slot: 22
+    model_urdf:
+    - -3.01
+    - 2.66
+    model_golem_safety:
+    - -3.01
+    - 2.66
+    lower:
+      measured_stop: -3.0395
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.31
+      estop: -3.022
+      target_clip: -3.0046
+      vs_urdf: -0.0295
+    upper:
+      measured_stop: 2.6581
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 2.06
+      estop: 2.6407
+      target_clip: 2.6232
+      vs_urdf: -0.0019
+  right_elbow_joint:
+    slot: 23
+    model_urdf:
+    - -0.95
+    - 3.18
+    model_golem_safety:
+    - -0.95
+    - 3.18
+    lower:
+      measured_stop: -0.9856
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.31
+      estop: -0.9682
+      target_clip: -0.9507
+      vs_urdf: -0.0356
+    upper:
+      measured_stop: 3.1372
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.26
+      estop: 3.1198
+      target_clip: 3.1023
+      vs_urdf: -0.0428
+  right_wrist_roll_joint:
+    slot: 24
+    model_urdf:
+    - -2.75
+    - 3.01
+    model_golem_safety:
+    - -2.75
+    - 3.01
+    lower:
+      measured_stop: -2.7842
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 5.28
+      estop: -2.7667
+      target_clip: -2.7493
+      vs_urdf: -0.0342
+    upper:
+      measured_stop: 3.015
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.32
+      estop: 2.9975
+      target_clip: 2.9801
+      vs_urdf: 0.005
+  right_wrist_pitch_joint:
+    slot: 25
+    model_urdf:
+    - -0.4625
+    - 0.4625
+    model_golem_safety:
+    - -0.4625
+    - 0.4625
+    lower:
+      measured_stop: -0.4605
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 21.7
+      estop: -0.4431
+      target_clip: -0.4256
+      vs_urdf: 0.002
+    upper:
+      measured_stop: 0.497
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 9.28
+      estop: 0.4796
+      target_clip: 0.4621
+      vs_urdf: 0.0345
+  right_wrist_yaw_joint:
+    slot: 26
+    model_urdf:
+    - -1.27
+    - 1.27
+    model_golem_safety:
+    - -1.27
+    - 1.27
+    lower:
+      measured_stop: -1.2152
+      measured: true
+      uncertainty: 0.015
+      source: joint_limits_test_2
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.22
+      estop: -1.1978
+      target_clip: -1.1803
+      vs_urdf: 0.0548
+    upper:
+      measured_stop: 1.2773
+      measured: true
+      uncertainty: 0.03
+      source: joint_limits_test
+      reached_within_0p02_in:
+      - joint_limits_test
+      - joint_limits_test_2
+      seconds_on_stop: 0.01
+      estop: 1.2599
+      target_clip: 1.2424
+      vs_urdf: 0.0073

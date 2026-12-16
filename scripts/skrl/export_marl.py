@@ -45,6 +45,19 @@ from evals.mujoco.common import (  # noqa: E402  (standard library and yaml only
 
 TEMPLATE = REPO / "evals" / "deploy" / "hw_deploy_template.yaml"
 
+
+def _limits_module():
+    """assets/h1_2_limits.py, loaded by path (GolemSysID's measured stops and the e-stop / clip rule on them)."""
+    import importlib.util
+    path = REPO / "source/locomanipulation_game/locomanipulation_game/assets/h1_2_limits.py"
+    spec = importlib.util.spec_from_file_location("h1_2_limits", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+HL = _limits_module()
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--out", required=True)
@@ -163,24 +176,45 @@ else:
     rest_pose = [[round(float(v), 6) for v in pose] for pose in kin.rest_pose(q_rest)]
     soft_factor = float(env_cfg["scene"]["robot"].get("soft_joint_pos_limit_factor", 0.9))
     margin = float(arm_cmd["joint_range_margin"])
+    upper_names = ([arm_cmd.get("torso_joint_name", "torso_joint")] if use_torso else []) + [
+        name for names in arm_cmd["joint_names"] for name in names]
     lim = kin.urdf_limits if use_torso else kin.urdf_limits[1:]
+    if env_cfg.get("measured_joint_limits", False):  # the run trained on the measured stops (LocoManipMarlEnv)
+        stops = HL.load_stops()
+        lim = torch.tensor([stops[n] for n in upper_names], dtype=lim.dtype)
     mid = 0.5 * (lim[:, 0] + lim[:, 1])
     half = 0.5 * (lim[:, 1] - lim[:, 0]) * soft_factor
     solve_low = [round(float(v), 6) for v in (mid - half + margin).tolist()]
     solve_high = [round(float(v), 6) for v in (mid + half - margin).tolist()]
-    # ArmTargetsCommandCfg.solve_limit_overrides: per-joint bounds in place of the margin's (absent: none)
-    upper_names = ([arm_cmd.get("torso_joint_name", "torso_joint")] if use_torso else []) + [
-        name for names in arm_cmd["joint_names"] for name in names]
+    # ArmTargetsCommandCfg.solve_limit_overrides: per-joint bounds in place of the margin's (absent: none), then never
+    # past solve_clip (the target clip; absent: none)
     for name, (low, high) in (arm_cmd.get("solve_limit_overrides") or {}).items():
         i = upper_names.index(name)
         solve_low[i], solve_high[i] = round(float(low), 6), round(float(high), 6)
+    for i, name in enumerate(upper_names):
+        if name in (arm_cmd.get("solve_clip") or {}):
+            low, high = arm_cmd["solve_clip"][name]
+            solve_low[i], solve_high[i] = max(solve_low[i], round(float(low), 6)), min(solve_high[i], round(float(high), 6))
     source_extra = {}
     pool_out = None
 
+# the deploy's target clip: the measured-limits rule on GolemSysID's stops (h1_2_limits.target_envelope), as training
+# clips since the measured limits; a run that trained on other limits is told how far its own clip differs
+target_limits = {name: [round(low, 6), round(high, 6)] for name, (low, high) in
+                 HL.target_envelope(HL.load_stops()).items()}
+trained = read_target_limits(Path(run_dir))
+diff = {n: max(abs(trained[n][0] - v[0]), abs(trained[n][1] - v[1])) for n, v in target_limits.items() if n in trained}
+if diff and max(diff.values()) > 1e-5:
+    worst = sorted(diff.items(), key=lambda kv: -kv[1])[:5]
+    print(f"[WARNING] export.yaml target_limits are the measured-limits rule's ({HL.table_path().name}); this run trained"
+          f" with a clip up to {max(diff.values()):.3f} rad away from it: " + ", ".join(f"{n} {d:.3f}" for n, d in worst))
+
 export = {
     "rest_pose": rest_pose,
-    "target_limits": {name: [round(low, 6), round(high, 6)] for name, (low, high) in
-                      read_target_limits(Path(run_dir)).items()},
+    "target_limits": target_limits,
+    "joint_limits": {"stops": {n: [round(lo, 6), round(hi, 6)] for n, (lo, hi) in HL.load_stops().items()},
+                     "table": HL.table_path().name, "estop_inset": {n: round(HL.estop_inset(n), 6) for n in target_limits},
+                     "target_inset": {n: round(HL.target_inset(n), 6) for n in target_limits}},
     "imu": read_imu(Path(run_dir)),
     **deploy_settings,
     "source": {"checkpoint": ckpt_path, **source_extra, "task": task,

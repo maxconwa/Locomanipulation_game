@@ -41,7 +41,7 @@ from isaaclab.managers import (
 )
 from isaaclab.utils.math import quat_apply_inverse
 
-from .golem_safety import GolemEstopMonitor
+from .golem_safety import JOINT_STOPS, GolemEstopMonitor
 from .hip_roll_drive import HIP_ROLL_GROUP, reported_joint_state
 from .imu_filter import GyroLowpass
 from .mdp.warm_start_ramp import drive_rigid_prob
@@ -58,6 +58,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
     def __init__(self, cfg: LocoManipMarlEnvCfg, render_mode: str | None = None, **kwargs):
         cfg.sync_derived()
         super().__init__(cfg, render_mode, **kwargs)
+        self._set_measured_joint_limits()
         self._set_soft_joint_limits()
         # each episode's own length in policy steps (cfg.episode_length_range_s; mdp.episode_limit_reached), drawn at
         # its reset; None: every episode max_episode_length (episode_length_range_s None)
@@ -656,6 +657,25 @@ class LocoManipMarlEnv(DirectMARLEnv):
         data = imu.data  # recomputes the reset envs from the refreshed view and stores their velocity
         data.lin_acc_b[env_ids] = quat_apply_inverse(data.quat_w[env_ids], imu._gravity_bias_w[env_ids])
         data.ang_acc_b[env_ids] = 0.0
+
+    def _set_measured_joint_limits(self):
+        """The USD's joint position limits replaced by GolemSysID's measured stops (golem_safety.JOINT_STOPS, from
+        assets/h1_2_joint_limits.yaml) when cfg.measured_joint_limits, before the soft limits and the managers read
+        them: PhysX's limits and the articulation's hard and soft limits (the asset's factor; _set_soft_joint_limits
+        then applies the per-joint ones). The grippers keep the USD's."""
+        if not self.cfg.measured_joint_limits:
+            print("[INFO] Joint limits: the USD's (measured_joint_limits off)")
+            return
+        robot = self.scene["robot"]
+        names = list(JOINT_STOPS)
+        ids = robot.find_joints(names, preserve_order=True)[0]
+        limits = torch.tensor([JOINT_STOPS[n] for n in names], device=self.device).unsqueeze(0).repeat(self.num_envs, 1, 1)
+        old = robot.data.joint_pos_limits[0, ids].tolist()
+        robot.write_joint_position_limit_to_sim(limits, joint_ids=ids)
+        moved = {n: [round(v, 4) for v in JOINT_STOPS[n]] for n, o in zip(names, old)
+                 if max(abs(o[0] - JOINT_STOPS[n][0]), abs(o[1] - JOINT_STOPS[n][1])) > 1e-4}
+        print(f"[INFO] Joint limits: GolemSysID's measured stops ({len(names)} joints, {len(moved)} moved from the USD):"
+              f" {moved}")
 
     def _set_soft_joint_limits(self):
         """Soft limits at cfg.soft_joint_pos_limit_factors of the hard range for the joints it names (Articulation's
