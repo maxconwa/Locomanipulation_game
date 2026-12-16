@@ -15,6 +15,11 @@ ModalVelocityCommand._judge_kernels, ArmTargetsCommand._step_curriculum and the 
                     judged segments, promote at a hit share >= kernel_promote_share, demote below kernel_demote_share
   arm level         after curriculum_window finished goals, up at a reach share >= curriculum_up, down below
                     curriculum_down (1 .. curriculum_levels; only once the goals are enabled)
+  goal set          goal_select_scale: the torso hold's scale, 0 with warm_start_goals_frozen, the smaller of it and
+                    goal_widen's scale (GoalWidening, run from the task's file); sets which pool rows arm goals are
+                    drawn from: the draws' distribution (exo), not the step's dynamics or rewards
+  hip-roll drive    hip_roll_rigid_prob: with warm_start_rigid every env rigid until the gate, then down to rigid_prob
+                    with the goal ramp: the reset draw of the rigid flag (xi), not the step's dynamics
 State: from a run's curriculum state_<step>.pt (LocoManipMarlEnv.save_state) or the cfg's start.
 """
 
@@ -29,6 +34,118 @@ import yaml
 
 _PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _RAMP = os.path.join(_PKG, "tasks", "locomanip_marl", "mdp", "warm_start_ramp.py")
+_LIMITS = os.path.join(_PKG, "assets", "h1_2_limits.py")
+_WIDEN = os.path.join(_PKG, "tasks", "locomanip_marl", "mdp", "goal_widening.py")
+
+
+def _widening_module():
+    """mdp/goal_widening.py by path (plain torch, no Isaac Lab): GoalWidening, the goal set's performance gate."""
+    name = "wm_goal_widening"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, _WIDEN)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+def _limits_module():
+    """assets/h1_2_limits.py by path (no Isaac Lab, torch or numpy in it): the measured joint stops and their rule."""
+    name = "wm_h1_2_limits"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, _LIMITS)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+def _pick(table, name, default=None):
+    """A per-joint cfg value: the value of the first regex key of table that name matches in full (table itself when
+    it is not a dict); default when none does."""
+    import re
+    if not isinstance(table, dict):
+        return table
+    return next((v for p, v in table.items() if re.fullmatch(p, name)), default)
+
+
+def hard_joint_limits(env_cfg: dict, names: list[str], urdf: str | None = None) -> list[tuple[float, float]]:
+    """Per joint, the hard position limits the task's articulation runs with: GolemSysID's measured stops
+    (assets/h1_2_limits.load_stops, LocoManipMarlEnv._set_measured_joint_limits) when the run cfg has
+    measured_joint_limits, else the URDF's (the USD's, as imported)."""
+    import xml.etree.ElementTree as ET
+    stops = _limits_module().load_stops() if env_cfg.get("measured_joint_limits") else {}
+    joints = None
+    out = []
+    for n in names:
+        if n in stops:
+            out.append(tuple(float(v) for v in stops[n]))
+            continue
+        if joints is None:
+            from .dls_hint import ArmIKCfg
+            joints = {j.get("name"): j for j in ET.parse(urdf or ArmIKCfg.urdf).getroot().findall("joint")}
+        el = joints[n].find("limit")
+        out.append((float(el.get("lower")), float(el.get("upper"))))
+    return out
+
+
+def soft_joint_limits(env_cfg: dict, names: list[str], urdf: str | None = None) -> list[tuple[float, float]]:
+    """Per joint, the articulation's soft limits: the hard ones scaled about their middle by the asset's
+    soft_joint_pos_limit_factor, or by the run cfg's soft_joint_pos_limit_factors for the joints it names
+    (LocoManipMarlEnv._set_soft_joint_limits)."""
+    asset = float(env_cfg["scene"]["robot"].get("soft_joint_pos_limit_factor", 1.0))
+    per = env_cfg.get("soft_joint_pos_limit_factors") or {}
+    out = []
+    for n, (lo, hi) in zip(names, hard_joint_limits(env_cfg, names, urdf)):
+        f = float(_pick(per, n, asset))
+        mid, half = 0.5 * (lo + hi), 0.5 * (hi - lo)
+        out.append((mid - f * half, mid + f * half))
+    return out
+
+
+def arm_ik_cfg(env_cfg: dict) -> dict:
+    """The arm command's per-step solve settings (dls_hint.ArmIKCfg's fields) from the run cfg, as ArmTargetsCommand
+    builds them: the solve bounds (the soft limits less joint_range_margin, solve_limit_overrides, narrowed to
+    solve_clip), the torso's default angle, the solve's iterations / damping / weights, the stance height, and the arm
+    action's posture clamp (arm_position_bounds less limit_margin)."""
+    at = env_cfg["commands"]["arm_targets"]
+    upper = [at.get("torso_joint_name", "torso_joint")] + [n for names in at["joint_names"] for n in names]
+    soft = soft_joint_limits(env_cfg, upper)
+    m = float(at.get("joint_range_margin", 0.0))
+    low, high = [lo + m for lo, _ in soft], [hi - m for _, hi in soft]
+    for name, (lo, hi) in (at.get("solve_limit_overrides") or {}).items():
+        i = upper.index(name)
+        low[i], high[i] = float(lo), float(hi)
+    for i, name in enumerate(upper):
+        clip = (at.get("solve_clip") or {}).get(name)
+        if clip:
+            low[i], high[i] = max(low[i], float(clip[0])), min(high[i], float(clip[1]))
+    init = env_cfg["scene"]["robot"]["init_state"]["joint_pos"]
+    arm = env_cfg["actions"]["arm_pos"]
+    pos_lo, pos_hi = arm_position_bounds(env_cfg, upper)
+    lm = float(arm.get("limit_margin", 0.0))
+    return {"torso_q": float(_pick(init, upper[0], 0.0)), "low": low, "high": high,
+            "stance_height": float(at["stance_height"]), "iters": int(at["step_solve_iters"]),
+            "damping": float(at["solve_damping"]), "rot_weight": float(at["solve_rot_weight"]),
+            "torso_weight": float(at["solve_torso_weight"]), "torso_center_gain": float(at["solve_torso_center_gain"]),
+            "posture_low": [v + lm for v in pos_lo], "posture_high": [v - lm for v in pos_hi]}
+
+
+def arm_position_bounds(env_cfg: dict, names: list[str], urdf: str | None = None) -> tuple[list[float], list[float]]:
+    """The arm action's target bounds (actions.position_bounds): the hard limits widened by target_margin (negative:
+    inside), narrowed to the action's joint_limits (GOLEM's target envelope, as sync_derived wrote it into the run cfg),
+    per joint in names' order."""
+    a = env_cfg["actions"]["arm_pos"]
+    lim = a.get("joint_limits") or {}
+    m = float(a["target_margin"])
+    lo, hi = [], []
+    for n, (low, high) in zip(names, hard_joint_limits(env_cfg, names, urdf)):
+        low, high = low - m, high + m
+        if n in lim:
+            low, high = max(low, float(lim[n][0])), min(high, float(lim[n][1]))
+        lo.append(low)
+        hi.append(high)
+    return lo, hi
 
 
 def _ramp_module():
@@ -75,6 +192,19 @@ class Schedule:
         self.frozen_until_gate = list(env_cfg.get("warm_start_frozen_policies", []))
         self.share_ramp_agents = list(env_cfg.get("reward_share_ramp_agents", []))
         self.residual_ramp = bool(env_cfg["actions"]["arm_pos"].get("residual_ramp", False))
+        # the arm goals' draw set (ArmTargetsCommand.goal_select_scale): the torso hold, warm_start_goals_frozen and
+        # the performance-gated widening (goal_widen, mdp/goal_widening.GoalWidening, run as the task runs it)
+        self.torso_hold = bool(at.get("warm_start_torso_hold", False))
+        self.goals_frozen = bool(at.get("warm_start_goals_frozen", False))
+        import types
+        gw = at.get("goal_widen") or {}
+        self.widening = _widening_module().GoalWidening(types.SimpleNamespace(**gw)) if gw.get("enabled") else None
+        # the hip rolls' series drive: the share of envs drawn rigid at a reset (HipRollDriveCfg.warm_start_rigid:
+        # 1 through the warm start, down to rigid_prob with the goal ramp; else rigid_prob)
+        hr = env_cfg.get("hip_roll_drive") or {}
+        self.drive = bool(hr.get("enabled", False))
+        self.drive_warm_rigid = self.drive and bool(hr.get("warm_start_rigid", False))
+        self.drive_rigid_prob = float(hr.get("rigid_prob", 0.0))
         # state
         self.lin_stage = self.ang_stage = 0
         self.goals_enabled, self.enabled_at, self.accel_at = False, None, None
@@ -102,10 +232,37 @@ class Schedule:
         self.level = int((state.get("arm_targets") or {}).get("curriculum_level", self.level))
         if state.get("action_accel_started"):
             self.accel_at = -max(self.accel_steps, 0)
+        if self.widening is not None:  # its scale and baseline (ArmTargetsCommand.load_state_dict)
+            self.widening.load_state_dict((state.get("arm_targets") or {}).get("goal_widen"))
 
     # --- evaluated quantities
     def goal_ramp(self, step: int) -> float:
         return _ramp_module().goal_ramp(self.goals_enabled, self.enabled_at, step, self.ramp_steps)
+
+    def torso_range_scale(self, step: int) -> float:
+        """ArmTargetsCommand.torso_range_scale: the goal ramp with warm_start_torso_hold, else 1."""
+        return self.goal_ramp(step) if self.torso_hold else 1.0
+
+    def goal_select_scale(self, step: int) -> float:
+        """ArmTargetsCommand.goal_select_scale: the scale the arm goals are drawn at (0 frozen; with goal_widen the
+        smaller of the torso's range scale and the widening's)."""
+        widen = self.widening.scale if self.widening is not None else None
+        return _ramp_module().goal_select_scale(self.torso_range_scale(step), self.goals_frozen, widen)
+
+    def hip_roll_rigid_prob(self, step: int) -> float:
+        """LocoManipMarlEnv.hip_roll_rigid_prob: the share of envs whose hip rolls are drawn rigid at a reset."""
+        if not self.drive:
+            return 1.0
+        if not self.drive_warm_rigid:
+            return self.drive_rigid_prob
+        return _ramp_module().drive_rigid_prob(self.drive_rigid_prob, self.goal_ramp(step))
+
+    def observe_widening(self, falls, trips, num_envs: int, cos=None, eligible: bool = True, age=None) -> bool:
+        """One env step of the goal set's widening gate (GoalWidening.observe, as the env feeds it); True at a
+        window's end. A no-op without goal_widen."""
+        if self.widening is None:
+            return False
+        return self.widening.observe(falls, trips, num_envs, cos=cos, eligible=eligible, age=age)
 
     def action_accel_scale(self, step: int) -> float:
         if self.accel_at is None:
@@ -175,7 +332,10 @@ class Schedule:
         return {"lin_kernel_stage": self.lin_stage, "ang_kernel_stage": self.ang_stage,
                 "arm_goals_enabled": self.goals_enabled, "goal_ramp": self.goal_ramp(step),
                 "action_accel_scale": self.action_accel_scale(step), "arm_level": self.level,
-                "frozen": self.frozen(), "lin_vel_std": self.lin_vel_std(), "ang_vel_std": self.ang_vel_std()}
+                "frozen": self.frozen(), "lin_vel_std": self.lin_vel_std(), "ang_vel_std": self.ang_vel_std(),
+                "torso_range_scale": self.torso_range_scale(step), "goal_select_scale": self.goal_select_scale(step),
+                "goal_widen_scale": self.widening.scale if self.widening is not None else None,
+                "hip_roll_rigid_prob": self.hip_roll_rigid_prob(step)}
 
 
 def termination_cfg(env_cfg: dict) -> dict:
@@ -188,13 +348,11 @@ def termination_cfg(env_cfg: dict) -> dict:
 def arm_target_cfg(env_cfg: dict, urdf: str | None = None) -> dict:
     """The arm action's target settings from the env cfg (IKPostureArmActionCfg + the robot's nominal actuators), per
     upper-body joint in the action's order, for the exact target (model.ExactArmTarget): the residual's leak / gain /
-    clamp, the residual scale, the position bounds (the URDF's hard limits less target_margin, narrowed to joint_limits:
-    actions.position_bounds) and the torque bound's nominal kp / kd / effort and headroom (actions.torque_bounds reads
-    the nominal gains, as the deploy does)."""
+    clamp, the residual scale, the position bounds (arm_position_bounds: the run's hard limits, measured or the URDF's,
+    less target_margin, narrowed to joint_limits) and the torque bound's nominal kp / kd / effort and headroom
+    (actions.torque_bounds reads the nominal gains, as the deploy does)."""
     import math
     import re
-    import xml.etree.ElementTree as ET
-    from .dls_hint import ArmIKCfg
     a = env_cfg["actions"]["arm_pos"]
     names = list(a["joint_names"])
     pick = lambda table, n: table if not isinstance(table, dict) else next(  # noqa: E731
@@ -206,16 +364,7 @@ def arm_target_cfg(env_cfg: dict, urdf: str | None = None) -> dict:
             if any(re.fullmatch(p, n) for p in act["joint_names_expr"]):
                 return float(pick(act[field], n))
         raise KeyError(n)
-    joints = {j.get("name"): j for j in ET.parse(urdf or ArmIKCfg.urdf).getroot().findall("joint")}
-    lim = a.get("joint_limits") or {}
-    lo, hi = [], []
-    for n in names:
-        el = joints[n].find("limit")
-        low, high = float(el.get("lower")) - a["target_margin"], float(el.get("upper")) + a["target_margin"]
-        if n in lim:
-            low, high = max(low, lim[n][0]), min(high, lim[n][1])
-        lo.append(low)
-        hi.append(high)
+    lo, hi = arm_position_bounds(env_cfg, names, urdf)
     dt = float(env_cfg["sim"]["dt"]) * int(env_cfg["decimation"])
     return {"names": names, "scale": [float(pick(a["scale"], n)) for n in names], "low": lo, "high": hi,
             "residual_leak": math.exp(-dt / a["residual_leak_s"]), "residual_integrate_gain": a["residual_integrate_gain"],

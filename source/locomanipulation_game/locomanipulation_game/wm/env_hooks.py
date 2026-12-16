@@ -196,6 +196,22 @@ def physx_context(env) -> "OrderedDict[str, torch.Tensor]":
     ])
 
 
+def arm_ik_meta(env) -> dict:
+    """The arm command's per-step solve and the arm action's posture clamp as the live env runs them (dls_hint.ArmIKCfg's
+    fields): the solve bounds (ArmTargetsCommand._solve_low / _solve_high, full torso range), the torso's default angle,
+    the solve's settings, the stance height and IKPostureArmAction._ik_lower / _ik_upper. From the task's own objects:
+    the measured joint stops or the URDF's, whichever the run uses."""
+    arm = env.command_manager.get_term("arm_targets")
+    act = env.action_manager.get_term("arm_pos")
+    c = arm.cfg
+    cols = getattr(act, "_upper_cols", None) or list(range(act._ik_lower.shape[1]))
+    return {"torso_q": float(arm._default_arm_q[0]), "low": arm._solve_low.tolist(), "high": arm._solve_high.tolist(),
+            "stance_height": float(c.stance_height), "iters": int(c.step_solve_iters), "damping": float(c.solve_damping),
+            "rot_weight": float(c.solve_rot_weight), "torso_weight": float(c.solve_torso_weight),
+            "torso_center_gain": float(c.solve_torso_center_gain),
+            "posture_low": act._ik_lower[0, cols].tolist(), "posture_high": act._ik_upper[0, cols].tolist()}
+
+
 def _kind(name: str, t: torch.Tensor) -> str:
     if t.dtype == torch.bool:
         return "bool"
@@ -442,6 +458,8 @@ class WMRecorder:
         from .obs_noise import obs_noise_meta
 
         schema.meta["obs_noise"] = obs_noise_meta(env, schema)
+        schema.meta["joint_names"] = list(env.scene["robot"].joint_names)  # physics/joint_pos's order
+        schema.meta["arm_ik"] = arm_ik_meta(env)
         return schema
 
     """

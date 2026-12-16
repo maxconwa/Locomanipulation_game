@@ -42,6 +42,19 @@ ISAAC_JOINTS = ["left_hip_yaw_joint", "right_hip_yaw_joint", "torso_joint", "lef
 LEG_COLS = {s: tuple(ISAAC_JOINTS.index(f"{s}_{j}_joint") for j in LEG_JOINTS) for s in ("left", "right")}
 
 
+def joint_names(schema: Schema) -> list[str]:
+    """physics/joint_pos's joint order: the robot's own (schema.meta["joint_names"], which the collector records from
+    the articulation), else ISAAC_JOINTS (datasets collected before it did: the same robot, checked as above)."""
+    names = schema.meta.get("joint_names") if isinstance(schema.meta, dict) else None
+    return list(names) if names else list(ISAAC_JOINTS)
+
+
+def leg_cols(schema: Schema) -> dict[str, tuple[int, ...]]:
+    """Per side, the 6 leg joints' columns in physics/joint_pos (LEG_JOINTS order)."""
+    names = joint_names(schema)
+    return {s: tuple(names.index(f"{s}_{j}_joint") for j in LEG_JOINTS) for s in ("left", "right")}
+
+
 def _qmul(a, b):
     aw, ax, ay, az = a.unbind(-1)
     bw, bx, by, bz = b.unbind(-1)
@@ -126,7 +139,8 @@ class ExactBuffers:
         S = lambda n: G[n].start  # noqa: E731
         self.quat, self.lin, self.ang, self.jp = (S("physics/root_quat_w"), S("physics/root_lin_vel_w"),
                                                   S("physics/root_ang_vel_w"), S("physics/joint_pos"))
-        self.leg_cols = torch.tensor([LEG_COLS["left"], LEG_COLS["right"]], device=device) + self.jp
+        cols = leg_cols(schema)
+        self.leg_cols = torch.tensor([cols["left"], cols["right"]], device=device) + self.jp
         self.legs = LegKinematics(urdf, device)
 
     def to(self, device):

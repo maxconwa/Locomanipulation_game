@@ -144,6 +144,16 @@ GLOBALS = {
     "action_accel_scale": lambda env: env.action_accel_scale,
     "common_step_counter": lambda env: env.common_step_counter,
     "prepose_pushing": lambda env: env._prepose._pushing if env._prepose is not None else False,
+    # the arm goals' draw set and the hip-roll drive's reset share: the draws' distributions (exo / xi), not the step's
+    # dynamics; recorded so imagination can resample goals and envs as the env would (wm/schedule.py mirrors them)
+    "torso_range_scale": lambda env: env._arm_command.torso_range_scale,
+    "goal_select_scale": lambda env: getattr(env._arm_command, "goal_select_scale", env._arm_command.torso_range_scale),
+    "goal_widen_scale": lambda env: (env._arm_command.widening.scale
+                                     if getattr(env._arm_command, "widening", None) is not None
+                                     and env._arm_command.cfg.goal_widen.enabled else -1.0),
+    "hip_roll_rigid_prob": lambda env: ((env.hip_roll_rigid_prob if getattr(env, "_drive_ramped", False)
+                                         else env.cfg.hip_roll_drive.rigid_prob)
+                                        if env.hip_roll_drive is not None else 1.0),
 }
 '''
 

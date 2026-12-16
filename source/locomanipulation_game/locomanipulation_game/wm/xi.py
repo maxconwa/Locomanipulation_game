@@ -2,8 +2,9 @@
 its event term wrote (or its ratio to the default), not the raw buffers (wm/state_spec.SPEC's xi paths, which the
 round-trip test writes: WMRecorder(xi_mode="raw")).
 
-compact_xi(env) -> OrderedDict name -> (num_envs, k) float32. The startup draws (masses, COMs, friction, the hip-roll
-springs) are read from PhysX once per env object and cached; the per-reset ones are read every call.
+compact_xi(env) -> OrderedDict name -> (num_envs, k) float32. The startup draws (masses, COMs, friction, the wrists'
+passive joint friction, the hip-roll springs) are read once per env object and cached; the per-reset ones (the
+hip-roll rigid flags since the drive's reset redraw included: hip_roll/rigid is re-read) every call.
 """
 
 from __future__ import annotations
@@ -28,7 +29,9 @@ def _static(env) -> OrderedDict:
     masses, coms, materials = view.get_masses(), view.get_coms(), view.get_material_properties()
     default = robot.data.default_mass.cpu()
     torso = robot.find_bodies("torso_link")[0][0]
-    arms = robot.find_bodies(ARM_LINK_PATTERN, preserve_order=True)[0]
+    ev = getattr(env.cfg.events, "arm_link_mass", None)  # the arm mass draw's own bodies, else the pattern
+    pattern = ev.params["asset_cfg"].body_names if ev is not None else ARM_LINK_PATTERN
+    arms = robot.find_bodies(pattern, preserve_order=True)[0]
     wrists = robot.find_bodies(WRISTS, preserve_order=True)[0]
     out = OrderedDict()
     out["mass/torso_add_kg"] = (masses[:, torso] - default[:, torso]).unsqueeze(1)
@@ -47,11 +50,17 @@ def _static(env) -> OrderedDict:
         cols.append(materials[:, :, :2].mean(dim=1))
     out["friction/feet"] = torch.cat(cols, dim=1)
     out["friction/mean"] = materials[:, :, :2].mean(dim=1)
+    wf = getattr(env, "wrist_friction", None)  # the wrists' passive friction (events.wrist_friction, startup draw)
+    if isinstance(wf, dict) and torch.is_tensor(wf.get("friction")):
+        n = env.num_envs
+        out["wrist_friction/coulomb_nm"] = wf["friction"].reshape(n, -1).cpu() if wf["friction"].shape[0] == n \
+            else wf["friction"].reshape(1, -1).expand(n, -1).cpu()
+        out["wrist_friction/viscous_nms"] = wf["viscous"].reshape(n, -1).cpu() if wf["viscous"].shape[0] == n \
+            else wf["viscous"].reshape(1, -1).expand(n, -1).cpu()
     drive = getattr(env, "hip_roll_drive", None)
     if drive is not None:
         out["hip_roll/spring_k"] = drive.spring_k.cpu()
         out["hip_roll/spring_c"] = drive.spring_c.cpu()
-        out["hip_roll/rigid"] = drive.rigid.float().unsqueeze(1).cpu()
     out = OrderedDict((k, v.float().to(dev)) for k, v in out.items())
     env._wm_static_xi = out
     return out
@@ -68,6 +77,9 @@ def compact_xi(env) -> OrderedDict:
     """The compact xi (module docstring)."""
     n, dev = env.num_envs, env.device
     out = OrderedDict(_static(env))
+    drive = getattr(env, "hip_roll_drive", None)
+    if drive is not None:  # redrawn at each reset with HipRollDriveCfg.warm_start_rigid (the drive's curriculum)
+        out["hip_roll/rigid"] = drive.rigid.float().unsqueeze(1)
     # the motors' gain and strength draws per joint (mdp.randomize_actuator_scales: kp, kd x gain x strength,
     # the effort limit x strength), from the nominal values the event keeps
     nominal = getattr(env, "_actuator_nominal", {})

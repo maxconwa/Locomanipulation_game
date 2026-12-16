@@ -13,8 +13,9 @@ task re-expresses the goal in the new pelvis frame first, so the hint is one ste
 exact_next() is the whole per-step update on a predicted next state (WorldModel dls_hint="exact", Max 2026-12-14:
 compute seed_q exactly, not learn it): believed_b, seed_q and seed_error at t+1, from the predicted root pose and s.
 
-The solve's settings: schema.meta["arm_ik"] if the collector wrote it, else ArmIKCfg's defaults (the paper task's
-values: ArmTargetsCommandCfg's solve settings, and the solve bounds as the goal pool cache records them).
+The solve's settings: schema.meta["arm_ik"] if the collector wrote it (the live arm command's and arm action's values),
+else ArmIKCfg.from_env_cfg(a run's env.yaml) (schedule.arm_ik_cfg: from the task's limits, measured or the URDF's),
+else ArmIKCfg's defaults (the pre-measured-limits paper task's, for the datasets collected before either).
 """
 
 from __future__ import annotations
@@ -30,7 +31,6 @@ from .schema import Schema
 
 _PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _ARM_KIN = os.path.join(_PKG, "tasks", "locomanip_marl", "mdp", "arm_kinematics.py")
-_GOLEM = os.path.join(_PKG, "tasks", "locomanip_marl", "golem_safety.py")
 _ASSETS = os.environ.get("CL_ASSETS_DIR", "/home/max/Locomanipulation_game/third_party/CL_Assets")
 
 
@@ -102,57 +102,6 @@ def _sanitize_grad(x):
         x = x.clone()
         x.register_hook(lambda g: torch.nan_to_num(g, nan=0.0, posinf=0.0, neginf=0.0))
     return x
-
-
-def _golem_safety_module():
-    """tasks/locomanip_marl/golem_safety.py by file. It imports isaaclab.utils only for @configclass: without Isaac
-    (no pxr) a stand-in whose configclass is the identity is put in sys.modules for the import and taken out after."""
-    name = "wm_golem_safety"
-    if name in sys.modules:
-        return sys.modules[name]
-    stub = {}
-    try:
-        import isaaclab.utils  # noqa: F401
-    except Exception:  # no Isaac here
-        import types
-        root, utils = types.ModuleType("isaaclab"), types.ModuleType("isaaclab.utils")
-        utils.configclass, root.utils = (lambda c: c), utils
-        stub = {"isaaclab": root, "isaaclab.utils": utils}
-        for k in stub:
-            sys.modules.pop(k, None)
-        sys.modules.update(stub)
-    try:
-        spec = importlib.util.spec_from_file_location(name, _GOLEM)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-    finally:
-        for k, v in stub.items():
-            if sys.modules.get(k) is v:
-                del sys.modules[k]
-    return mod
-
-
-def posture_bounds(cfg: "ArmIKCfg", names: list[str]) -> tuple[torch.Tensor, torch.Tensor]:
-    """(15,), (15,): the arm action's posture clamp (IKPostureArmAction._ik_lower / _ik_upper), as the task builds it:
-    position_bounds = the hard limits (the URDF's) less GOLEM's target clip, narrowed to golem_safety.position_envelope
-    (the env cfg feeds it as joint_limits), then limit_margin inside. The envelope comes from the task's own code."""
-    import re
-    import types
-    import xml.etree.ElementTree as ET
-    gs = _golem_safety_module()
-    env = gs.position_envelope(types.SimpleNamespace(position_margin=cfg.golem_position_margin,
-                                                     joint_position_margins=dict(cfg.golem_joint_margins)))
-    joints = {j.get("name"): j for j in ET.parse(cfg.urdf).getroot().findall("joint")}
-    lo, hi = [], []
-    for n in names:
-        lim = joints[n].find("limit")
-        low, high = float(lim.get("lower")) + gs.GOLEM_TARGET_CLIP, float(lim.get("upper")) - gs.GOLEM_TARGET_CLIP
-        if n in env:
-            low, high = max(low, env[n][0]), min(high, env[n][1])
-        lo.append(low + cfg.limit_margin)
-        hi.append(high - cfg.limit_margin)
-    return torch.tensor(lo), torch.tensor(hi)
 
 
 UPPER_JOINTS = ["torso_joint"] + [f"{a}_{j}_joint" for a in ("left", "right") for j in
@@ -236,14 +185,26 @@ class ArmIKCfg:
     stance_height: float = 0.9798  # STANCE_PELVIS_HEIGHT (the stance frame's height over the ground)
     ground_height: float = 0.0     # flat terrain: the ground under the pelvis (v3 checks to 4e-6 m with 0)
     iters: int = 3          # step_solve_iters
-    # the arm action's posture clamp (posture_bounds): IKPostureArmActionCfg.limit_margin, GolemEstopCfg's margins
-    limit_margin: float = 0.05
-    golem_position_margin: float = 0.02   # GOLEM_TARGET_MARGIN
-    golem_joint_margins: tuple = ((".*_ankle_roll_joint", (0.04, 0.04)), (".*_(shoulder|elbow|wrist)_.*", (0.1, 0.1)))
     damping: float = 0.05
     rot_weight: float = 0.5
     torso_weight: float = 0.1
     torso_center_gain: float = 0.3
+    # the arm action's posture clamp, IKPostureArmAction._ik_lower / _ik_upper ([torso, left 7, right 7]): the collector
+    # records the live values (schema.meta["arm_ik"]), schedule.arm_ik_cfg derives them from a run cfg. The defaults
+    # here, like low / high above, are the pre-measured-limits robot's (e1c9900: the URDF's limits, GOLEM's old target
+    # clip and envelope margins, limit_margin 0.05), for the datasets collected before the collector recorded arm_ik
+    posture_low: tuple = (-2.279, -2.989, -0.139, -2.509, -0.799, -2.859, -0.3115, -1.119,
+                          -2.989, -3.249, -2.859, -0.799, -2.599, -0.3115, -1.119)
+    posture_high: tuple = (2.279, 1.419, 3.249, 2.859, 3.029, 2.599, 0.3115, 1.119,
+                           1.419, 0.139, 2.509, 3.029, 2.859, 0.3115, 1.119)
+
+    @staticmethod
+    def from_env_cfg(env_cfg: dict, **kw) -> "ArmIKCfg":
+        """The solve's settings of a run (its params/env.yaml as plain dicts: schedule.load_env_yaml), from the task's
+        own limits (measured stops or the URDF's) and cfg: schedule.arm_ik_cfg."""
+        from .schedule import arm_ik_cfg
+        d = {k: (tuple(v) if isinstance(v, list) else v) for k, v in arm_ik_cfg(env_cfg).items()}
+        return ArmIKCfg(**d, **kw)
 
 
 class DLSHint:
@@ -266,7 +227,8 @@ class DLSHint:
         self.grad_mode = "implicit"  # the exact update's gradient: "implicit" (default) or "unrolled"
         self.low = torch.tensor(self.cfg.low, device=device)
         self.high = torch.tensor(self.cfg.high, device=device)
-        self.p_low, self.p_high = (b.to(device) for b in posture_bounds(self.cfg, UPPER_JOINTS))
+        self.p_low = torch.tensor(self.cfg.posture_low, device=device)
+        self.p_high = torch.tensor(self.cfg.posture_high, device=device)
         from .schedule import _ramp_module
         self._torso_bounds, self._bounds_cache = _ramp_module().torso_bounds, {}
         self.posture0 = G["env.action_manager._terms[arm_pos]._posture"].start if \
