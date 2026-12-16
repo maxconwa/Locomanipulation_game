@@ -61,7 +61,8 @@ def load_bag(path: str, joint: str | None = None) -> dict:
             "chirp": "chirp" in Path(path).stem}
 
 
-def build_model(mjcf: str | None = None, table: str | None = TABLE, hip_roll_only: bool = False) -> mujoco.MjModel:
+def build_model(mjcf: str | None = None, table: str | None = TABLE, hip_roll_only: bool = False,
+                hip_roll_damping: float | None = None) -> mujoco.MjModel:
     # hung: the pelvis welded to the world where qpos0 has it (resetting its qpos after each step alone would leave the
     # robot falling freely within the step, the legs weightless)
     m = with_pelvis_weld(mujoco.MjSpec.from_file(str(mjcf or mjcf_path(C.DEFAULT_ASSETS)))).compile()
@@ -71,6 +72,9 @@ def build_model(mjcf: str | None = None, table: str | None = TABLE, hip_roll_onl
             m.dof_armature[m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"{side}_hip_roll_joint")]] = 0.01
     else:
         apply_table(m, table, hip_roll_only=hip_roll_only)
+    if hip_roll_damping is not None:  # the hip rolls' link damping as a fit variable
+        for side in ("left", "right"):
+            m.dof_damping[m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"{side}_hip_roll_joint")]] = hip_roll_damping
     return m
 
 
@@ -145,14 +149,14 @@ def score_bag(bag: dict, q_sim: np.ndarray) -> dict:
 
 
 def evaluate(args) -> dict:
-    paths, J, k, c, delay, mjcf, hip_roll_only, table = args
-    model = build_model(mjcf, table, hip_roll_only)
+    paths, J, k, c, delay, mjcf, hip_roll_only, table, link_d = args
+    model = build_model(mjcf, table, hip_roll_only, link_d)
     rows = []
     for p in paths:
         bag = load_bag(p)
         rows.append(score_bag(bag, simulate(bag, J, k, c, delay, model)))
     err = float(np.mean([r["err"] for r in rows]))
-    return {"J": J, "k": k, "c": c, "delay_ms": delay, "err": err, "bags": rows}
+    return {"J": J, "k": k, "c": c, "delay_ms": delay, "hip_roll_damping": link_d, "err": err, "bags": rows}
 
 
 def synth(a) -> None:
@@ -190,7 +194,10 @@ def synth(a) -> None:
 
 
 def show(r: dict) -> str:
-    s = f"J {r['J']:.3f} k {r['k']:.0f} c {r['c']:.1f} delay {r['delay_ms']:.0f} ms  hung err {r['err']:.3f}"
+    s = f"J {r['J']:.3f} k {r['k']:.0f} c {r['c']:.1f} delay {r['delay_ms']:.0f} ms"
+    if r.get("hip_roll_damping") is not None:
+        s += f" link damping {r['hip_roll_damping']:g}"
+    s += f"  hung err {r['err']:.3f}"
     if "walk_err" in r:
         s += f"  walking err {r['walk_err']:.3f}  sum {r['sum']:.3f}"
     for b in r["bags"]:
@@ -212,6 +219,8 @@ def main():
                                                  "only the hip rolls' line is applied")
     ap.add_argument("--plant", default=TABLE, help="the joint-dynamics yaml (default: GolemSysID's table), or 'mjcf': the "
                                                    "MJCF's own joints, the hip rolls' links at armature 0.01")
+    ap.add_argument("--hip_roll_damping", type=float, nargs="*", default=[None],
+                    help="the hip rolls' link damping (a grid axis); default: the plant's")
     ap.add_argument("--walking", default=None, help="walking_fit.py's grid json to join")
     ap.add_argument("--obs_delay", type=float, default=0.0, help="the walking rows' reading delay to join on")
     ap.add_argument("--jobs", type=int, default=2)
@@ -229,9 +238,10 @@ def main():
         synth(a)
         return
     if a.cmd == "eval":
-        print(show(evaluate((a.bags, a.J[0], a.k[0], a.c[0], a.delay[0], a.mjcf, hro, a.plant))))
+        print(show(evaluate((a.bags, a.J[0], a.k[0], a.c[0], a.delay[0], a.mjcf, hro, a.plant, a.hip_roll_damping[0]))))
         return
-    grid = [(a.bags, J, k, c, dl, a.mjcf, hro, a.plant) for J, k, c, dl in itertools.product(a.J, a.k, a.c, a.delay)]
+    grid = [(a.bags, J, k, c, dl, a.mjcf, hro, a.plant, hd)
+            for J, k, c, dl, hd in itertools.product(a.J, a.k, a.c, a.delay, a.hip_roll_damping)]
     with Pool(a.jobs) as p:
         rows = p.map(evaluate, grid)
     if a.walking:
