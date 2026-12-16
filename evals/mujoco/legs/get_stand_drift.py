@@ -14,6 +14,8 @@ Per episode, from the pelvis (the free joint) and the feet's contact forces:
   path_m               the pelvis's xy path length (the stepping sway included)
   foot_shift_m         the larger of the two feet's net xy displacement over the window (with no steps: how far they
                        slid; a path length would add up the contact jitter, ~0.4 m a minute standing still)
+  feet_rel_mm          the left foot's net xy shift in the right foot's frame (what forward kinematics alone gives on
+                       the robot: a slide of one foot against the other, blind to both sliding together)
   steps_per_min        touchdowns of either foot (the contact force rising past TOUCH_N after falling under LIFT_N)
   fell                 whether it fell (the window cut there)
 
@@ -85,6 +87,7 @@ def job(spec):
     n = int(round(seconds / dt))
     xy, yaw, force = np.zeros((n, 2)), np.zeros(n), np.zeros((n, 2))
     feet = np.zeros((n, 2, 2))
+    rel = np.zeros((n, 2))
     gi, next_goal_k, last_poses, fell, sent = 0, 0, None, False, 0
     k = 0
     for k in range(n):
@@ -98,11 +101,13 @@ def job(spec):
         p, q = sim.root()
         xy[k], yaw[k], force[k] = p[:2], yaw_of(q), sim.foot_forces()
         feet[k] = [sim.d.xpos[f][:2] for f in sim.feet]
+        Rr = sim.d.xmat[sim.feet[1]].reshape(3, 3)
+        rel[k] = (Rr.T @ (sim.d.xpos[sim.feet[0]] - sim.d.xpos[sim.feet[1]]))[:2]
         if R.fell(sim):
             fell = True
             break
     m = k + 1
-    xy, yaw, force, feet = xy[:m], np.unwrap(yaw[:m]), force[:m], feet[:m]
+    xy, yaw, force, feet, rel = xy[:m], np.unwrap(yaw[:m]), force[:m], feet[:m], rel[:m]
     t = m * dt
     w = max(1, int(round(WINDOW_S / dt)))
     if m > w:
@@ -125,13 +130,14 @@ def job(spec):
             "max5_xy_m": max5_xy, "max5_yaw_rad": max5_yaw,
             "path_m": float(np.linalg.norm(np.diff(xy, axis=0), axis=1).sum()),
             "foot_shift_m": float(np.linalg.norm(feet[-1] - feet[0], axis=1).max()),
+            "feet_rel_mm": float(1e3 * np.linalg.norm(rel[-1] - rel[0])),
             "steps_per_min": steps / t * 60}
 
 
 def table(rows: list[dict]) -> str:
     out = ["| policy | arms | episodes | falls | xy drift (m/min) median / max | yaw drift (rad/min) median / max |"
-           " max 5 s xy (m) median / max | max 5 s yaw (rad) median / max | foot shift (m) median | steps/min median |",
-           "|---|---|---|---|---|---|---|---|---|---|"]
+           " max 5 s xy (m) median / max | max 5 s yaw (rad) median / max | foot shift (m) median | L-in-R foot (mm) median / max | steps/min median |",
+           "|---|---|---|---|---|---|---|---|---|---|---|"]
     groups = {}
     for r in rows:
         groups.setdefault((r["label"], r["mode"]), []).append(r)
@@ -141,7 +147,8 @@ def table(rows: list[dict]) -> str:
             return f"{np.nanmedian(v):.3f} / {np.nanmax(v):.3f}"
         out.append(f"| {label} | {mode} | {len(rs)} | {sum(r['fell'] for r in rs)} | {mm('xy_drift_m_per_min')} |"
                    f" {mm('yaw_drift_rad_per_min')} | {mm('max5_xy_m')} | {mm('max5_yaw_rad')} |"
-                   f" {np.median([r['foot_shift_m'] for r in rs]):.3f} | {np.median([r['steps_per_min'] for r in rs]):.0f} |")
+                   f" {np.median([r['foot_shift_m'] for r in rs]):.3f} |"
+                   f" {mm('feet_rel_mm')} | {np.median([r['steps_per_min'] for r in rs]):.0f} |")
     return "\n".join(out)
 
 
