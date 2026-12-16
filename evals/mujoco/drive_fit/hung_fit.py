@@ -46,6 +46,7 @@ FS = 500.0
 # hooked BAND_HOOK above torso_link's origin, k N/m and c N s/m on the hook point's whole velocity, never pushing down,
 # its torque about the torso's centre of mass; anchored where the robot hangs at rest
 BAND = {"body": "torso_link", "k": 1e4, "c": 2e3, "hook": (0.0, 0.0, 0.55)}
+ONSET_S = 0.03  # s after each step edge in the onset metric
 BAND_SETTLE_S = 3.0  # s with the joints held at the bag's first reading, the pelvis free, before the replay
 BINS = np.arange(2.0, 25.0, 2.0)
 
@@ -175,17 +176,27 @@ def score_bag(bag: dict, q_sim: np.ndarray) -> dict:
     m = full_gain(bag)
     amp = max(np.ptp(np.interp(bag["ts"][m], bag["tc"], bag["q_cmd"])) / 2, 1e-3)
     err = float(np.sqrt(np.mean((q_sim[m] - bag["q"][m]) ** 2)) / amp)
-    return {"bag": bag["name"], "kind": "step", "err": err}
+    # the onset: the first ONSET_S after each target edge, where the rotor starts at kp step / J after the delay, so
+    # J and the delay show apart (the chirp alone trades one for the other)
+    edges = bag["tc"][1:][np.abs(np.diff(bag["q_cmd"])) > 0.2 * amp]
+    w = np.zeros(len(bag["ts"]), bool)
+    for t0 in edges:
+        w |= (bag["ts"] >= t0 - 0.004) & (bag["ts"] < t0 + ONSET_S)
+    onset = float(np.sqrt(np.mean((q_sim[w] - bag["q"][w]) ** 2))) if w.any() else float("nan")
+    return {"bag": bag["name"], "kind": "step", "err": err, "onset_mrad": 1e3 * onset, "onset": onset / amp}
 
 
 def evaluate(args) -> dict:
-    paths, J, k, c, delay, mjcf, hip_roll_only, table, link_d, hang = args
+    paths, J, k, c, delay, mjcf, hip_roll_only, table, link_d, hang, onset_w = args
     model = build_model(mjcf, table, hip_roll_only, link_d, hang)
     rows = []
     for p in paths:
         bag = load_bag(p)
         rows.append(score_bag(bag, simulate(bag, J, k, c, delay, model, hang)))
     err = float(np.mean([r["err"] for r in rows]))
+    onsets = [r["onset"] for r in rows if r["kind"] == "step"]
+    if onset_w and onsets:  # the step onsets' rms over the step amplitude, weighted in
+        err += onset_w * float(np.mean(onsets))
     return {"J": J, "k": k, "c": c, "delay_ms": delay, "hip_roll_damping": link_d, "err": err, "bags": rows}
 
 
@@ -232,6 +243,8 @@ def show(r: dict) -> str:
         s += f"  walking err {r['walk_err']:.3f}  sum {r['sum']:.3f}"
     for b in r["bags"]:
         s += f"\n    {b['bag']}: {b['kind']} {b['err']:.3f}"
+        if b["kind"] == "step":
+            s += f"  onset {b['onset_mrad']:.2f} mrad rms"
         if b["kind"] == "chirp":
             s += f"  20 Hz sim {b['sim_20Hz'][0]:.3f}/{b['sim_20Hz'][1]:+.0f}  robot {b['robot_20Hz'][0]:.3f}/{b['robot_20Hz'][1]:+.0f}"
     return s
@@ -253,6 +266,9 @@ def main():
                     help="the hip rolls' link damping (a grid axis); default: the plant's")
     ap.add_argument("--hang", default="weld", choices=["weld", "band"],
                     help="weld: the pelvis welded to the world (a rigid gantry); band: GOLEM's RoboCasa elastic band")
+    ap.add_argument("--onset_weight", type=float, default=0.0,
+                    help="add this times the steps' onset error (the first 30 ms after each edge, over the step's "
+                         "amplitude) to the ranking: separates J from the delay (try 1)")
     ap.add_argument("--walking", default=None, help="walking_fit.py's grid json to join")
     ap.add_argument("--obs_delay", type=float, default=0.0, help="the walking rows' reading delay to join on")
     ap.add_argument("--jobs", type=int, default=2)
@@ -270,9 +286,9 @@ def main():
         synth(a)
         return
     if a.cmd == "eval":
-        print(show(evaluate((a.bags, a.J[0], a.k[0], a.c[0], a.delay[0], a.mjcf, hro, a.plant, a.hip_roll_damping[0], a.hang))))
+        print(show(evaluate((a.bags, a.J[0], a.k[0], a.c[0], a.delay[0], a.mjcf, hro, a.plant, a.hip_roll_damping[0], a.hang, a.onset_weight))))
         return
-    grid = [(a.bags, J, k, c, dl, a.mjcf, hro, a.plant, hd, a.hang)
+    grid = [(a.bags, J, k, c, dl, a.mjcf, hro, a.plant, hd, a.hang, a.onset_weight)
             for J, k, c, dl, hd in itertools.product(a.J, a.k, a.c, a.delay, a.hip_roll_damping)]
     with Pool(a.jobs) as p:
         rows = p.map(evaluate, grid)

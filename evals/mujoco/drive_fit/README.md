@@ -40,6 +40,9 @@ Pass `--mjcf <CL_Assets>/mujoco_assets/h1_2_magpie.xml` for an MJCF that already
 only the hip-roll line is then applied. `--hang band` hangs the robot from GOLEM's RoboCasa elastic band
 (1e4 N/m, 2e3 N s/m, a rope hooked 0.55 m above torso_link) instead of welding the pelvis: for GOLEM sim dry runs; on
 GOLEM's 2026-12-16 dry run the true parameters score 0.008 with it, 0.062 welded. `--hip_roll_damping` makes the hip
-rolls' link damping a grid axis. `--plant mjcf` keeps the MJCF's own joints (GOLEM's sim before
+rolls' link damping a grid axis. A chirp up to 25 Hz cannot tell a heavier rotor from a longer delay; the steps'
+onsets can (the rotor starts at kp step / J after the delay): `--onset_weight 1` adds their error (the first 30 ms
+after each edge) to the ranking. On the dry run it puts the truth (J 0.08, 4 ms) first, 0.015 against J 0.05 at 6 ms
+0.017. For the real bags: `--hang weld --onset_weight 1`, the delay cross-checked against excite.py's delay fit. `--plant mjcf` keeps the MJCF's own joints (GOLEM's sim before
 c47975e: link damping 10), for comparing with a GOLEM sim dry run. Beside a training: at most 2 workers, nice 19, on the E-cores:
 `taskset -c 16-23 nice -n 19 ... --jobs 2`.
