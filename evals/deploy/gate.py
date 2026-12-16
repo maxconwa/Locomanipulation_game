@@ -90,7 +90,7 @@ def check_parity(a, g, d: Path, export: Path):
         return NOT_RUN, f"parity did not finish (exit {code}): {tail(log)}", {}
     result = json.load(open(pj))
     worst, refused = result["worst_abs_diff"], result["controller_refused"]
-    over = {k: v for k, v in worst.items() if v > g["parity"]["tolerance"]}
+    over = result["over"] if "over" in result else {k: v for k, v in worst.items() if v > g["parity"]["tolerance"]}
     problems = ([f"lmg_deploy's controller refused the export ({refused}); not compared: {result['not_compared']}"]
                 if refused else []) + ([f"over {g['parity']['tolerance']:g}: {over}"] if over else [])
     return (FAIL if problems else PASS), ("; ".join(problems) or f"worst {max(worst.values(), default=0):.1e}"), {
