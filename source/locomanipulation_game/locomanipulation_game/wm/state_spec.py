@@ -77,6 +77,9 @@ SPEC: dict[str, str] = {
     'env.termination_manager._truncated_buf': "deny: the step's termination outputs (recorded as d)",  # static-constant, 1 dims, torch.bool
     'env.time_out_dict[legs]': "deny: the step's outputs",  # static-constant, 1 dims, torch.bool
     'env.time_out_dict[arms]': "deny: the step's outputs",  # static-constant, 1 dims, torch.bool
+    'env.wrist_friction[inertia]': 'xi',  # static-per-env, 6 dims, torch.float32
+    'env.wrist_friction[friction]': 'xi',  # static-per-env, 6 dims, torch.float32
+    'env.wrist_friction[viscous]': 'xi',  # static-per-env, 6 dims, torch.float32
     'env._actuator_nominal[legs][0]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 6 dims, torch.float32
     'env._actuator_nominal[legs][1]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 6 dims, torch.float32
     'env._actuator_nominal[legs][2]': "deny: the actuators' nominal gains (constant; the draws are the actuators' stiffness ...)",  # static-constant, 6 dims, torch.float32
@@ -255,16 +258,16 @@ SPEC: dict[str, str] = {
     'env.golem_monitor.robot._data.gear_ratio': 'static: constant over envs and time',  # static-constant, 39 dims, torch.float32
     'env.golem_monitor.robot._data.joint_armature': 'static: constant over envs and time',  # static-constant, 39 dims, torch.float32
     'env.golem_monitor.robot._data.joint_damping': 'static: constant over envs and time',  # static-constant, 39 dims, torch.float32
-    'env.golem_monitor.robot._data.joint_dynamic_friction_coeff': 'static: constant over envs and time',  # static-constant, 39 dims, torch.float32
+    'env.golem_monitor.robot._data.joint_dynamic_friction_coeff': 'xi',  # static-per-env, 39 dims, torch.float32
     'env.golem_monitor.robot._data.joint_effort_limits': 'static: constant over envs and time',  # static-constant, 39 dims, torch.float32
     'env.golem_monitor.robot._data.joint_effort_target': "deny: the actuators' inputs / outputs, set at every substep from that substep's target",  # static-constant, 39 dims, torch.float32
-    'env.golem_monitor.robot._data.joint_friction_coeff': 'static: constant over envs and time',  # static-constant, 39 dims, torch.float32
+    'env.golem_monitor.robot._data.joint_friction_coeff': 'xi',  # static-per-env, 39 dims, torch.float32
     'env.golem_monitor.robot._data.joint_pos_limits': 'static: constant over envs and time',  # static-constant, 78 dims, torch.float32
     'env.golem_monitor.robot._data.joint_pos_target': "deny: the actuators' inputs / outputs, set at every substep from that substep's target",  # evolving, 39 dims, torch.float32
     'env.golem_monitor.robot._data.joint_stiffness': 'static: constant over envs and time',  # static-constant, 39 dims, torch.float32
     'env.golem_monitor.robot._data.joint_vel_limits': 'static: constant over envs and time',  # static-constant, 39 dims, torch.float32
     'env.golem_monitor.robot._data.joint_vel_target': "deny: the actuators' inputs / outputs, set at every substep from that substep's target",  # static-constant, 39 dims, torch.float32
-    'env.golem_monitor.robot._data.joint_viscous_friction_coeff': 'static: constant over envs and time',  # static-constant, 39 dims, torch.float32
+    'env.golem_monitor.robot._data.joint_viscous_friction_coeff': 'xi',  # static-per-env, 39 dims, torch.float32
     'env.golem_monitor.robot._data.soft_joint_pos_limits': 'static: constant over envs and time',  # static-constant, 78 dims, torch.float32
     'env.golem_monitor.robot._data.soft_joint_vel_limits': 'static: constant over envs and time',  # static-constant, 39 dims, torch.float32
     'env.golem_monitor.robot._instantaneous_wrench_composer._ALL_ENV_INDICES_TORCH': 'deny: index constant (arange over envs)',  # static-per-env, 1 dims, torch.int32
@@ -349,7 +352,7 @@ SPEC: dict[str, str] = {
     'env.reward_managers[arms]._episode_sums[alive]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[dof_pos_limits]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[self_collision]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
-    'env.reward_managers[arms]._episode_sums[golem_position]': "deny: logging: a reward manager's episode sums",  # static-constant, 1 dims, torch.float32
+    'env.reward_managers[arms]._episode_sums[golem_position]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[golem_velocity]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[golem_torque]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
     'env.reward_managers[arms]._episode_sums[settle]': "deny: logging: a reward manager's episode sums",  # evolving, 1 dims, torch.float32
@@ -457,8 +460,8 @@ SPEC: dict[str, str] = {
     'env.command_manager._terms[base_velocity]._pose_sums[heading_yaw]': 'deny: logging: pose-target metric sums',  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity].metrics[error_vel_xy]': "deny: logging: a command term's metrics (logged at reset)",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity].metrics[error_vel_yaw]': "deny: logging: a command term's metrics (logged at reset)",  # evolving, 1 dims, torch.float32
-    'env.command_manager._terms[arm_targets]._errors_cache[0]': 'deny: cache: ArmTargetsCommand.errors(), recomputed every physics step',  # missing, 1 dims, None
-    'env.command_manager._terms[arm_targets]._errors_cache[1]': 'deny: cache: ArmTargetsCommand.errors(), recomputed every physics step',  # missing, 1 dims, None
+    'env.command_manager._terms[arm_targets]._errors_cache[0]': 'deny: cache: ArmTargetsCommand.errors(), recomputed every physics step',  # evolving, 2 dims, torch.float32
+    'env.command_manager._terms[arm_targets]._errors_cache[1]': 'deny: cache: ArmTargetsCommand.errors(), recomputed every physics step',  # evolving, 2 dims, torch.float32
     'env.command_manager._terms[arm_targets].metrics[goals_reached]': "deny: logging: a command term's metrics (logged at reset)",  # static-constant, 1 dims, torch.float32
     'env.command_manager._terms[arm_targets].metrics[goals_missed]': "deny: logging: a command term's metrics (logged at reset)",  # static-constant, 1 dims, torch.float32
     'env.golem_monitor.robot._data._body_com_acc_w.data': 'deny: PhysX cache or finite-difference buffer, recomputed from the root and joint state (physics/* groups) at every substep',  # evolving, 324 dims, torch.float32
@@ -615,16 +618,16 @@ SPEC: dict[str, str] = {
     'env.scene._sensors[self_contact_left_shoulder_yaw_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 39 dims, torch.float32
     'env.scene._sensors[self_contact_left_shoulder_yaw_link]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_left_shoulder_yaw_link]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
-    'env.scene._sensors[self_contact_left_elbow_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 36 dims, torch.float32
-    'env.scene._sensors[self_contact_left_elbow_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 36 dims, torch.float32
+    'env.scene._sensors[self_contact_left_elbow_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 36 dims, torch.float32
+    'env.scene._sensors[self_contact_left_elbow_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 36 dims, torch.float32
     'env.scene._sensors[self_contact_left_elbow_link]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_left_elbow_link]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_left_wrist_roll_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 33 dims, torch.float32
     'env.scene._sensors[self_contact_left_wrist_roll_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 33 dims, torch.float32
     'env.scene._sensors[self_contact_left_wrist_roll_link]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_left_wrist_roll_link]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
-    'env.scene._sensors[self_contact_left_wrist_pitch_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 30 dims, torch.float32
-    'env.scene._sensors[self_contact_left_wrist_pitch_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 30 dims, torch.float32
+    'env.scene._sensors[self_contact_left_wrist_pitch_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 30 dims, torch.float32
+    'env.scene._sensors[self_contact_left_wrist_pitch_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 30 dims, torch.float32
     'env.scene._sensors[self_contact_left_wrist_pitch_link]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_left_wrist_pitch_link]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_right_shoulder_pitch_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 27 dims, torch.float32
@@ -643,12 +646,12 @@ SPEC: dict[str, str] = {
     'env.scene._sensors[self_contact_right_elbow_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 18 dims, torch.float32
     'env.scene._sensors[self_contact_right_elbow_link]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_right_elbow_link]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
-    'env.scene._sensors[self_contact_right_wrist_roll_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 15 dims, torch.float32
-    'env.scene._sensors[self_contact_right_wrist_roll_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 15 dims, torch.float32
+    'env.scene._sensors[self_contact_right_wrist_roll_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 15 dims, torch.float32
+    'env.scene._sensors[self_contact_right_wrist_roll_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 15 dims, torch.float32
     'env.scene._sensors[self_contact_right_wrist_roll_link]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_right_wrist_roll_link]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
-    'env.scene._sensors[self_contact_right_wrist_pitch_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 12 dims, torch.float32
-    'env.scene._sensors[self_contact_right_wrist_pitch_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 12 dims, torch.float32
+    'env.scene._sensors[self_contact_right_wrist_pitch_link]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 12 dims, torch.float32
+    'env.scene._sensors[self_contact_right_wrist_pitch_link]._data.force_matrix_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # static-constant, 12 dims, torch.float32
     'env.scene._sensors[self_contact_right_wrist_pitch_link]._data.net_forces_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_right_wrist_pitch_link]._data.net_forces_w_history': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 3 dims, torch.float32
     'env.scene._sensors[self_contact_lg_left_finger]._data.force_matrix_w': 'deny: self-contact forces: updated once per policy step, history 1: rewritten every step',  # evolving, 9 dims, torch.float32
