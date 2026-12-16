@@ -63,7 +63,9 @@ class LoopCfg:
     fresh_max_envs: int = 0       # envs per fresh round loaded (0: all)
     collect_envs: int = 1024
     collect_steps: int = 1000
-    collect_args: tuple = ("--noise_off", "--det_share", "0.5")  # as phase1_policy_v2b
+    collect_args: tuple = ("--noise_off", "--noise", "0.05", "0.2", "--det_share", "0.5")  # as phase1_v2f_policy: means,
+    # half the envs plus N(0, std) with std uniform in [0.05, 0.2] (without --noise the collector samples the policy's own
+    # std in every env and --det_share does nothing)
     check_envs: int = 64
     check_steps: int = 2000       # 20 s at 100 Hz: 64 x 20 s = 21 env-minutes
     check_seed: int = 7
