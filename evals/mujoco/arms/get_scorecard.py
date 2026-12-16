@@ -67,9 +67,10 @@ def job(spec):
 
     from evals.mujoco import runner as R
     torch.set_num_threads(1)
-    e, settings, arms_export, legs_export, plant, goals, seed, walk_cmds, share, level, drive = spec
+    e, settings, arms_export, legs_export, plant, goals, seed, walk_cmds, share, level, drive, obs_delay_ms = spec
     coupled = legs_export is not None
-    sim = R.make_sim(settings, legs_export, arms_export, plant, pinned=not coupled, share=share, drive=drive)
+    sim = R.make_sim(settings, legs_export, arms_export, plant, pinned=not coupled, share=share, drive=drive,
+                     obs_delay_ms=obs_delay_ms)
     rng = np.random.default_rng(seed + e)
     pool, goal_rng = R.GoalPool(settings), np.random.default_rng(seed + 10_000 + e)
     steps, lead = int(round(A.GOAL_S / sim.policy_dt)), int(round(A.WALK_LEAD_S / sim.policy_dt))
@@ -137,7 +138,7 @@ def conditions_suffix(checkpoint: str, a) -> str:
         if a.level != LEVEL:
             suffix += f"_level{a.level}"
     return (suffix + ("_stands" if a.legs_checkpoint and a.walk_stands else "") + C.reward_share_suffix(a.reward_share)
-            + C.drive_suffix(a.drive))
+            + C.drive_suffix(a.drive) + C.obs_delay_suffix(a.obs_delay_ms))
 
 
 def out_base(checkpoint, a) -> str:
@@ -185,7 +186,7 @@ def score_one(a, checkpoint: str):
     else:
         walk = L.walking_commands(a.num_envs * a.goals, rng, settings["command_sampler"]).reshape(a.num_envs, a.goals, 3)
     specs = [(e, settings, None if a.ik_only else str(arms_export), str(legs_export) if coupled else None, a.plant,
-              a.goals, a.seed, walk[e], share, a.level, a.drive) for e in range(a.num_envs)]
+              a.goals, a.seed, walk[e], share, a.level, a.drive, a.obs_delay_ms) for e in range(a.num_envs)]
     print(f"[evals] mujoco arms scorecard: {a.num_envs} robots x {a.goals} goals, plant {a.plant}, drive {a.drive},"
           f" {'the base controller alone' if a.ik_only else 'arms policy'},"
           f" legs {'policy ' + str(legs_export) + f', standing goals at level {a.level}' if coupled else 'pinned'},"
@@ -221,7 +222,7 @@ def score_one(a, checkpoint: str):
                          **({"level": a.level, "walk": "training_with_stands" if a.walk_stands else "training",
                              "standing": "riding"} if coupled else {}),
                          wrist_up_cone_deg=R.wrist_up_cone(settings), **R.reward_share_condition(share),
-                         **C.drive_condition(a.drive)))
+                         **C.drive_condition(a.drive), **C.obs_delay_condition(a.obs_delay_ms)))
     ref_path = out_base(checkpoint, argparse.Namespace(**{**vars(a), "ik_only": True})) + ".json"
     ref = reference_for(res, ref_path)
     res["reference"] = ref_path if ref else None
@@ -244,6 +245,7 @@ def main():
                    help="Coupled: the goal curriculum's level the standing goals' height offsets are drawn at.")
     p.add_argument("--plant", default=D["plant"], choices=["isaac", "robocasa"])
     C.add_drive_argument(p)
+    C.add_obs_delay_argument(p)
     p.add_argument("--ik_only", action="store_true", help="No arms actor: the base controller alone (the reference).")
     p.add_argument("--walk_stands", action="store_true",
                    help="Coupled: the walking phase's commands as training draws them, stands included.")

@@ -242,6 +242,7 @@ class MarlMujoco:
     def __init__(self, actors: dict, settings: dict, physics: str = "robocasa", assets: Path = C.DEFAULT_ASSETS,
                  model: mujoco.MjModel | None = None, pinned: bool = False, arms_hold_zero: bool = False,
                  whole_drives: tuple[str, ...] = ("legs", "arms"), drive: dict | None = None,
+                 obs_delay_ms: float = 0.0,
                  measured_limits: bool = True):
         # model: the CL_Assets MJCF compiled with changes that leave the robot's joints untouched; default as it is.
         # pinned: the pelvis held still where each reset leaves it, upright (LocoManip-ArmsOnly-v0's fix_root_link), by
@@ -358,6 +359,11 @@ class MarlMujoco:
                 m.jnt_actfrcrange[m.actuator_trnid[a, 0]] = (-1e4, 1e4)
             # the joint targets reach the motors this many physics steps late (a delay line, as GOLEM's sim's)
             self.drive_delay = int(round(float(drive.get("delay_ms", 0.0)) / 1000 / m.opt.timestep))
+        # obs_delay_ms: every joint's q and dq reading (the controllers' and the observations', not the motors' own PD)
+        # this late, sampled every physics substep: the latency the robot's stack adds between a /lowstate sample and the
+        # command it causes (the hip-roll drive's walking fit wants about 4-6 ms in all; evals --obs_delay_ms). 0: none.
+        self.obs_delay = int(round(float(obs_delay_ms) / 1000 / m.opt.timestep))
+        self._obs_line = None
         self._drive_placed, self._drive_line = False, None
         body = lambda n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n)  # noqa: E731
         self.pelvis = body("pelvis")
@@ -392,7 +398,7 @@ class MarlMujoco:
         and its delay line starts over."""
         m, d = self.m, self.d
         self.rng = rng
-        self._drive_placed, self._drive_line = False, None
+        self._drive_placed, self._drive_line, self._obs_line = False, None, None
         mujoco.mj_resetData(m, d)
         d.qpos[self.qadr] = self.default + rng.uniform(-0.05, 0.05, len(ALL_NAMES))
         d.qvel[self.vadr] = rng.uniform(-0.1, 0.1, len(ALL_NAMES))
@@ -656,9 +662,28 @@ class MarlMujoco:
             qd[self.drive.idx] = self.drive.thd
         return qd
 
-    def measured_q(self) -> np.ndarray:
-        """The joint angles the policy and the torque bound see (a subclass adds encoder offsets)."""
+    def measured_q_now(self) -> np.ndarray:
+        """The joint angles the encoders give the stack now (a subclass adds encoder offsets)."""
         return self.reported_q()
+
+    def measured_q(self) -> np.ndarray:
+        """The joint angles the policy and the torque bound see: measured_q_now, obs_delay_ms late."""
+        return self._reading()[0] if self.obs_delay else self.measured_q_now()
+
+    def _reading(self):
+        """The joint reading (q, dq) obs_delay physics steps old; the line starts full of the current one."""
+        if self._obs_line is None:
+            now = (self.measured_q_now(), self.measured_dq_now())
+            self._obs_line = collections.deque([now] * (self.obs_delay + 1), maxlen=self.obs_delay + 1)
+        return tuple(x.copy() for x in self._obs_line[0])
+
+    def _sample_reading(self):
+        """One physics substep's joint reading into the obs_delay line (after _sample_dq)."""
+        if self.obs_delay:
+            if self._obs_line is None:
+                self._reading()
+            else:
+                self._obs_line.append((self.measured_q_now(), self.measured_dq_now()))
 
     def set_dq_lowpass(self, spec: dict | None):
         """Low-pass the reported velocity of spec["joints"] (name patterns) at spec["cutoff_hz"] (GyroLowpass, sampled
@@ -675,8 +700,11 @@ class MarlMujoco:
             self._dq_filtered = self.dq_lowpass(self.reported_qd()[self.dq_lowpass_idx], self.m.opt.timestep)
 
     def measured_dq(self) -> np.ndarray:
-        """The joint velocities the policy sees: the low-passed ones at the filter's output (a subclass adds
-        LowState's lag)."""
+        """The joint velocities the policy sees: measured_dq_now, obs_delay_ms late."""
+        return self._reading()[1] if self.obs_delay else self.measured_dq_now()
+
+    def measured_dq_now(self) -> np.ndarray:
+        """The joint velocities the drivers report now: the low-passed ones at the filter's output."""
         qd = self.reported_qd()
         if self.dq_lowpass is not None:
             if self._dq_filtered is None:
@@ -841,6 +869,7 @@ class MarlMujoco:
             mujoco.mj_step(self.m, self.d)  # pinned: the weld holds the pelvis (setting its qpos back too twisted the torso)
             self._gyro = self.gyro_lowpass(self._raw_gyro(), self.m.opt.timestep)
             self._sample_dq()
+            self._sample_reading()
         self.last_tau = self.pd_torque(target)
 
     # -- the velocity command and the gait clock

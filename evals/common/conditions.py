@@ -77,6 +77,24 @@ def add_drive_argument(p):
                         " the encoder on the rotor, the targets 4 ms late; GOLEM's sim's default); off: rigid joints.")
 
 
+def obs_delay_condition(ms: float) -> dict:
+    """The conditions entry of --obs_delay_ms: {"obs_delay_ms": v} when set, nothing at 0 (results as before the option)."""
+    return {"obs_delay_ms": float(ms)} if ms else {}
+
+
+def obs_delay_suffix(ms: float) -> str:
+    """The file-name suffix of --obs_delay_ms: _obs<v>ms when set, nothing at 0."""
+    return f"_obs{float(ms):g}ms" if ms else ""
+
+
+def add_obs_delay_argument(p):
+    """--obs_delay_ms, the MuJoCo evals' joint-reading latency."""
+    p.add_argument("--obs_delay_ms", type=float, default=0.0,
+                   help="every joint's q and dq reading (the policy's and the controllers', not the motors' own PD) this"
+                        " many ms late: the robot stack's latency from a /lowstate sample to its command (the hip-roll"
+                        " drive's walking fit wants about 4-6 ms with the drive's 4 ms target delay). Default 0: none.")
+
+
 def reward_share_suffix(share: dict | None) -> str:
     """The file-name suffix of a pinned reward share: _share<v> when both are equal, else _share<L>-<A> (legs-arms)."""
     if share is None:
