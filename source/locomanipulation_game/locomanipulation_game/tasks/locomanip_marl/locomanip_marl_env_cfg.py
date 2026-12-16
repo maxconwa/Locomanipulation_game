@@ -78,6 +78,7 @@ from . import mdp
 from .golem_safety import GOLEM_TARGET_CLIP, GolemEstopCfg, position_envelope
 from .hip_roll_drive import HipRollDriveCfg, with_hip_roll_drive, without_hip_roll_drive
 from .joint_noise import ENCODER_OFFSET_RAD, JOINT_POS_NOISE, joint_vel_noise
+from .mdp.joint_friction import WRIST_COULOMB_DECEL, WRIST_VISCOUS_RATE
 from .lowstate_imu import LowstateImuCfg
 from .scene_cfg import SELF_CONTACT_LINK_NAMES, SELF_CONTACT_SENSOR_NAMES, TerrainSceneCfg
 
@@ -153,6 +154,8 @@ PREPOSE_JOINT_RANGES = {
     ".*_ankle_pitch_joint": (-0.3, 0.15), ".*_ankle_roll_joint": (-0.1, 0.1), ".*_knee_joint": (-0.1, 0.2),
     ".*_hip_.*_joint": (-0.1, 0.1), "torso_joint": (-0.05, 0.05), ".*_(shoulder_.*|elbow)_joint": (-0.15, 0.15),
     ".*_wrist_.*_joint": (-0.15, 0.15)}
+# the wrists' friction torques' per-env scale (LocoManipMarlEnvCfg.wrist_friction_scale_range)
+WRIST_FRICTION_SCALE_RANGE = (0.7, 1.3)
 # the motors' gain and strength draws (mdp.randomize_actuator_scales); the real ankles are softer than the model's
 # through their parallel linkage, so their gains are drawn wider and lower
 ACTUATOR_SCALES = {"joint_gain_ranges": {".*_ankle_.*_joint": (0.5, 1.2)}, "gain_range": (0.8, 1.2), "strength_range": (0.85, 1.15)}
@@ -639,6 +642,13 @@ class MarlEventCfg:
         params={"asset_cfg": SceneEntityCfg("robot", body_names=["head_camera_link", "imu_link", "livox_link", "logo_link"]),
                 "mass_distribution_params": (0.01, 0.01), "operation": "abs"},
     )
+    # the wrists' passive friction from GolemSysID's decelerations x the sim's own nominal inertia, drawn once per env
+    # and joint. Before the arm link mass and hand payload draws: the real coasts were measured with the bare grippers,
+    # so the friction is the motor's (A x I_nominal) and a payload adds inertia, not friction
+    # (LocoManipMarlEnvCfg.wrist_coulomb_decel, set in sync_derived)
+    wrist_friction = EventTerm(func=mdp.wrist_friction_from_decel, mode="startup", params={
+        "decel": dict(WRIST_COULOMB_DECEL), "viscous_rate": dict(WRIST_VISCOUS_RATE),
+        "scale_range": WRIST_FRICTION_SCALE_RANGE})
     # the arm links' masses scaled 0.8-1.35 per env at startup, while the base controller's gravity offset keeps the
     # URDF's: in the MuJoCo plant the offset falls 25-35% short of the gravity load (skill replay, integral frozen),
     # and the real arms' masses are not known better, so the residual learns to close a gravity mismatch of either
@@ -816,6 +826,16 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """rad: each named joint's encoder offset, uniform +- per reset (joint name pattern -> range; joint_noise.py): the
     actors' joint_pos reads angle + offset and the joint settles at target - offset. None: none."""
     hip_roll_drive: HipRollDriveCfg = HipRollDriveCfg(enabled=True, damping_range=(5.0, 20.0), warm_start_rigid=True)
+    wrist_coulomb_decel: dict[str, float] = WRIST_COULOMB_DECEL
+    """rad/s^2 per wrist joint: GolemSysID's Coulomb deceleration (motors-off coast-downs from ~0.8 rad/s stop in
+    0.04-0.06 s, near-linear), applied as the torque decel x I with I the sim's own joint inertia
+    (events.wrist_friction, mdp/joint_friction.py). Without it (the URDF's 0 friction) the sim wrists at kp 20 / kd
+    1 swung ~0.2 rad past their targets into the measured stops under the body's motion (PaperV2f: ~46 arm position
+    e-stops per log interval; the real wrists' p99 error 0.007-0.033 rad). {}: the URDF's friction."""
+    wrist_viscous_rate: dict[str, float] = WRIST_VISCOUS_RATE
+    """1/s per wrist joint: GolemSysID's passive viscous rate, applied as rate x I (N m s/rad), on top of kd."""
+    wrist_friction_scale_range: tuple[float, float] | None = WRIST_FRICTION_SCALE_RANGE
+    """Each env's and wrist joint's Coulomb torque x U(this), drawn once; None: the fit's value everywhere."""
     """The hip rolls' series elasticity (hip_roll_drive.py, GOLEM sim's drive): the PD on a rotor sprung to the link,
     the encoders reading the rotor, each env's spring (1500-2600 N m/rad), damper (5-20 N m s/rad) or, in 20% of the
     envs, a rigid joint drawn at startup. Off from the command line with env.hip_roll_drive.enabled=false."""
@@ -845,6 +865,13 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
             robot.actuators = with_hip_roll_drive(robot.actuators, self.hip_roll_drive, self.sim.dt)
         else:  # a variant that enables it, overridden off, gets the legs' group back
             robot.actuators = without_hip_roll_drive(robot.actuators)
+        # the wrists' passive friction (events.wrist_friction): the fit's values, or none
+        if not self.wrist_coulomb_decel:
+            self.events.wrist_friction = None
+        elif self.events.wrist_friction is not None:
+            self.events.wrist_friction.params.update(
+                decel=dict(self.wrist_coulomb_decel), viscous_rate=dict(self.wrist_viscous_rate),
+                scale_range=None if self.wrist_friction_scale_range is None else tuple(self.wrist_friction_scale_range))
 
     def sync_physics_rate(self):
         """The sensor periods and render interval for sim.dt and decimation."""
