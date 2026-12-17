@@ -40,6 +40,44 @@ SPRING_EFFORT_LIMIT_SIM = 1.0e4
 motor's own limit (effort_limit) clips the rotor's PD."""
 
 
+@torch.jit.script
+def _integrate_rotors(
+    th: torch.Tensor,
+    thd: torch.Tensor,
+    q_cmd: torch.Tensor,
+    dq_cmd: torch.Tensor,
+    tau_ff: torch.Tensor,
+    joint_pos: torch.Tensor,
+    joint_vel: torch.Tensor,
+    stiffness: torch.Tensor,
+    damping: torch.Tensor,
+    limit: torch.Tensor,
+    spring_k: torch.Tensor,
+    spring_c: torch.Tensor,
+    inv_rotor_inertia: torch.Tensor,
+    rigid: torch.Tensor,
+    h: float,
+    substeps: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fused semi-implicit Euler rotor integration over `substeps` steps; returns (th, thd, effort_pd, effort_out)."""
+    spring = torch.zeros_like(joint_pos)
+    pd = torch.zeros_like(joint_pos)
+    for _ in range(substeps):
+        pd = torch.clamp(stiffness * (q_cmd - th) + damping * (dq_cmd - thd) + tau_ff, -limit, limit)
+        s = spring_k * (th - joint_pos) + spring_c * (thd - joint_vel)
+        thd = thd + (h * (pd - s)) * inv_rotor_inertia
+        th = th + h * thd
+        spring = spring + s
+    spring = spring / float(substeps)
+    rigid_col = rigid.unsqueeze(1)
+    link_pd = torch.clamp(stiffness * (q_cmd - joint_pos) + damping * (dq_cmd - joint_vel) + tau_ff, -limit, limit)
+    th_out = torch.where(rigid_col, joint_pos, th)
+    thd_out = torch.where(rigid_col, joint_vel, thd)
+    eff_pd = torch.where(rigid_col, link_pd, pd)
+    eff_out = torch.where(rigid_col, link_pd, spring)
+    return th_out, thd_out, eff_pd, eff_out
+
+
 class SeriesElasticActuator(IdealPDActuator):
     """The motor's PD on a rotor coupled to the link by a spring and damper; the link gets the spring torque.
 
@@ -60,9 +98,11 @@ class SeriesElasticActuator(IdealPDActuator):
         self.spring_c = u(*cfg.damping_range)      # N m s/rad
         if cfg.rotor_inertia_range is not None:
             self.rotor_inertia = u(*cfg.rotor_inertia_range)  # kg m^2 per env and joint
+            self._inv_rotor_inertia = 1.0 / self.rotor_inertia
             j_desc = f"U{tuple(cfg.rotor_inertia_range)}"
         else:
             self.rotor_inertia = float(cfg.rotor_inertia)     # kg m^2
+            self._inv_rotor_inertia = torch.full(shape, 1.0 / self.rotor_inertia, device=dev)
             j_desc = f"{self.rotor_inertia:g}"
         self.rigid = torch.rand(self._num_envs, device=dev) < cfg.rigid_prob
         # N m: the motor's limit as configured, before any per-env strength draw (mdp.randomize_actuator_scales); the
@@ -111,27 +151,14 @@ class SeriesElasticActuator(IdealPDActuator):
             self.place(unplaced, joint_pos[unplaced], joint_vel[unplaced])
         q_cmd, dq_cmd = control_action.joint_positions, control_action.joint_velocities
         tau_ff = control_action.joint_efforts
-        limit = self.effort_limit
         h = self.cfg.physics_dt / SUBSTEPS
-        th, thd = self.rotor_pos, self.rotor_vel
-        spring = torch.zeros_like(joint_pos)
-        pd = torch.zeros_like(joint_pos)
-        for _ in range(SUBSTEPS):
-            pd = torch.clamp(self.stiffness * (q_cmd - th) + self.damping * (dq_cmd - thd) + tau_ff, -limit, limit)
-            s = self.spring_k * (th - joint_pos) + self.spring_c * (thd - joint_vel)
-            thd = thd + h * (pd - s) / self.rotor_inertia
-            th = th + h * thd
-            spring = spring + s
-        spring = spring / SUBSTEPS
-        rigid = self.rigid.unsqueeze(1)
-        link_pd = torch.clamp(self.stiffness * (q_cmd - joint_pos) + self.damping * (dq_cmd - joint_vel) + tau_ff,
-                              -limit, limit)
-        # rigid envs keep their rotors on the links, so a reading of them is the link's
-        self.rotor_pos = torch.where(rigid, joint_pos, th)
-        self.rotor_vel = torch.where(rigid, joint_vel, thd)
-        self.computed_effort = torch.where(rigid, link_pd, pd)
+        self.rotor_pos, self.rotor_vel, self.computed_effort, eff_out = _integrate_rotors(
+            self.rotor_pos, self.rotor_vel, q_cmd, dq_cmd, tau_ff, joint_pos, joint_vel,
+            self.stiffness, self.damping, self.effort_limit, self.spring_k, self.spring_c,
+            self._inv_rotor_inertia, self.rigid, h, SUBSTEPS,
+        )
         self.applied_effort = self.computed_effort
-        control_action.joint_efforts = torch.where(rigid, link_pd, spring)
+        control_action.joint_efforts = eff_out
         control_action.joint_positions = None
         control_action.joint_velocities = None
         return control_action

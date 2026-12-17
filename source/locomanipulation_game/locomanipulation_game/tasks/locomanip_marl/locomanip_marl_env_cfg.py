@@ -810,6 +810,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     alone, as the two-agent legs', whose share of the arms' reward is held back the same way
     (reward_share_ramp_agents). []: every body in full from the first step."""
     clip_actions: float = CLIP_ACTIONS
+    finite_check_interval: int = 48
+    """Policy steps between GPU->CPU action/reward finite checks (48 = once per rollout, avoiding 2 full CUDA syncs
+    every step; 1 = every step for debugging; 0 = off)."""
     termination_penalty: float = -20.0
     """Added to both agents' rewards on a step that ends in a fall, after the floor at 0."""
     # soft limits as a share of the hard range, over the asset's 0.9: the knee and ankle pitch may use more of their

@@ -150,12 +150,15 @@ class LocoManipMarlEnv(DirectMARLEnv):
         self._obs_buf: dict[str, torch.Tensor] = {}
 
         # -- action delay: per action term, the last targets, newest first; per env, how many substeps late they apply
+        self._env_ids = torch.arange(self.num_envs, device=self.device)
         self._delay_terms = [self.action_manager.get_term(name) for name in self.action_manager.active_terms]
         self._target_history: list[torch.Tensor] = []
+        self._delay_back: list[torch.Tensor] = []
         self._substep = 0
         if self.cfg.action_delay_range is not None:
             low, high = self.cfg.action_delay_range
             self._delay_steps = torch.randint(low, high + 1, (self.num_envs,), device=self.device)
+            self._refresh_delay_back()
             depth = -(-high // self.cfg.decimation)  # a delay of d substeps reaches back ceil(d / decimation) steps
             self._target_history = [
                 self._robot.data.joint_pos[:, term._joint_ids].unsqueeze(1).repeat(1, depth + 1, 1).clone()
@@ -203,9 +206,11 @@ class LocoManipMarlEnv(DirectMARLEnv):
                 print("[WARN] smoothness_on_mean_action: a step without the policies' mean actions (the learner sends"
                       " them: recurrent.RecurrentMAPPO.act); such steps are charged on the sampled action")
         joint_action = torch.cat([actions[agent] for agent in self.cfg.possible_agents], dim=1)
-        if not torch.isfinite(joint_action).all():
-            # a NaN joint target hangs the PhysX solver
-            raise RuntimeError(f"Non-finite actions at step {self.common_step_counter}")
+        check_every = int(getattr(self.cfg, "finite_check_interval", 1) or 0)
+        if check_every > 0 and (self.common_step_counter % check_every == 0):
+            if not torch.isfinite(joint_action).all():
+                # a NaN joint target hangs the PhysX solver
+                raise RuntimeError(f"Non-finite actions at step {self.common_step_counter}")
         self.action_manager.process_action(joint_action.clamp(-self.cfg.clip_actions, self.cfg.clip_actions))
         target = self._legs_term.processed_actions
         self.lowstate_imu.target_rate = (target - self._prev_leg_target).square().mean(dim=1).sqrt()
@@ -229,9 +234,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self.golem_monitor.update()
         if self._target_history:
             # substep k of this policy step applies the targets of ceil((d - k) / decimation) policy steps ago
-            back = (self._delay_steps - self._substep).clamp(min=0)
-            back = torch.div(back + self.cfg.decimation - 1, self.cfg.decimation, rounding_mode="floor")
-            rows = torch.arange(self.num_envs, device=self.device)
+            back = self._delay_back[self._substep]
+            rows = self._env_ids
             for term, history in zip(self._delay_terms, self._target_history):
                 term._processed_actions = self._at_motor(term, history[rows, back])
         else:
@@ -243,6 +247,14 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self._prepose.apply_support(self.episode_length_buf * self.step_dt)
         self._substep += 1
         self.action_manager.apply_action()
+
+    def _refresh_delay_back(self) -> None:
+        """Precompute the history lookup index per physics substep (ceil((delay_steps - k) / decimation))."""
+        dec = self.cfg.decimation
+        self._delay_back = [
+            torch.div((self._delay_steps - k).clamp(min=0) + dec - 1, dec, rounding_mode="floor")
+            for k in range(dec)
+        ]
 
     def _at_motor(self, term, target: torch.Tensor) -> torch.Tensor:
         """The joint angles a term's targets put the joints at: the motor holds its measured angle (angle + its
@@ -275,9 +287,11 @@ class LocoManipMarlEnv(DirectMARLEnv):
             new_trips[agent] = new
         self._update_goal_widening(new_trips.get("legs"))
         own, track = {}, {}
+        check_every = int(getattr(self.cfg, "finite_check_interval", 1) or 0)
+        check_nan = check_every > 0 and (self.common_step_counter % check_every == 0)
         for agent, manager in self.reward_managers.items():
             reward = manager.compute(dt=self.step_dt)
-            if torch.isnan(reward).any():
+            if check_nan and torch.isnan(reward).any():
                 bad = torch.isnan(manager._step_reward).any(dim=0).nonzero(as_tuple=True)[0].tolist()
                 raise RuntimeError(f"NaN in {agent} reward terms {[manager._term_names[i] for i in bad]}")
             own[agent] = torch.clamp(reward, min=0.0) + self.cfg.termination_penalty * terminated + trip_cost[agent]
@@ -363,6 +377,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         if self._target_history:
             low, high = self.cfg.action_delay_range
             self._delay_steps[env_ids] = torch.randint(low, high + 1, (len(env_ids),), device=self.device)
+            self._refresh_delay_back()
             for term, history in zip(self._delay_terms, self._target_history):
                 history[env_ids] = self._robot.data.joint_pos[env_ids][:, term._joint_ids].unsqueeze(1)
         for agent, manager in self.reward_managers.items():

@@ -103,6 +103,41 @@ LEG_JOINT_PREFIXES = ("left_hip", "right_hip", "left_knee", "right_knee", "left_
 ARM_JOINT_PREFIXES = ("left_s", "right_s", "left_e", "right_e", "left_w", "right_w")
 
 
+@torch.jit.script
+def _golem_estop_step(
+    q: torch.Tensor,
+    dq: torch.Tensor,
+    q_target: torch.Tensor,
+    kp_nom: torch.Tensor,
+    kd_nom: torch.Tensor,
+    q_low: torch.Tensor,
+    q_high: torch.Tensor,
+    dq_max: torch.Tensor,
+    tau_max: torch.Tensor,
+    skip_torque: torch.Tensor,
+    legs_mask: torch.Tensor,
+    arms_mask: torch.Tensor,
+    flag_pos: torch.Tensor,
+    flag_vel: torch.Tensor,
+    flag_tau: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fused per-substep GOLEM e-stop check across all 27 joints."""
+    bad_pos = (q < q_low) | (q > q_high)
+    bad_vel = dq.abs() > dq_max
+    tau = kp_nom * (q_target - q) - kd_nom * dq
+    bad_tau = (tau.abs() > tau_max) & (~skip_torque.unsqueeze(1))
+    any_cause = bad_pos | bad_vel | bad_tau
+    legs_hit = (any_cause & legs_mask).any(dim=1)
+    arms_hit = (any_cause & arms_mask).any(dim=1)
+    hit_pos = bad_pos.any(dim=1)
+    hit_vel = bad_vel.any(dim=1)
+    hit_tau = bad_tau.any(dim=1)
+    dhit_pos = (bad_pos & (hit_pos & ~flag_pos).unsqueeze(1)).float().sum(dim=0)
+    dhit_vel = (bad_vel & (hit_vel & ~flag_vel).unsqueeze(1)).float().sum(dim=0)
+    dhit_tau = (bad_tau & (hit_tau & ~flag_tau).unsqueeze(1)).float().sum(dim=0)
+    return legs_hit, arms_hit, hit_pos, hit_vel, hit_tau, dhit_pos, dhit_vel, dhit_tau
+
+
 class GolemEstopMonitor:
     """Per-env, per-cause e-stop flags, ORed over the physics substeps of a policy step."""
 
@@ -110,6 +145,7 @@ class GolemEstopMonitor:
         self.robot = robot
         self.cfg = cfg
         self.joint_ids = robot.find_joints(GOLEM_JOINT_NAMES, preserve_order=True)[0]
+        self._joint_ids_t = torch.as_tensor(self.joint_ids, dtype=torch.long, device=device)
         table = torch.tensor([row[1:] for row in GOLEM_LIMITS], device=device)
         low, high, vel, tau, _, q_off, vel_ratio, tau_ratio = table.T
         for pattern in cfg.joint_position_margins:
@@ -126,9 +162,13 @@ class GolemEstopMonitor:
                  "arms": torch.tensor([n.startswith(ARM_JOINT_PREFIXES) for n in GOLEM_JOINT_NAMES], device=device)}
         shared = ~(owner["legs"] | owner["arms"])
         self._agent_joints = {agent: mask | shared for agent, mask in owner.items()}
+        self._legs_mask = self._agent_joints["legs"].unsqueeze(0)
+        self._arms_mask = self._agent_joints["arms"].unsqueeze(0)
         self.agent_flags = {agent: torch.zeros(num_envs, dtype=torch.bool, device=device) for agent in owner}
         self.joint_hits = {c: torch.zeros(len(GOLEM_LIMITS), device=device) for c in CAUSES}
         self._skip_torque = torch.ones(num_envs, dtype=torch.bool, device=device)
+        self._kp_nom: torch.Tensor | None = None
+        self._kd_nom: torch.Tensor | None = None
         print(f"[INFO] GolemEstopMonitor ({GOLEM_PRESET}, velocity x{cfg.velocity_margin}, torque x{cfg.torque_margin},"
               f" position at GOLEM's thresholds): " + ", ".join(
                   f"{n} q [{lo:.3f}, {hi:.3f}] dq {dq:.1f} tau {t:.1f}" for n, lo, hi, dq, t in zip(
@@ -137,21 +177,28 @@ class GolemEstopMonitor:
     def update(self):
         """Check the current state (the robot's data after the last substep) and OR it into the flags."""
         data = self.robot.data
-        q = data.joint_pos[:, self.joint_ids]
-        bad = {
-            "position": (q < self.q_low) | (q > self.q_high),
-            "velocity": data.joint_vel[:, self.joint_ids].abs() > self.dq_max,
-            # computed_torque is from the last write before this state; stale right after a reset
-            "torque": (self._motor_torque().abs() > self.tau_max) & ~self._skip_torque.unsqueeze(1),
-        }
-        self._skip_torque[:] = False
-        any_cause = bad["position"] | bad["velocity"] | bad["torque"]
-        for agent, mask in self._agent_joints.items():
-            self.agent_flags[agent] |= any_cause[:, mask].any(dim=1)
-        for cause, joints in bad.items():
-            hit = joints.any(dim=1)
-            self.joint_hits[cause] += (joints & (hit & ~self.flags[cause]).unsqueeze(1)).float().sum(dim=0)
-            self.flags[cause] |= hit
+        ids = self._joint_ids_t
+        if self._kp_nom is None:
+            self._kp_nom = data.default_joint_stiffness[:, ids].clone()
+            self._kd_nom = data.default_joint_damping[:, ids].clone()
+        q = data.joint_pos.index_select(1, ids)
+        dq = data.joint_vel.index_select(1, ids)
+        q_target = data.joint_pos_target.index_select(1, ids)
+        legs_hit, arms_hit, hit_pos, hit_vel, hit_tau, dpos, dvel, dtau = _golem_estop_step(
+            q, dq, q_target, self._kp_nom, self._kd_nom,
+            self.q_low, self.q_high, self.dq_max, self.tau_max,
+            self._skip_torque, self._legs_mask, self._arms_mask,
+            self.flags["position"], self.flags["velocity"], self.flags["torque"],
+        )
+        self._skip_torque.fill_(False)
+        self.agent_flags["legs"] |= legs_hit
+        self.agent_flags["arms"] |= arms_hit
+        self.joint_hits["position"] += dpos
+        self.joint_hits["velocity"] += dvel
+        self.joint_hits["torque"] += dtau
+        self.flags["position"] |= hit_pos
+        self.flags["velocity"] |= hit_vel
+        self.flags["torque"] |= hit_tau
 
     def _motor_torque(self) -> torch.Tensor:
         """The motor's PD demand at the current state, with the nominal gains (as GOLEM reads the motor's estimate)."""

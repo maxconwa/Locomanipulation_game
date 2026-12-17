@@ -31,6 +31,29 @@ def discrete_matrices(cutoff_hz: float, dt: float) -> tuple[torch.Tensor, torch.
     return ad, bd
 
 
+@torch.jit.script
+def _butter2_step(
+    u: torch.Tensor,
+    y_prev: torch.Tensor,
+    dy_prev: torch.Tensor,
+    fresh: torch.Tensor,
+    ad00: float,
+    ad01: float,
+    bd0: float,
+    ad10: float,
+    ad11: float,
+    bd1: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fused float64 ZOH 2nd-order Butterworth step (bit-exact with the eager equations)."""
+    u64 = u.to(torch.float64)
+    y = ad00 * y_prev + ad01 * dy_prev + bd0 * u64
+    dy = ad10 * y_prev + ad11 * dy_prev + bd1 * u64
+    f = fresh.unsqueeze(-1)
+    y_new = torch.where(f, u64, y)
+    dy_new = torch.where(f, torch.zeros_like(dy), dy)
+    return y_new, dy_new, y_new.to(u.dtype)
+
+
 class GyroLowpass:
     """num_envs filters of axes channels each, at a fixed sample dt."""
 
@@ -38,6 +61,12 @@ class GyroLowpass:
         self.cutoff_hz, self.dt = float(cutoff_hz), float(dt)
         ad, bd = discrete_matrices(cutoff_hz, dt)
         self._ad, self._bd = ad.to(device), bd.to(device)
+        self._ad00 = float(ad[0, 0].item())
+        self._ad01 = float(ad[0, 1].item())
+        self._bd0 = float(bd[0].item())
+        self._ad10 = float(ad[1, 0].item())
+        self._ad11 = float(ad[1, 1].item())
+        self._bd1 = float(bd[1].item())
         self._y = torch.zeros(num_envs, axes, dtype=torch.float64, device=device)
         self._dy = torch.zeros_like(self._y)
         self._fresh = torch.ones(num_envs, dtype=torch.bool, device=device)
@@ -49,13 +78,9 @@ class GyroLowpass:
 
     def __call__(self, u: torch.Tensor) -> torch.Tensor:
         """Filtered value after one sample u (num_envs, axes) held over dt."""
-        u64 = u.to(torch.float64)
-        ad, bd = self._ad, self._bd
-        y = ad[0, 0] * self._y + ad[0, 1] * self._dy + bd[0] * u64
-        dy = ad[1, 0] * self._y + ad[1, 1] * self._dy + bd[1] * u64
-        fresh = self._fresh.unsqueeze(-1)
-        self._y = torch.where(fresh, u64, y)
-        self._dy = torch.where(fresh, torch.zeros_like(dy), dy)
-        self._fresh[:] = False
-        self.output = self._y.to(u.dtype)
+        self._y, self._dy, self.output = _butter2_step(
+            u, self._y, self._dy, self._fresh,
+            self._ad00, self._ad01, self._bd0, self._ad10, self._ad11, self._bd1,
+        )
+        self._fresh.fill_(False)
         return self.output
