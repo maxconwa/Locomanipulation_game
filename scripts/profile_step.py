@@ -37,6 +37,8 @@ import gymnasium as gym  # noqa: E402
 import torch  # noqa: E402
 from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 
+torch.set_float32_matmul_precision("high")
+
 import locomanipulation_game.tasks  # noqa: E402, F401
 
 
@@ -45,7 +47,7 @@ def _cpu_governor() -> str:
     return path.read_text().strip() if path.is_file() else "unknown"
 
 
-@hydra_task_config(args_cli.task, "skrl_cfg_entry_point")
+@hydra_task_config(args_cli.task, "skrl_mappo_cfg_entry_point")
 def main(env_cfg, _agent_cfg):
     env_cfg.scene.num_envs = args_cli.num_envs
     if args_cli.pool_file:

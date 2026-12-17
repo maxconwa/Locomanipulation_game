@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 import time
 import types
@@ -189,6 +190,74 @@ def test_golem_estop_step_matches_eager():
     )
     for got, want in zip(out, ref):
         assert torch.equal(got, want)
+
+
+def test_arm_kinematics_solve_fast_matches_eager():
+    """Batched 15-DoF two-arm DLS solver step matches the original per-arm loop to < 1e-11 in fp64."""
+    ak = _load("arm_kinematics_test", TASK / "mdp/arm_kinematics.py")
+    urdf = REPO / "third_party/CL_Assets/ros_assets/h1_2_magpie.urdf"
+    sph = REPO / "third_party/CL_Assets/curobo_assets/h1_2_magpie_curobo.yml"
+    if not urdf.is_file():
+        golem = Path(os.environ.get("GOLEM", str(Path.home() / "GOLEM"))) / "CL_Assets"
+        urdf = golem / "ros_assets/h1_2_magpie.urdf"
+        sph = golem / "curobo_assets/h1_2_magpie_curobo.yml"
+    kin = ak.ArmKinematics(urdf, sph, device="cpu", dtype=torch.float64)
+    g = torch.Generator().manual_seed(7)
+    n = 16
+    q0 = torch.randn((n, 15), generator=g, dtype=torch.float64) * 0.25
+    low = torch.full((15,), -1.5, dtype=torch.float64)
+    high = torch.full((15,), 1.5, dtype=torch.float64)
+    goal = torch.zeros((n, 2, 7), dtype=torch.float64)
+    goal[..., 0] = 0.25
+    goal[:, 0, 1] = 0.20
+    goal[:, 1, 1] = -0.20
+    goal[..., 2] = 0.10
+    goal[..., 3] = 1.0
+    out_fast = kin.solve(goal, q0, low, high, iters=5, torso_center_gain=0.3)
+    # Reference: disable fast path by monkey-patching _solve_15dof_both_step via single-step eager check
+    # (compute exact per-arm reference directly)
+    q = q0.clone()
+    W = torch.tensor([1.0, 1.0, 1.0, 0.5, 0.5, 0.5], dtype=torch.float64)
+    W_cat = W.repeat(2)
+    w_q = torch.ones(15, dtype=torch.float64)
+    w_q[0] = 0.1
+    Rg = ak.matrix_from_quat(goal[..., 3:])
+    eye = torch.eye(12, dtype=torch.float64) * (0.05 ** 2)
+    eye6 = torch.eye(6, dtype=torch.float64) * (1.0e-3 ** 2)
+    for _ in range(5):
+        p_t, R_t = kin._torso_frame(q[:, 0])
+        p, R = kin._arm_links_from_torso(q[:, 1:].reshape(-1, 2, 7), p_t, R_t)
+        errs = [torch.cat([goal[:, a, :3] - p[:, a, 6], ak.rotation_error(Rg[:, a], R[:, a, 6])], -1) for a in (0, 1)]
+        err = torch.cat(errs, dim=-1) * W_cat
+        J = kin._coupled_jacobian(p_t, R_t, p, R, active_arms=(0, 1)) * W_cat.view(1, 12, 1)
+        Jw = J * w_q.view(1, 1, 15)
+        dq = (Jw.transpose(-1, -2) @ torch.linalg.solve(Jw @ J.transpose(-1, -2) + eye, err.unsqueeze(-1))).squeeze(-1)
+        d0 = (-0.3 * q[:, 0]).clamp(-0.2, 0.2)
+        dq_null = torch.zeros_like(q)
+        dq_null[:, 0] = d0
+        q_after = q + dq.clamp(-0.2, 0.2)
+        free_all = ((q_after > low + 1.0e-3) & (q_after < high - 1.0e-3)).to(torch.float64)
+        can_cancel = torch.ones(n, dtype=torch.float64)
+        for idx_a, a in enumerate((0, 1)):
+            sl_row = slice(6 * idx_a, 6 * (idx_a + 1))
+            sl_col = slice(1 + 7 * a, 1 + 7 * (a + 1))
+            Ja = J[:, sl_row, sl_col] * free_all[:, sl_col].unsqueeze(1)
+            v = J[:, sl_row, 0] * d0.unsqueeze(-1)
+            dqa = -(Ja.transpose(-1, -2) @ torch.linalg.solve(Ja @ Ja.transpose(-1, -2) + eye6, v.unsqueeze(-1))).squeeze(-1)
+            res = (v + (Ja @ dqa.unsqueeze(-1)).squeeze(-1)).norm(dim=-1)
+            v_norm = v.norm(dim=-1)
+            rel = torch.where(v_norm > 1.0e-6, res / v_norm.clamp(min=1.0e-6), torch.zeros_like(res))
+            can_cancel = torch.minimum(can_cancel, (1.0 - rel / 0.05).clamp(0.0, 1.0))
+            hi_room = (high[sl_col] - q_after[:, sl_col]).clamp(min=0.0)
+            lo_room = (q_after[:, sl_col] - low[sl_col]).clamp(min=0.0)
+            room = torch.where(dqa >= 0.0, hi_room, lo_room)
+            s_lim = torch.where(dqa.abs() > 1.0e-9, room / dqa.abs().clamp(min=1.0e-9), torch.ones_like(dqa)).amin(dim=-1)
+            s_step = (0.2 / dqa.abs().amax(dim=-1).clamp(min=1.0e-9)).clamp(max=1.0)
+            can_cancel = torch.minimum(can_cancel, torch.minimum(s_lim.clamp(0.0, 1.0), s_step))
+            dq_null[:, sl_col] = dqa
+        dq = dq + dq_null * can_cancel.unsqueeze(-1)
+        q = torch.maximum(torch.minimum(q + dq.clamp(-0.2, 0.2), high), low)
+    torch.testing.assert_close(out_fast, q, atol=1e-11, rtol=1e-11)
 
 
 if __name__ == "__main__":

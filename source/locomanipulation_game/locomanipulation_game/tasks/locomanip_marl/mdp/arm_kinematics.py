@@ -108,6 +108,88 @@ def draw_torso_pairs(rows: list[torch.Tensor], torso: list[torch.Tensor], tol: f
     return [o.view(shape) for o in out]
 
 
+def _solve_15dof_both_step(
+    q: torch.Tensor,
+    goal: torch.Tensor,
+    Rg: torch.Tensor,
+    low: torch.Tensor,
+    high: torch.Tensor,
+    W12: torch.Tensor,
+    w_q: torch.Tensor,
+    eye_d: torch.Tensor,
+    eye6_d: torch.Tensor,
+    max_step: float,
+    torso_center_gain: float,
+    torso_p: torch.Tensor,
+    torso_rot: torch.Tensor,
+    torso_K: torch.Tensor,
+    torso_KK: torch.Tensor,
+    torso_axis: torch.Tensor,
+    rots: torch.Tensor,
+    K: torch.Tensor,
+    KK: torch.Tensor,
+    offsets: torch.Tensor,
+    axes: torch.Tensor,
+    eye3: torch.Tensor,
+) -> torch.Tensor:
+    """One batched 15-DoF two-arm coupled DLS iteration with arm-compensated torso centering."""
+    n = q.shape[0]
+    qt = q[:, 0]
+    st = torch.sin(qt)[:, None, None]
+    ct = torch.cos(qt)[:, None, None]
+    R_t = torso_rot @ (eye3 + st * torso_K + (1.0 - ct) * torso_KK)
+    p_t = torso_p.expand(n, 3)
+    qa = q[:, 1:].reshape(n, 2, 7)
+    s, c = torch.sin(qa)[..., None, None], torch.cos(qa)[..., None, None]
+    local = rots @ (eye3 + s * K + (1.0 - c) * KK)
+    p = p_t.unsqueeze(1).expand(n, 2, 3)
+    R = R_t.unsqueeze(1).expand(n, 2, 3, 3)
+    ps, Rs = [], []
+    for k in range(7):
+        p = p + (R @ offsets[:, k].unsqueeze(-1)).squeeze(-1)
+        R = R @ local[:, :, k]
+        ps.append(p)
+        Rs.append(R)
+    p_all, R_all = torch.stack(ps, dim=2), torch.stack(Rs, dim=2)
+    e0 = torch.cat([goal[:, 0, :3] - p_all[:, 0, 6], rotation_error(Rg[:, 0], R_all[:, 0, 6])], dim=-1)
+    e1 = torch.cat([goal[:, 1, :3] - p_all[:, 1, 6], rotation_error(Rg[:, 1], R_all[:, 1, 6])], dim=-1)
+    err = torch.cat([e0, e1], dim=-1) * W12
+    z = (R_all @ axes.unsqueeze(-1)).squeeze(-1)
+    lin = torch.cross(z, p_all[:, :, 6:7] - p_all, dim=-1)
+    J_arms = torch.cat([lin, z], dim=-1).transpose(-1, -2)
+    z_t = (R_t @ torso_axis.unsqueeze(-1)).squeeze(-1)
+    j0t = torch.cat([torch.cross(z_t, p_all[:, 0, 6] - p_t, dim=-1), z_t], dim=-1).unsqueeze(-1)
+    j1t = torch.cat([torch.cross(z_t, p_all[:, 1, 6] - p_t, dim=-1), z_t], dim=-1).unsqueeze(-1)
+    z67 = torch.zeros(n, 6, 7, device=q.device, dtype=q.dtype)
+    J0 = torch.cat([j0t, J_arms[:, 0], z67], dim=-1)
+    J1 = torch.cat([j1t, z67, J_arms[:, 1]], dim=-1)
+    J = torch.cat([J0, J1], dim=1) * W12.view(1, 12, 1)
+    Jw = J * w_q.view(1, 1, 15)
+    dq = (Jw.transpose(-1, -2) @ torch.linalg.solve(Jw @ J.transpose(-1, -2) + eye_d, err.unsqueeze(-1))).squeeze(-1)
+    # Batch both arms' 6x6 nullspace solves into one (N, 2, 6, 6) solve
+    d0 = (-torso_center_gain * qt).clamp(-max_step, max_step)
+    q_after = q + dq.clamp(-max_step, max_step)
+    free_arms = ((q_after[:, 1:] > low[1:] + 1.0e-3) & (q_after[:, 1:] < high[1:] - 1.0e-3)).to(q.dtype).reshape(n, 2, 7)
+    J_both = torch.stack([J[:, 0:6, 1:8], J[:, 6:12, 8:15]], dim=1) * free_arms.unsqueeze(2)
+    v_both = torch.stack([J[:, 0:6, 0], J[:, 6:12, 0]], dim=1) * d0[:, None, None]
+    dqa = -(
+        J_both.transpose(-1, -2) @ torch.linalg.solve(J_both @ J_both.transpose(-1, -2) + eye6_d, v_both.unsqueeze(-1))
+    ).squeeze(-1)
+    res = (v_both + (J_both @ dqa.unsqueeze(-1)).squeeze(-1)).norm(dim=-1)
+    v_norm = v_both.norm(dim=-1)
+    rel = torch.where(v_norm > 1.0e-6, res / v_norm.clamp(min=1.0e-6), torch.zeros_like(res))
+    cc = (1.0 - rel / 0.05).clamp(0.0, 1.0)
+    hi_r = (high[1:].reshape(2, 7) - q_after[:, 1:].reshape(n, 2, 7)).clamp(min=0.0)
+    lo_r = (q_after[:, 1:].reshape(n, 2, 7) - low[1:].reshape(2, 7)).clamp(min=0.0)
+    room = torch.where(dqa >= 0.0, hi_r, lo_r)
+    s_lim = torch.where(dqa.abs() > 1.0e-9, room / dqa.abs().clamp(min=1.0e-9), torch.ones_like(dqa)).amin(dim=-1)
+    s_step = (max_step / dqa.abs().amax(dim=-1).clamp(min=1.0e-9)).clamp(max=1.0)
+    can_cancel = torch.minimum(cc, torch.minimum(s_lim.clamp(0.0, 1.0), s_step)).amin(dim=1)
+    dq_null = torch.cat([d0.unsqueeze(-1), dqa.reshape(n, 14)], dim=-1)
+    dq = dq + dq_null * can_cancel.unsqueeze(-1)
+    return torch.maximum(torch.minimum(q + dq.clamp(-max_step, max_step), high), low)
+
+
 class ArmKinematics:
     """Both arms of the URDF's robot from the pelvis: fk, jacobian, solve, collides (module doc)."""
 
@@ -230,6 +312,13 @@ class ArmKinematics:
         pairs = [(i, j) for i in range(len(sl)) for j in range(i + 1, len(sl))
                  if sl[i] != sl[j] and (sl[i], sl[j]) not in ignore and (sl[j], sl[i]) not in ignore]
         self.pairs = torch.tensor(pairs, device=device)
+        # Cached identity matrices & lazily compiled CUDA 15-DoF solver step (avoids per-iteration allocations and
+        # fuses the 7-link FK + Jacobian + batched 2-arm nullspace into Inductor/Triton kernels on GPU).
+        self._eye3 = torch.eye(3, device=device, dtype=dtype)
+        self._eye6 = torch.eye(6, device=device, dtype=dtype)
+        self._eye12 = torch.eye(12, device=device, dtype=dtype)
+        self._compiled_15dof_step = None
+        self._compile_attempted = False
 
     def link_names(self) -> list[str]:
         """links() order: pelvis, torso, then each arm's 7 links."""
@@ -250,8 +339,7 @@ class ArmKinematics:
         """q_torso (N,) -> torso_link position (N, 3) and rotation (N, 3, 3) in pelvis frame."""
         n = q_torso.shape[0]
         s, c = torch.sin(q_torso)[:, None, None], torch.cos(q_torso)[:, None, None]
-        eye = torch.eye(3, device=self.device, dtype=self.dtype)
-        R = self.torso_rot @ (eye + s * self.torso_K + (1.0 - c) * self.torso_KK)
+        R = self.torso_rot @ (self._eye3 + s * self.torso_K + (1.0 - c) * self.torso_KK)
         return self.torso_p.expand(n, 3), R
 
     def links(self, q: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -260,7 +348,7 @@ class ArmKinematics:
         p_t, R_t = self._torso_frame(q_torso)
         p, R = self._arm_links_from_torso(q_arms, p_t, R_t)
         n = q.shape[0]
-        eye = torch.eye(3, device=self.device, dtype=self.dtype).expand(n, 1, 3, 3)
+        eye = self._eye3.expand(n, 1, 3, 3)
         ps = torch.cat([torch.zeros(n, 1, 3, device=self.device, dtype=self.dtype), p_t.unsqueeze(1),
                         p.reshape(n, 14, 3)], dim=1)
         Rs = torch.cat([eye, R_t.unsqueeze(1), R.reshape(n, 14, 3, 3)], dim=1)
@@ -270,7 +358,7 @@ class ArmKinematics:
                               R_torso: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """q_arms (N, 2, 7) from torso frame -> arm links (N, 2, 7, 3) and (N, 2, 7, 3, 3), pelvis frame."""
         s, c = torch.sin(q_arms)[..., None, None], torch.cos(q_arms)[..., None, None]
-        local = self.rots @ (torch.eye(3, device=self.device, dtype=self.dtype) + s * self.K + (1.0 - c) * self.KK)
+        local = self.rots @ (self._eye3 + s * self.K + (1.0 - c) * self.KK)
         p = p_torso.unsqueeze(1).expand(q_arms.shape[0], 2, 3)
         R = R_torso.unsqueeze(1).expand(q_arms.shape[0], 2, 3, 3)
         ps, Rs = [], []
@@ -353,8 +441,19 @@ class ArmKinematics:
             W_cat = W.repeat(len(active_arms))
             w_q = torch.ones(15, device=self.device, dtype=self.dtype)
             w_q[0] = torso_weight
-            eye = torch.eye(m, device=self.device, dtype=self.dtype) * damping ** 2
-            eye6 = torch.eye(6, device=self.device, dtype=self.dtype) * (1.0e-3 ** 2)
+            eye = (self._eye12 if m == 12 else torch.eye(m, device=self.device, dtype=self.dtype)) * damping ** 2
+            eye6 = self._eye6 * (1.0e-3 ** 2)
+            # Fast path for the hot training/eval case: both arms active with torso centering.
+            # Batches both arms' 6x6 nullspace solves into one (N, 2, 6, 6) solve and compiles with Inductor on CUDA.
+            if active_arms == (0, 1) and torso_center_gain > 0.0:
+                step_fn = self._get_15dof_both_step()
+                for _ in range(iters):
+                    q = step_fn(
+                        q, goal, Rg, low, high, W_cat, w_q, eye, eye6, max_step, torso_center_gain,
+                        self.torso_p, self.torso_rot, self.torso_K, self.torso_KK, self.torso_axis,
+                        self.rots, self.K, self.KK, self.offsets, self.axes, self._eye3,
+                    )
+                return q
             for _ in range(iters):
                 p_t, R_t = self._torso_frame(q[:, 0])
                 p, R = self._arm_links_from_torso(q[:, 1:].reshape(-1, 2, 7), p_t, R_t)
@@ -394,7 +493,7 @@ class ArmKinematics:
                     dq = dq + dq_null * can_cancel.unsqueeze(-1)
                 q = torch.maximum(torch.minimum(q + dq.clamp(-max_step, max_step), high), low)
             return q
-        eye = torch.eye(6, device=self.device, dtype=self.dtype) * damping ** 2
+        eye = self._eye6 * damping ** 2
         for _ in range(iters):
             p, R = self._arm_links(q)
             err = torch.cat([goal[..., :3] - p[:, :, 6], rotation_error(Rg, R[:, :, 6])], -1) * W
@@ -402,6 +501,20 @@ class ArmKinematics:
             step = (J.transpose(-1, -2) @ torch.linalg.solve(J @ J.transpose(-1, -2) + eye, err.unsqueeze(-1)))
             q = torch.maximum(torch.minimum(q + step.squeeze(-1).clamp(-max_step, max_step), high), low)
         return q
+
+    def _get_15dof_both_step(self):
+        """Return the batched 15-DoF two-arm DLS step (torch.compiled on CUDA, eager on CPU)."""
+        if self._compiled_15dof_step is not None:
+            return self._compiled_15dof_step
+        if not self._compile_attempted:
+            self._compile_attempted = True
+            if str(self.device).startswith("cuda") and hasattr(torch, "compile"):
+                try:
+                    self._compiled_15dof_step = torch.compile(_solve_15dof_both_step, dynamic=True)
+                    return self._compiled_15dof_step
+                except Exception:
+                    pass
+        return _solve_15dof_both_step
 
     def spheres(self, q: torch.Tensor) -> torch.Tensor:
         """(N, S, 3) sphere centres in the pelvis frame."""
