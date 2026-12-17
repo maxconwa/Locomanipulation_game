@@ -51,7 +51,8 @@ def _cpu_governor() -> str:
 def main(env_cfg, _agent_cfg):
     env_cfg.scene.num_envs = args_cli.num_envs
     if args_cli.pool_file:
-        env_cfg.commands.arm_targets.pool_file = args_cli.pool_file
+        env_cfg.log_dir = str(Path(args_cli.pool_file).resolve().parent)
+        env_cfg.commands.arm_targets.pool_file = str(Path(args_cli.pool_file).resolve())
     env_cfg.sync_derived()
 
     env = gym.make(args_cli.task, cfg=env_cfg)
