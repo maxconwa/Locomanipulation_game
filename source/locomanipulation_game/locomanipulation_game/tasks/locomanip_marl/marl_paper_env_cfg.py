@@ -38,6 +38,9 @@ class MarlPaperEnvCfg(MarlDirectEnvCfg):
         # -- the arms see the torso IMU, as the legs do (ARMS_DROPPED_OBS dropped it for the pinned pelvis)
         obs.arms.base_ang_vel = ObsTerm(func=mdp.lowstate_gyro)
         obs.arms.projected_gravity = ObsTerm(func=mdp.lowstate_projected_gravity)
+        # -- the arm goals and the wrists' errors to them are given exactly: no observation noise on either (user
+        # 2026-11-29; ArmsOnly keeps the walking task's uniform +-0.005 on wrist_errors)
+        obs.arms.wrist_errors.noise = None
         # -- the arm goals: the hidden world flag, the wait for the gantry's release, the goal curriculum
         arm = self.commands.arm_targets
         arm.world_frame_prob = PAPER_WORLD_FRAME_PROB
