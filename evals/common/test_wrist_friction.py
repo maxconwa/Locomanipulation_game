@@ -1,8 +1,11 @@
-"""CPU checks (no simulator) of the wrists' passive friction (LocoManipMarlEnvCfg.wrist_coulomb_decel / wrist_viscous_rate,
-mdp/joint_friction.py): the fit's tables name exactly the six wrist joints with positive values, the torques are the
-decelerations and rates times the inertia (so a coast-down from v0 under the Coulomb term alone takes v0 / A whatever
-the inertia), the per-env scale stays in its range and spreads over it, None gives ones, a bad range is refused, and the
-env cfg wires the event with GolemSysID's tables and the 0.7-1.3 scale, before the mass and payload draws.
+"""CPU checks (no simulator) of the 27-joint mode-1 measured passive friction
+(LocoManipMarlEnvCfg.joint_coulomb_nm / joint_viscous_nms, mdp/joint_friction.py):
+
+  - tables cover all 27 H1-2 body joints from assets/h1_2_joint_dynamics.yaml (2026-12-16 mode-1 SysID),
+  - hip-roll passive link viscous damping is zeroed in Isaac (handled by SeriesElasticActuator damper c),
+  - per-env independent Coulomb/viscous scaling stays in range and spreads over it, None gives ones,
+  - bad ranges are refused,
+  - the env cfg wires events.joint_friction before arm_link_mass and hand_payload.
 
     python -m pytest evals/common/test_wrist_friction.py -q        (or: python evals/common/test_wrist_friction.py)
 
@@ -16,50 +19,53 @@ import re
 
 import torch
 
-_TASK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "source", "locomanipulation_game",
-                     "locomanipulation_game", "tasks", "locomanip_marl")
+_TASK = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "source", "locomanipulation_game",
+    "locomanipulation_game", "tasks", "locomanip_marl",
+)
 _spec = importlib.util.spec_from_file_location("locomanip_joint_friction", os.path.join(_TASK, "mdp", "joint_friction.py"))
 F = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(F)
 WRISTS = sorted(f"{s}_wrist_{j}_joint" for s in ("left", "right") for j in ("roll", "pitch", "yaw"))
 
 
-def test_tables_name_the_six_wrists():
-    assert sorted(F.WRIST_COULOMB_DECEL) == WRISTS and sorted(F.WRIST_VISCOUS_RATE) == WRISTS
-    assert all(v > 0 for v in F.WRIST_COULOMB_DECEL.values()) and all(v >= 0 for v in F.WRIST_VISCOUS_RATE.values())
+def test_tables_cover_all_27_joints_with_mode1_values():
+    assert len(F.JOINT_COULOMB_NM) == 27 and set(F.JOINT_COULOMB_NM) == set(F.JOINT_VISCOUS_NMS)
+    assert all(v > 0 for v in F.JOINT_COULOMB_NM.values())
+    assert all(v >= 0 for v in F.JOINT_VISCOUS_NMS.values())
+    # Hip rolls carry gear damping c in SeriesElasticActuator; link viscous stays 0 in Isaac
+    assert F.JOINT_VISCOUS_NMS["left_hip_roll_joint"] == 0.0
+    assert F.JOINT_VISCOUS_NMS["right_hip_roll_joint"] == 0.0
+    # Mode-1 wrist Coulomb friction is 0.05-0.30 N m (not the invalid 2026-12-15 mode-0 brake ~0.4-0.5 N m)
+    for w in WRISTS:
+        assert 0.04 <= F.JOINT_COULOMB_NM[w] <= 0.35, (w, F.JOINT_COULOMB_NM[w])
 
 
-def test_torques_are_decel_times_inertia():
-    inertia = torch.tensor([[0.012, 0.022, 0.021], [0.024, 0.044, 0.042]])
-    a, b = torch.tensor([18.8, 18.9, 23.4]), torch.tensor([5.0, 6.4, 0.5])
-    f, v = F.wrist_friction_values(inertia, a, b)
-    assert torch.allclose(f, inertia * a) and torch.allclose(v, inertia * b)
-    # the Coulomb stop time v0 / (f / I) does not depend on the inertia
-    t = 0.8 / (f / inertia)
-    assert torch.allclose(t[0], t[1]) and torch.allclose(t[0], 0.8 / a)
-    fs, _ = F.wrist_friction_values(inertia, a, b, torch.full_like(inertia, 1.3))
-    assert torch.allclose(fs, 1.3 * f)
-
-
-def test_cross_check_with_the_5070_numbers():
-    """With I ~ roll .012, pitch .022, yaw .021 the torques land on the alignment session's cross-check table."""
-    I = {"roll": 0.012, "pitch": 0.022, "yaw": 0.021}
-    expect = {"left_wrist_roll_joint": 0.23, "right_wrist_roll_joint": 0.33, "left_wrist_pitch_joint": 0.42,
-              "right_wrist_pitch_joint": 0.22, "left_wrist_yaw_joint": 0.49, "right_wrist_yaw_joint": 0.20}
-    for n, f in expect.items():
-        assert abs(F.WRIST_COULOMB_DECEL[n] * I[n.split("_")[2]] - f) < 0.015, n
+def test_joint_friction_values_scaling():
+    c_nom = torch.tensor([1.73, 0.91, 0.21])
+    v_nom = torch.tensor([0.05, 0.05, 0.26])
+    c_scale = torch.tensor([[0.5, 1.0, 1.5], [1.2, 0.8, 1.0]])
+    v_scale = torch.tensor([[1.5, 0.5, 1.0], [0.7, 1.3, 0.9]])
+    c, v = F.joint_friction_values(c_nom, v_nom, c_scale, v_scale)
+    assert c.shape == (2, 3) and v.shape == (2, 3)
+    assert torch.allclose(c, c_nom * c_scale)
+    assert torch.allclose(v, v_nom * v_scale)
+    c_only, v_only = F.joint_friction_values(c_nom, v_nom, c_scale, None)
+    assert torch.allclose(c_only, c_nom * c_scale)
+    assert torch.allclose(v_only, v_nom.unsqueeze(0).expand(2, 3))
 
 
 def test_scale_draw():
     g = torch.Generator().manual_seed(0)
-    s = F.friction_scale_draw(4096, 6, (0.7, 1.3), generator=g)
-    assert s.shape == (4096, 6) and float(s.min()) >= 0.7 and float(s.max()) <= 1.3
-    assert abs(float(s.mean()) - 1.0) < 0.01 and float(s.std()) > 0.15
+    s = F.friction_scale_draw(4096, 27, F.JOINT_FRICTION_SCALE_RANGE, generator=g)
+    lo, hi = F.JOINT_FRICTION_SCALE_RANGE
+    assert s.shape == (4096, 27) and float(s.min()) >= lo and float(s.max()) <= hi
+    assert abs(float(s.mean()) - 0.5 * (lo + hi)) < 0.015 and float(s.std()) > 0.2
     assert not torch.allclose(s[:, 0], s[:, 1])
-    assert torch.all(F.friction_scale_draw(3, 6, None) == 1.0)
-    for bad in ((1.3, 0.7), (-0.1, 1.0)):
+    assert torch.all(F.friction_scale_draw(3, 27, None) == 1.0)
+    for bad in ((1.5, 0.5), (-0.1, 1.0)):
         try:
-            F.friction_scale_draw(2, 6, bad)
+            F.friction_scale_draw(2, 27, bad)
         except ValueError:
             continue
         raise AssertionError(f"{bad} accepted")
@@ -67,12 +73,12 @@ def test_scale_draw():
 
 def test_cfg_wires_the_event():
     src = open(os.path.join(_TASK, "locomanip_marl_env_cfg.py")).read()
-    assert re.search(r"^WRIST_FRICTION_SCALE_RANGE = \(0\.7, 1\.3\)$", src, re.M)
-    assert "wrist_coulomb_decel: dict[str, float] = WRIST_COULOMB_DECEL" in src
-    assert "func=mdp.wrist_friction_from_decel" in src
-    # before the mass and payload draws: the friction is the motor's, from the nominal (bare-gripper) inertia
-    assert src.index("wrist_friction = EventTerm") < src.index("arm_link_mass = EventTerm")
-    assert src.index("wrist_friction = EventTerm") < src.index("hand_payload = EventTerm")
+    assert "joint_coulomb_nm: dict[str, float] = JOINT_COULOMB_NM" in src
+    assert "joint_viscous_nms: dict[str, float] = JOINT_VISCOUS_NMS" in src
+    assert "func=mdp.joint_friction_from_measured" in src
+    # before the mass and payload draws
+    assert src.index("joint_friction = EventTerm") < src.index("arm_link_mass = EventTerm")
+    assert src.index("joint_friction = EventTerm") < src.index("hand_payload = EventTerm")
 
 
 if __name__ == "__main__":

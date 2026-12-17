@@ -58,7 +58,12 @@ class SeriesElasticActuator(IdealPDActuator):
         u = lambda low, high: low + (high - low) * torch.rand(shape, device=dev)  # noqa: E731
         self.spring_k = u(*cfg.stiffness_range)    # N m/rad
         self.spring_c = u(*cfg.damping_range)      # N m s/rad
-        self.rotor_inertia = float(cfg.rotor_inertia)  # kg m^2
+        if cfg.rotor_inertia_range is not None:
+            self.rotor_inertia = u(*cfg.rotor_inertia_range)  # kg m^2 per env and joint
+            j_desc = f"U{tuple(cfg.rotor_inertia_range)}"
+        else:
+            self.rotor_inertia = float(cfg.rotor_inertia)     # kg m^2
+            j_desc = f"{self.rotor_inertia:g}"
         self.rigid = torch.rand(self._num_envs, device=dev) < cfg.rigid_prob
         # N m: the motor's limit as configured, before any per-env strength draw (mdp.randomize_actuator_scales); the
         # sim's own (effort_limit_sim, data.joint_effort_limits) is widened for the spring (motor_effort_limits)
@@ -67,7 +72,7 @@ class SeriesElasticActuator(IdealPDActuator):
         self.rotor_vel = torch.zeros(shape, device=dev)   # rad/s
         self.placed = torch.zeros(self._num_envs, dtype=torch.bool, device=dev)
         n_rigid = int(self.rigid.sum())
-        print(f"[INFO] Hip-roll series drive: J {self.rotor_inertia:g}, k U{tuple(cfg.stiffness_range)}, "
+        print(f"[INFO] Hip-roll series drive: J {j_desc}, k U{tuple(cfg.stiffness_range)}, "
               f"c U{tuple(cfg.damping_range)}, {SUBSTEPS} rotor steps per {cfg.physics_dt:g} s; "
               f"{n_rigid}/{self._num_envs} envs rigid")
 
@@ -140,7 +145,9 @@ class SeriesElasticActuatorCfg(IdealPDActuatorCfg):
     class_type: type = SeriesElasticActuator
 
     rotor_inertia: float = MISSING
-    """kg m^2: the rotor's inertia, on which the PD acts."""
+    """kg m^2: nominal rotor inertia (used when rotor_inertia_range is None)."""
+    rotor_inertia_range: tuple[float, float] | None = None
+    """kg m^2: per env and joint rotor inertia draw U(lo, hi); None uses rotor_inertia."""
     stiffness_range: tuple[float, float] = MISSING
     """N m/rad: the gear spring, drawn per env and joint at startup."""
     damping_range: tuple[float, float] = MISSING
@@ -153,17 +160,20 @@ class SeriesElasticActuatorCfg(IdealPDActuatorCfg):
 
 @configclass
 class HipRollDriveCfg:
-    """LocoManipMarlEnvCfg.hip_roll_drive: the hip rolls' series elasticity. Defaults: GOLEM's fit (J 0.08, k 2000,
-    c 10) inside the ranges, and 20% of the envs rigid so the policy holds up on either."""
+    """LocoManipMarlEnvCfg.hip_roll_drive: the hip rolls' series elasticity. Defaults bracket both GOLEM's
+    walking fit (J 0.08, k 2000, c 10) and the 2026-12-16 hung chirp/step rotor inertia (J ~ 0.131), with 20%
+    of envs rigid so the policy holds up on either."""
 
     enabled: bool = False
     """On: the hip rolls series-elastic. Off: rigid, the legs' actuator group unchanged."""
 
     rotor_inertia: float = 0.08
-    """kg m^2."""
-    stiffness_range: tuple[float, float] = (1500.0, 2600.0)
+    """kg m^2 (fallback when rotor_inertia_range is None)."""
+    rotor_inertia_range: tuple[float, float] | None = (0.07, 0.14)
+    """kg m^2, per env and joint (brackets 0.08 walking fit through 0.131 hung chirp fit)."""
+    stiffness_range: tuple[float, float] = (1200.0, 2600.0)
     """N m/rad, per env and joint."""
-    damping_range: tuple[float, float] = (5.0, 15.0)
+    damping_range: tuple[float, float] = (5.0, 20.0)
     """N m s/rad, per env and joint."""
     rigid_prob: float = 0.2
     """Each env's chance of rigid hip rolls."""
@@ -196,7 +206,9 @@ def with_hip_roll_drive(actuators: dict, drive: HipRollDriveCfg, physics_dt: flo
     actuators = dict(actuators)
     if HIP_ROLL_GROUP in actuators:
         actuators[HIP_ROLL_GROUP] = actuators[HIP_ROLL_GROUP].replace(
-            rotor_inertia=drive.rotor_inertia, stiffness_range=tuple(drive.stiffness_range),
+            rotor_inertia=drive.rotor_inertia,
+            rotor_inertia_range=(None if drive.rotor_inertia_range is None else tuple(drive.rotor_inertia_range)),
+            stiffness_range=tuple(drive.stiffness_range),
             damping_range=tuple(drive.damping_range), rigid_prob=drive.rigid_prob, physics_dt=physics_dt)
         return actuators
     legs = actuators[legs_group]
@@ -205,13 +217,18 @@ def with_hip_roll_drive(actuators: dict, drive: HipRollDriveCfg, physics_dt: flo
         raise ValueError(f"hip_roll_drive: {missing} are not named in the {legs_group!r} actuator group "
                          f"({legs.joint_names_expr})")
     legs_joints = [j for j in legs.joint_names_expr if j not in HIP_ROLL_JOINTS]
-    actuators[legs_group] = legs.replace(joint_names_expr=legs_joints)
+    actuators[legs_group] = legs.replace(
+        joint_names_expr=legs_joints,
+        armature=_for_joints(legs.armature, legs_joints),
+    )
     own = lambda value: _for_joints(value, HIP_ROLL_JOINTS)  # noqa: E731
     actuators[HIP_ROLL_GROUP] = SeriesElasticActuatorCfg(
         joint_names_expr=list(HIP_ROLL_JOINTS), effort_limit=own(legs.effort_limit),
         effort_limit_sim=SPRING_EFFORT_LIMIT_SIM, velocity_limit=own(legs.velocity_limit),
         velocity_limit_sim=own(legs.velocity_limit_sim), stiffness=own(legs.stiffness), damping=own(legs.damping),
-        armature=own(legs.armature), rotor_inertia=drive.rotor_inertia, stiffness_range=tuple(drive.stiffness_range),
+        armature=own(legs.armature), rotor_inertia=drive.rotor_inertia,
+        rotor_inertia_range=(None if drive.rotor_inertia_range is None else tuple(drive.rotor_inertia_range)),
+        stiffness_range=tuple(drive.stiffness_range),
         damping_range=tuple(drive.damping_range), rigid_prob=drive.rigid_prob, physics_dt=physics_dt)
     return actuators
 
@@ -225,7 +242,11 @@ def without_hip_roll_drive(actuators: dict, legs_group: str = "legs") -> dict:
     hip = actuators.pop(HIP_ROLL_GROUP)
     legs = actuators[legs_group]
     joints = sorted(list(legs.joint_names_expr) + list(hip.joint_names_expr), key=LOWER_JOINT_NAMES.index)
-    actuators[legs_group] = legs.replace(joint_names_expr=joints)
+    if isinstance(legs.armature, dict) and isinstance(hip.armature, dict):
+        merged_armature = {**legs.armature, **hip.armature}
+        actuators[legs_group] = legs.replace(joint_names_expr=joints, armature=merged_armature)
+    else:
+        actuators[legs_group] = legs.replace(joint_names_expr=joints)
     return actuators
 
 

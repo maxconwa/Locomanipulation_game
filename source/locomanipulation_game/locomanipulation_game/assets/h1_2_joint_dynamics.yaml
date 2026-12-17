@@ -1,0 +1,250 @@
+# The H1-2's per-joint passive dynamics, actuator/bus properties, and domain-randomization ranges.
+# Single source of truth for MJCF joint dynamics (armature, damping, frictionloss), gripper
+# gravcomp, Isaac actuator armatures, and LMG friction/SEA DR brackets.
+#
+# apply_joint_dynamics.py writes armature, damping, frictionloss into mujoco_assets/h1_2_magpie.xml
+# and mujoco_assets/h1_2_handless.xml, sets gravcomp="0" on the Magpie gripper bodies, and reruns
+# robosuite_assets/build_assets.py so robosuite_assets/ stays in sync.
+#
+# Measured on the real H1-2 (2026-12-16 SysID, 82 bags, GOLEM main core_ws/src/golem_sys_id/bags/0216_*).
+# Supersedes the 2026-12-15 mode-0 brake coast-downs (PRs #99-#103).
+# Full report: GOLEM core_ws/src/golem_sys_id/reports/2026-12-17_sim_to_real.md.
+
+robot: h1_2
+date_measured: '2026-12-16'
+dataset: 'GOLEM core_ws/src/golem_sys_id/bags/0216_* (82 bags, mode-1 zero-torque & single-joint steps/sweeps/chirps)'
+report: 'GOLEM core_ws/src/golem_sys_id/reports/2026-12-17_sim_to_real.md'
+
+gripper:
+  # Real Magpie grippers are NOT gravity-compensated (gravcomp="1" made both hands weightless in MJCF).
+  # Disabling gravcomp + applying measured joint dynamics cut engage-replay wrist RMSE 2.8-3.8x.
+  gravcomp: 0
+
+sensors:
+  imu_feet_calibration_deg:
+    roll_deg: 1.29
+    roll_ci_5_95: [1.22, 1.30]
+    pitch_deg: -1.53
+    pitch_ci_5_95: [-1.56, -1.47]
+    source: '0216_imucal_{A1,B1,A2,B2} (180-deg yaw pair cancels -0.34 deg floor pitch)'
+  ls_dq_lowpass_butter2_hz:
+    # 2nd-order Butterworth on rt/lowstate dq for slots (0, 1, 2, 3, 6, 7, 8, 9, 12)
+    nominal_hz: 20.0
+    measured_range_hz: [19.0, 20.6]
+    group_delay_ms: 11.5
+    slots: [0, 1, 2, 3, 6, 7, 8, 9, 12]
+  bus_update_rates_hz:
+    # Slots 0-12 update at ~475 Hz (4-6 ms cmd->tau_est); slots 13-26 update at ~235 Hz (8-10 ms).
+    legs_and_torso_slots_0_to_12: 475.0
+    arms_and_wrists_slots_13_to_26: 235.0
+    cmd_to_tau_est_delay_ms:
+      legs_and_torso: [4.0, 6.0]
+      arms_and_wrists: [8.0, 10.0]
+
+hip_roll_sea:
+  # Slots 2, 8 behave as a series-elastic drive (encoder on rotor).
+  # Static standing (engage2 replay) stays matched to k=2000 N*m/rad (0.0075 rad sag vs 0.035 rad at k=525);
+  # hung 1-25 Hz chirps & steps yield lower dynamic stiffness (k~526) and higher rotor J~0.131 kg*m^2.
+  # Keep static k=2000 in h12_drive.py pending loaded-stance SysID, and randomize J in U(0.07, 0.14).
+  slots: [2, 8]
+  nominal_sim:
+    J_kg_m2: 0.08
+    k_nm_rad: 2000.0
+    c_nms_rad: 10.0
+    b_link_nms_rad: 10.0
+    delay_steps_500hz: 2
+  hung_chirp_step_fit:
+    J_kg_m2: 0.131
+    J_ci_5_95: [0.098, 0.144]
+    k_nm_rad: 526.0
+    k_ci_5_95: [418.0, 712.0]
+    c_nms_rad: 8.5
+    b_link_nms_rad: 15.2
+    delay_ms: 8.5
+  dr_ranges:
+    J_kg_m2: [0.07, 0.14]
+    k_nm_rad: [1200.0, 2600.0]
+    c_nms_rad: [5.0, 20.0]
+
+# Domain randomization brackets covering the 2026-12-16 measured mode-1 values (plus margin).
+dr_ranges:
+  frictionloss_nm:
+    hip_knee: [0.8, 2.5]
+    ankle: [0.4, 1.3]
+    torso: [0.2, 1.0]
+    shoulder_elbow: [0.5, 1.8]
+    shoulder_yaw: [0.05, 0.4]
+    wrist: [0.05, 0.35]
+  damping_nms_rad:
+    hip_yaw: [0.0, 0.8]
+    hip_pitch_knee: [0.5, 3.0]
+    ankle: [0.0, 0.6]
+    torso: [1.5, 5.0]
+    shoulder_elbow: [0.3, 3.5]
+    wrist: [0.0, 0.35]
+
+# Per-joint nominal dynamics in Unitree motor order (slots 0-26).
+# Units: armature [kg*m^2], damping [N*m*s/rad], frictionloss [N*m].
+joints:
+  left_hip_yaw_joint:
+    slot: 0
+    armature: 0.032
+    damping: 0.05
+    frictionloss: 1.73
+    source: '2026-12-16 sweeps (c=1.73) & steps (I_arm in [0.007, 0.057], b in [0, 0.08])'
+  left_hip_pitch_joint:
+    slot: 1
+    armature: 0.04
+    damping: 2.0
+    frictionloss: 1.58
+    source: '2026-12-16 sweeps (c=1.58); armature/b conservative (hung step confounded by gantry harness)'
+  left_hip_roll_joint:
+    slot: 2
+    armature: 0.01
+    damping: 10.0
+    frictionloss: 1.40
+    source: '2026-12-16 sweeps (c=1.40); link-side armature & damping=10 matched to hip_roll SEA (h12_drive.py)'
+  left_knee_joint:
+    slot: 3
+    armature: 0.053
+    damping: 1.48
+    frictionloss: 2.06
+    source: '2026-12-16 sweeps (c=2.06) & steps (I_arm in [0.005, 0.102], b=1.48 [0.78, 2.09])'
+  left_ankle_pitch_joint:
+    slot: 4
+    armature: 0.058
+    damping: 0.05
+    frictionloss: 0.91
+    source: '2026-12-16 steps (linkage-reflected armature=0.0581, b=0.0, c=0.909)'
+  left_ankle_roll_joint:
+    slot: 5
+    armature: 0.063
+    damping: 0.05
+    frictionloss: 1.04
+    source: '2026-12-16 steps (linkage-reflected armature=0.0630, b=0.0, c=1.042)'
+  right_hip_yaw_joint:
+    slot: 6
+    armature: 0.026
+    damping: 0.05
+    frictionloss: 1.44
+    source: '2026-12-16 sweeps (c=1.44) & steps (I_arm in [0.0, 0.052], b in [0, 0.09])'
+  right_hip_pitch_joint:
+    slot: 7
+    armature: 0.04
+    damping: 2.0
+    frictionloss: 1.50
+    source: '2026-12-16 sweeps (c=1.50); armature/b conservative (hung step confounded by gantry harness)'
+  right_hip_roll_joint:
+    slot: 8
+    armature: 0.01
+    damping: 10.0
+    frictionloss: 1.67
+    source: '2026-12-16 sweeps (c=1.67); link-side armature & damping=10 matched to hip_roll SEA (h12_drive.py)'
+  right_knee_joint:
+    slot: 9
+    armature: 0.050
+    damping: 1.23
+    frictionloss: 2.19
+    source: '2026-12-16 sweeps (c=2.19) & steps (I_arm in [0.002, 0.098], b=1.23 [0.76, 1.91])'
+  right_ankle_pitch_joint:
+    slot: 10
+    armature: 0.064
+    damping: 0.05
+    frictionloss: 0.76
+    source: '2026-12-16 steps (linkage-reflected armature=0.0639, b in [0, 0.32], c=0.763)'
+  right_ankle_roll_joint:
+    slot: 11
+    armature: 0.054
+    damping: 0.05
+    frictionloss: 0.86
+    source: '2026-12-16 steps (linkage-reflected armature=0.0539, b=0.02 [0, 0.10], c=0.864)'
+  torso_joint:
+    slot: 12
+    armature: 0.04
+    damping: 3.54
+    frictionloss: 0.50
+    source: '2026-12-16 steps (b=3.54 [3.42, 3.87], c=0.50); armature conservative (gantry recoil)'
+  left_shoulder_pitch_joint:
+    slot: 13
+    armature: 0.03
+    damping: 2.80
+    frictionloss: 0.86
+    source: '2026-12-16 sweeps (c=0.86) & steps (b=2.80 [2.70, 2.89]); armature conservative'
+  left_shoulder_roll_joint:
+    slot: 14
+    armature: 0.03
+    damping: 1.43
+    frictionloss: 1.19
+    source: '2026-12-16 sweeps (c=1.19) & steps (b=1.43 [0.0, 2.64]); armature conservative'
+  left_shoulder_yaw_joint:
+    slot: 15
+    armature: 0.01
+    damping: 1.28
+    frictionloss: 0.06
+    source: '2026-12-16 steps (b=1.28 [1.19, 1.59], c=0.06); armature conservative'
+  left_elbow_joint:
+    slot: 16
+    armature: 0.018
+    damping: 0.50
+    frictionloss: 1.47
+    source: '2026-12-16 sweeps (c=1.47) & steps (armature=0.0183 [0.016, 0.021], b=0.50 [0.33, 0.70])'
+  left_wrist_roll_joint:
+    slot: 17
+    armature: 0.0045
+    damping: 0.05
+    frictionloss: 0.21
+    source: '2026-12-16 wrist steps (armature=0.0045, b=0.0, c=0.209)'
+  left_wrist_pitch_joint:
+    slot: 18
+    armature: 0.003
+    damping: 0.26
+    frictionloss: 0.05
+    source: '2026-12-16 wrist steps (b=0.262, c in [0.0, 0.05]; total I < URDF, gripper inertia overestimated)'
+  left_wrist_yaw_joint:
+    slot: 19
+    armature: 0.0075
+    damping: 0.05
+    frictionloss: 0.28
+    source: '2026-12-16 wrist steps (armature=0.0075, b in [0, 0.13], c=0.281)'
+  right_shoulder_pitch_joint:
+    slot: 20
+    armature: 0.03
+    damping: 3.00
+    frictionloss: 0.81
+    source: '2026-12-16 sweeps (c=0.81) & steps (b=3.00 [2.76, 3.09]); armature conservative'
+  right_shoulder_roll_joint:
+    slot: 21
+    armature: 0.03
+    damping: 2.69
+    frictionloss: 1.16
+    source: '2026-12-16 sweeps (c=1.16) & steps (b=2.69 [1.10, 3.01]); armature conservative'
+  right_shoulder_yaw_joint:
+    slot: 22
+    armature: 0.01
+    damping: 1.20
+    frictionloss: 0.14
+    source: '2026-12-16 steps (b=1.20 [1.04, 1.57], c=0.14); armature conservative'
+  right_elbow_joint:
+    slot: 23
+    armature: 0.025
+    damping: 0.70
+    frictionloss: 1.04
+    source: '2026-12-16 sweeps (c=1.04) & steps (armature=0.0247 [0.022, 0.027], b=0.70 [0.47, 1.09])'
+  right_wrist_roll_joint:
+    slot: 24
+    armature: 0.0054
+    damping: 0.05
+    frictionloss: 0.24
+    source: '2026-12-16 wrist steps (armature=0.0054, b=0.0, c=0.238)'
+  right_wrist_pitch_joint:
+    slot: 25
+    armature: 0.003
+    damping: 0.18
+    frictionloss: 0.15
+    source: '2026-12-16 wrist steps (b=0.184, c=0.151; total I < URDF, gripper inertia overestimated)'
+  right_wrist_yaw_joint:
+    slot: 26
+    armature: 0.0061
+    damping: 0.16
+    frictionloss: 0.12
+    source: '2026-12-16 wrist steps (armature=0.0061, b=0.155, c=0.118)'

@@ -78,6 +78,7 @@ def _asset_module(name: str):
 
 
 HL = _asset_module("h1_2_limits.py")           # GolemSysID's measured joint stops and the e-stop / clip rule on them
+HD = _asset_module("h1_2_dynamics.py")         # 2026-12-16 measured per-joint dynamics, armatures, and gripper gravcomp
 
 
 def arm_kinematics(assets: Path = C.DEFAULT_ASSETS, torso_q: float = 0.0):
@@ -218,7 +219,10 @@ class GyroLowpass:
 # (~12 ms late; the ankles and arms unfiltered): the training env's JOINT_VEL_LOWPASS_HZ / _JOINTS
 # (locomanip_marl_env_cfg.py), which an export records as joint_vel_lowpass. stress_mujoco's hw condition applies it.
 DRIVE_LINK_ARMATURE = 0.01  # kg m^2: a drive joint's link's own armature (GOLEM h12_drive.LINK_ARMATURE)
-ROBOT_JOINT_VEL_LOWPASS = {"cutoff_hz": 21.0, "joints": [".*_hip_(yaw|pitch|roll)_joint", ".*_knee_joint", "torso_joint"]}
+ROBOT_JOINT_VEL_LOWPASS = {
+    "cutoff_hz": HD.load_velocity_lowpass_hz(),
+    "joints": [".*_hip_(yaw|pitch|roll)_joint", ".*_knee_joint", "torso_joint"],
+}
 
 
 def default_reward_share(settings: dict) -> dict:
@@ -243,7 +247,9 @@ class MarlMujoco:
                  model: mujoco.MjModel | None = None, pinned: bool = False, arms_hold_zero: bool = False,
                  whole_drives: tuple[str, ...] = ("legs", "arms"), drive: dict | None = None,
                  obs_delay_ms: float = 0.0,
-                 measured_limits: bool = True):
+                 measured_limits: bool = True,
+                 measured_dynamics: bool = True,
+                 contact_model: str = "default"):
         # model: the CL_Assets MJCF compiled with changes that leave the robot's joints untouched; default as it is.
         # pinned: the pelvis held still where each reset leaves it, upright (LocoManip-ArmsOnly-v0's fix_root_link), by
         # a weld (with_pelvis_weld; a model passed in needs it, pinned_model).
@@ -346,12 +352,28 @@ class MarlMujoco:
         if (self.act_id < 0).any():
             raise RuntimeError("MJCF lacks a motor for some joint")
         if physics == "isaac":
-            # the training plant's joint dynamics: no passive damping or friction, armature 0.01 (h1_2.py)
+            # the training plant's joint dynamics: no passive damping or friction, per-joint armatures from h1_2_dynamics.py
+            armatures = HD.load_armatures() if measured_dynamics else {}
             for n in ALL_NAMES:
                 a = m.jnt_dofadr[jid[n]]
-                m.dof_damping[a], m.dof_armature[a], m.dof_frictionloss[a] = 0.0, 0.01, 0.0
-            # and the grippers' weight: the MJCF gives them gravcomp 1, Isaac's USD 9 x 0.05 kg per gripper
-            m.body_gravcomp[:] = 0.0
+                m.dof_damping[a], m.dof_armature[a], m.dof_frictionloss[a] = 0.0, armatures.get(n, 0.01), 0.0
+            # real Magpie grippers are not gravity-compensated
+            m.body_gravcomp[:] = float(HD.load_gripper_gravcomp())
+        elif measured_dynamics:
+            # 2026-12-16 measured per-joint dynamics + gravcomp=0 (overrides older CL_Assets checkouts too)
+            dyn = HD.load_dynamics()
+            for n in ALL_NAMES:
+                a = m.jnt_dofadr[jid[n]]
+                m.dof_armature[a] = dyn[n]["armature"]
+                m.dof_damping[a] = dyn[n]["damping"]
+                m.dof_frictionloss[a] = dyn[n]["frictionloss"]
+            m.body_gravcomp[:] = float(HD.load_gripper_gravcomp())
+        if contact_model == "elliptic":
+            # Match lmg_sim's elliptic friction cone + impratio 20 (reduces standing foot micro-creep)
+            m.opt.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
+            m.opt.impratio = 20.0
+        elif contact_model != "default":
+            raise ValueError(f"unknown contact_model {contact_model!r}; expected 'default' or 'elliptic'")
         self.physics = physics
         self.drive = SeriesDrive(ALL_NAMES, drive) if drive else None
         if self.drive is not None:

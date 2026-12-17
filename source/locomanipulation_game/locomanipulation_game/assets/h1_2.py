@@ -12,6 +12,8 @@ import isaaclab.sim as sim_utils
 from isaaclab.actuators import IdealPDActuatorCfg, ImplicitActuatorCfg
 from isaaclab.assets import ArticulationCfg
 
+from .h1_2_dynamics import load_armatures
+
 # repo_root/source/locomanipulation_game/locomanipulation_game/assets/h1_2.py
 REPO_ROOT = Path(__file__).resolve().parents[4]
 CL_ASSETS_DIR = Path(os.environ.get("CL_ASSETS_DIR", REPO_ROOT / "third_party" / "CL_Assets"))
@@ -119,12 +121,18 @@ _INIT_STATE = ArticulationCfg.InitialStateCfg(
 )
 
 
-def _pd(joint_names_expr, effort, velocity, stiffness, damping) -> IdealPDActuatorCfg:
+_MEASURED_ARMATURES = load_armatures()
+
+
+def _pd(joint_names_expr, effort, velocity, stiffness, damping, armature=None) -> IdealPDActuatorCfg:
     """Explicit PD: the torque kp (target - q) - kd qd computed at every physics step and clipped at the effort limit
-    (the robot's motor PD, not PhysX's implicit drive)."""
+    (the robot's motor PD, not PhysX's implicit drive). Uses measured per-joint armatures from h1_2_joint_dynamics.yaml
+    by default (ankles ~0.06, knees ~0.05, hips/torso ~0.03-0.04, elbows ~0.02, wrists 0.003-0.0075)."""
+    if armature is None:
+        armature = {j: _MEASURED_ARMATURES.get(j, 0.01) for j in joint_names_expr}
     return IdealPDActuatorCfg(joint_names_expr=joint_names_expr, effort_limit=effort, effort_limit_sim=effort,
                               velocity_limit=velocity, velocity_limit_sim=velocity, stiffness=stiffness,
-                              damping=damping, armature=0.01)
+                              damping=damping, armature=armature)
 
 
 # Torque-matched RL PD gains (stiffness Nm/rad, damping Nm s/rad), tuned from Unitree sport mode's /lowcmd via a
