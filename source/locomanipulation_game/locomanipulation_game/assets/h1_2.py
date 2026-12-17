@@ -137,10 +137,10 @@ def _pd(joint_names_expr, effort, velocity, stiffness, damping) -> IdealPDActuat
 _ACTUATORS = {
     "legs": _pd(LOWER_JOINT_NAMES[:4] + LOWER_JOINT_NAMES[6:10],
                 {".*_hip_.*_joint": 200.0, ".*_knee_joint": 300.0}, {".*_hip_.*_joint": 23.0, ".*_knee_joint": 14.0},
-                {".*_hip_.*_joint": 200.0, ".*_knee_joint": 300.0}, {".*_hip_.*_joint": 5.5, ".*_knee_joint": 7.5}),
+                {".*_hip_.*_joint": 200.0, ".*_knee_joint": 300.0}, {".*_hip_.*_joint": 6.2, ".*_knee_joint": 8.5}),
     "feet": _pd(ANKLE_JOINT_NAMES, {".*_ankle_pitch_joint": 60.0, ".*_ankle_roll_joint": 40.0}, 9.0,
                 {".*_ankle_pitch_joint": 60.0, ".*_ankle_roll_joint": 40.0},
-                {".*_ankle_pitch_joint": 1.8, ".*_ankle_roll_joint": 0.4}),
+                {".*_ankle_pitch_joint": 2.0, ".*_ankle_roll_joint": 0.8}),
     # torso kp 500, not sport mode's 600: golem_safety's kp_max is 500, so the robot runs it at 500 anyway
     "torso": _pd([TORSO_JOINT_NAME], 200.0, 23.0, {"torso_joint": 500.0}, {"torso_joint": 6.0}),
     "arms": _pd(ARM_JOINT_NAMES,
@@ -150,7 +150,7 @@ _ACTUATORS = {
                  ".*_elbow_joint": 20.0, ".*_wrist_.*_joint": 31.4},
                 {".*_shoulder_pitch_joint": 160.0, ".*_shoulder_roll_joint": 160.0, ".*_shoulder_yaw_joint": 80.0,
                  ".*_elbow_joint": 80.0, ".*_wrist_.*_joint": 20.0},
-                {".*_shoulder_pitch_joint": 4.5, ".*_shoulder_roll_joint": 4.5, ".*_shoulder_yaw_joint": 2.0,
+                {".*_shoulder_pitch_joint": 6.0, ".*_shoulder_roll_joint": 6.0, ".*_shoulder_yaw_joint": 2.0,
                  ".*_elbow_joint": 2.0, ".*_wrist_.*_joint": 1.0}),  # wrist kd 1.0, not 0.5: suspected of the arms' pre-pose shake
     # Locked open by stiff implicit drives, which hold each hinge at default in place of the missing linkage
     # constraint (an explicit PD at 2 ms would not hold them stably).
