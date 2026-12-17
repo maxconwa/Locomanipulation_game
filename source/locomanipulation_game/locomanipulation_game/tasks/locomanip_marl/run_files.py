@@ -98,6 +98,7 @@ def evaluation_cfgs(env_cfg, agent_cfg: dict, checkpoint: str, run_dir: str):
     env_cfg.training = False
     run_imu(env_cfg, run_dir)
     run_joint_vel_lowpass(env_cfg, run_dir)
+    run_leg_action_lowpass(env_cfg, run_dir)
     env_cfg.state_checkpoint_path = state_checkpoint_for(checkpoint)
     agent_cfg["trainer"]["close_environment_at_exit"] = False
     agent_cfg["agent"]["experiment"]["write_interval"] = 0
@@ -156,6 +157,21 @@ def run_joint_vel_lowpass(env_cfg, run_dir: str) -> None:
     env_cfg.joint_vel_lowpass_hz = hz
     if saved.get("joint_vel_lowpass_joints"):
         env_cfg.joint_vel_lowpass_joints = list(saved["joint_vel_lowpass_joints"])
+
+
+def run_leg_action_lowpass(env_cfg, run_dir: str) -> None:
+    """Give env_cfg the leg target low-pass cutoff the run trained with (<run>/params/env.yaml
+    actions.joint_pos.target_lowpass_hz; runs before 2026-12-17 had none and sent leg targets unfiltered)."""
+    saved = read_run_env(run_dir)
+    actions = getattr(env_cfg, "actions", None)
+    legs_cfg = getattr(actions, "joint_pos", None) if actions is not None else None
+    if saved is None or legs_cfg is None or not hasattr(legs_cfg, "target_lowpass_hz"):
+        return
+    saved_legs = (saved.get("actions") or {}).get("joint_pos") or {}
+    hz = float(saved_legs.get("target_lowpass_hz") or 0.0)
+    if hz != legs_cfg.target_lowpass_hz:
+        print(f"[INFO] leg target low-pass as the run trained: {hz:g} Hz")
+    legs_cfg.target_lowpass_hz = hz
 
 
 def env_override_keys(overrides: list[str]) -> list[str]:
