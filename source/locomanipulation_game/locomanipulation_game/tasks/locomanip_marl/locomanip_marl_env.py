@@ -13,8 +13,9 @@ them onto the per-agent dicts:
                   extras["reward_share"]
     dones:        one TerminationManager, shared (one body, one episode)
 
-Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms stay at rest until
-the legs follow their commands (cfg.warm_start_*, _update_warm_start); then the arm goals start. GolemEstopMonitor
+Each episode's length is drawn at its reset (cfg.episode_length_range_s). While training, the arms follow their
+goals on the base controller alone until the legs follow their commands (cfg.warm_start_*, _update_warm_start); then
+the arms' residual and the legs' share ramp in and the goal curriculum starts. GolemEstopMonitor
 (golem_safety.py) checks GOLEM's e-stops after every physics substep; trips are logged and charged, never end an
 episode.
 """

@@ -33,10 +33,12 @@ package.
   lambda_i ~ U[0, 1] per episode, observed; a two-head critic per agent (`recurrent.py`). The arms' task terms are
   per-wrist position kernels (25, 10, 5, 2, 0.5 and 0.2 cm), two rotation kernels, a capped linear position term and
   the goal bonus. The legs' share is 0 through the warm start and ramps in with the arm goals.
-- **Warm start.** Training starts with the arms at rest until the legs follow their commands (linear error <= 0.15
+- **Warm start.** Training starts with the arms following their goals on the base controller alone (no residual,
+  the goal curriculum at its first level) until the legs follow their commands (linear error <= 0.15
   m/s, angular error <= 0.15 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
-  arm goals and the arms' residual ramp in over 20k steps. `<run>/warm_start_gate.yaml` changes the thresholds without
-  a restart; TensorBoard shows the metrics under `Metrics/sport/`.
+  arms' residual and the legs' share of the arms' reward ramp in over 20k steps and the goal curriculum starts.
+  `<run>/warm_start_gate.yaml` changes the thresholds without a restart; TensorBoard shows the metrics under
+  `Metrics/sport/`.
 - **Simulation.** 4096 envs on flat ground, 500 Hz physics, 100 Hz policies, an explicit PD at the built-in
   controller's gains, 0-20 ms of action delay, episodes of 90-300 s. Randomized: friction, torso mass, motor gains and
   strength, encoder offsets, the IMU's bias, lag and noise; a third of the episodes start from the robot's pre-pose,
