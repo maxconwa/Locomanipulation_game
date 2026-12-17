@@ -1,33 +1,46 @@
-"""The wrists' passive joint friction (LocoManipMarlEnvCfg.wrist_coulomb_decel / wrist_viscous_rate): GolemSysID's
-measured per-joint decelerations turned into the sim's torques through the sim's own inertia, and the per-env draw.
+"""Per-joint passive Coulomb & viscous friction (LocoManipMarlEnvCfg.joint_coulomb_nm / joint_viscous_nms).
 
-GolemSysID (5070, 2026-12-15) fitted the real wrists' motors-off coast-downs from ~0.8 rad/s (stops in 0.04-0.06 s, a
-near-linear decay) and powered tracking as a Coulomb deceleration A (rad/s^2) plus a viscous rate B (1/s) per joint:
-torques A x I and B x I for the joint's inertia I. The fit measures accelerations, not torques, so the torques are set
-with the plant's own nominal I (the articulation's joint-space inertia at the default pose with the URDF's masses, plus
-the armature), which keeps the sim's bare-gripper coast-down at the real one's whatever the model's inertia. The real
-coasts were measured with the bare grippers, so the torques are the motor's: drawn before the arm link mass and hand
-payload draws, which add inertia, not friction.
+Measured on the real H1-2 on 2026-12-16 (82 bags, mode-1 zero-torque gravity-canceling sweeps and single-joint step
+output-error fits; CL_Assets robots/h1_2/joint_dynamics.yaml, mirrored in assets/h1_2_joint_dynamics.yaml).
+Supersedes the invalid 2026-12-15 mode-0 brake coast-downs (which measured the motor driver's mode-0 brake).
 
-Plain torch, no Isaac Lab (evals/common/test_wrist_friction.py); mdp.wrist_friction_from_decel writes it.
+Hip-roll passive link viscous damping is set to 0.0 in Isaac training because SeriesElasticActuator already models
+the gear damper c ~ U(5, 20) N m s/rad; Coulomb friction (1.40 / 1.67 N m) is kept on all 27 joints.
+
+Plain torch + PyYAML, no Isaac Lab (evals/common/test_wrist_friction.py); mdp.joint_friction_from_measured writes it.
 """
 
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+
 import torch
 
-# rad/s^2: each wrist joint's Coulomb deceleration (GolemSysID's coast-down fit)
-WRIST_COULOMB_DECEL = {
-    "left_wrist_roll_joint": 18.8, "left_wrist_pitch_joint": 18.9, "left_wrist_yaw_joint": 23.4,
-    "right_wrist_roll_joint": 27.0, "right_wrist_pitch_joint": 9.8, "right_wrist_yaw_joint": 9.7}
-# 1/s: each wrist joint's passive viscous rate (GolemSysID's powered fit), on top of the motor's kd
-WRIST_VISCOUS_RATE = {
-    "left_wrist_roll_joint": 5.0, "left_wrist_pitch_joint": 6.4, "left_wrist_yaw_joint": 0.5,
-    "right_wrist_roll_joint": 2.4, "right_wrist_pitch_joint": 13.4, "right_wrist_yaw_joint": 9.5}
+
+def _load_dynamics_module():
+    path = Path(__file__).resolve().parents[3] / "assets" / "h1_2_dynamics.py"
+    spec = importlib.util.spec_from_file_location("locomanip_h1_2_dynamics", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def friction_scale_draw(num_envs: int, num_joints: int, scale_range: tuple[float, float] | None,
-                        generator: torch.Generator | None = None, device="cpu") -> torch.Tensor:
+_DYN = _load_dynamics_module()
+
+# N m and N m s/rad per body joint (27 joints, Unitree motor order) from 2026-12-16 mode-1 SysID.
+JOINT_COULOMB_NM, JOINT_VISCOUS_NMS = _DYN.load_friction(zero_hip_roll_viscous=True)
+# Per-env multiplicative scale range U(0.5, 1.5) bracketing the measured values and DR intervals.
+JOINT_FRICTION_SCALE_RANGE = (0.5, 1.5)
+
+
+def friction_scale_draw(
+    num_envs: int,
+    num_joints: int,
+    scale_range: tuple[float, float] | None,
+    generator: torch.Generator | None = None,
+    device="cpu",
+) -> torch.Tensor:
     """(num_envs, num_joints): U(scale_range) per env and joint, or ones when scale_range is None."""
     if scale_range is None:
         return torch.ones(num_envs, num_joints, device=device)
@@ -37,10 +50,31 @@ def friction_scale_draw(num_envs: int, num_joints: int, scale_range: tuple[float
     return low + (high - low) * torch.rand(num_envs, num_joints, generator=generator, device=device)
 
 
-def wrist_friction_values(inertia: torch.Tensor, decel: torch.Tensor, rate: torch.Tensor,
-                          scale: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    """(Coulomb torque, viscous coefficient), each (num_envs, num_joints): decel x inertia (x scale) in N m, and
-    rate x inertia in N m s/rad, for inertia (num_envs, num_joints) kg m^2 and decel / rate (num_joints,)."""
+def joint_friction_values(
+    coulomb: torch.Tensor,
+    viscous: torch.Tensor,
+    coulomb_scale: torch.Tensor | None = None,
+    viscous_scale: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """(Coulomb N m, viscous N m s/rad), each (num_envs, num_joints), scaled per env and joint."""
+    c = coulomb.unsqueeze(0) if coulomb.ndim == 1 else coulomb
+    v = viscous.unsqueeze(0) if viscous.ndim == 1 else viscous
+    if coulomb_scale is not None:
+        c = c * coulomb_scale.to(c)
+    if viscous_scale is not None:
+        v = v * viscous_scale.to(v)
+    elif coulomb_scale is not None and v.shape[0] == 1 and coulomb_scale.shape[0] > 1:
+        v = v.expand(coulomb_scale.shape[0], -1).clone()
+    return c, v
+
+
+def wrist_friction_values(
+    inertia: torch.Tensor,
+    decel: torch.Tensor,
+    rate: torch.Tensor,
+    scale: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Legacy helper: (decel * inertia * scale, rate * inertia)."""
     friction = inertia * decel.to(inertia)
     if scale is not None:
         friction = friction * scale.to(inertia)

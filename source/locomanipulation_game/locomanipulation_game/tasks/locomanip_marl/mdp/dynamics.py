@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from isaaclab.actuators import IdealPDActuator
 from isaaclab.managers import SceneEntityCfg
 
-from .joint_friction import friction_scale_draw, wrist_friction_values
+from .joint_friction import friction_scale_draw, joint_friction_values, wrist_friction_values
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -51,6 +51,45 @@ def randomize_actuator_scales(
         act.damping[ids] = kd[ids] * gain * strength
         act.effort_limit[ids] = limit[ids] * strength
 
+
+
+def joint_friction_from_measured(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor | None,
+    coulomb_nm: dict[str, float],
+    viscous_nms: dict[str, float],
+    scale_range: tuple[float, float] | None,
+    asset_name: str = "robot",
+):
+    """Startup event: per env and named joint, write measured mode-1 Coulomb (N m) and viscous (N m s/rad) friction
+    scaled independently by U(scale_range) directly into PhysX (Isaac Sim 5 effort units).
+
+    Records env.joint_friction for all named joints, and also slices the 6 wrist joints into env.wrist_friction so
+    world-model xi logging (wm/xi.py) stays compatible.
+    """
+    robot = env.scene[asset_name]
+    ids = (torch.arange(env.num_envs, device=env.device) if env_ids is None
+           else torch.as_tensor(env_ids, device=env.device))
+    names = list(coulomb_nm)
+    joint_ids = robot.find_joints(names, preserve_order=True)[0]
+    c_scale = friction_scale_draw(len(ids), len(names), scale_range, device=env.device)
+    v_scale = friction_scale_draw(len(ids), len(names), scale_range, device=env.device)
+    c_nom = torch.tensor([float(coulomb_nm[n]) for n in names], device=env.device)
+    v_nom = torch.tensor([float(viscous_nms.get(n, 0.0)) for n in names], device=env.device)
+    friction, viscous = joint_friction_values(c_nom, v_nom, c_scale, v_scale)
+    robot.write_joint_friction_coefficient_to_sim(
+        joint_friction_coeff=friction, joint_dynamic_friction_coeff=friction, joint_viscous_friction_coeff=viscous,
+        joint_ids=torch.as_tensor(joint_ids, device=env.device), env_ids=ids)
+    env.joint_friction = {"names": names, "friction": friction, "viscous": viscous}
+    wrist_idx = [i for i, n in enumerate(names) if "_wrist_" in n]
+    if wrist_idx:
+        env.wrist_friction = {
+            "names": [names[i] for i in wrist_idx],
+            "friction": friction[:, wrist_idx],
+            "viscous": viscous[:, wrist_idx],
+        }
+    print(f"[INFO] Measured joint friction ({len(names)} joints, scale {scale_range}): "
+          f"mean Coulomb {friction.mean():.3f} N m, mean viscous {viscous.mean():.3f} N m s/rad")
 
 
 def wrist_friction_from_decel(env: ManagerBasedEnv, env_ids: torch.Tensor | None, decel: dict[str, float],
