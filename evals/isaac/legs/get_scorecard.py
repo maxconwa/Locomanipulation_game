@@ -14,7 +14,7 @@ trained in (those whose key the current cfg no longer has are dropped, and liste
 The commands: the scripted segments (evals/common/legs_scorecard.py program()), or with --training_commands
 --segments_per_env commands per env drawn as training draws them (sampled_program() on the env's
 commands.base_velocity: its share of stands, its walks along x, along y, turns in place and uniform draws, its
-durations and its stops after a walk). The second, with the arms at rest, is the paper's locomotion evaluation: the
+durations). The second, with the arms at rest, is the paper's locomotion evaluation: the
 linear and angular velocity error against the command the policy sees, and the fall rate.
 
 The arms: without --arms_checkpoint every arm joint is held at 0 rad, the rest pose (the arm action's hold_zero: no
@@ -240,7 +240,7 @@ def main(env_cfg, agent_cfg: dict):
                 print(f"[INFO] step {k}/{T}: {int((fell_at < T).sum())} fallen")
 
     res = L.compute(cmds, kinds, {k: rec[k] for k in ("vel", "q", "rp", "foot_z", "contact")}, fell_at, dt,
-                    base.cfg.gait_period, estop, command_tau=vel_cfg.command_filter_tau)
+                    base.cfg.gait_period, estop)
     if coupled:
         res["coupled_rows"] = coupled_rows(arm_rec["pos"], arm_rec["rot"], arm_rec["mode"], fell_at)
     res.update(

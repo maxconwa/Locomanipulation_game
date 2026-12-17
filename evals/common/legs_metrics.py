@@ -94,7 +94,7 @@ def score(cmds, vels, masks, stride_samples: int = REPORT_STRIDE, subsets: dict 
 
 def command_tracking(cmds, vels, masks, stride_samples: int = REPORT_STRIDE) -> dict:
     """The velocity error against the command the policy sees: cmds and vels per series (T, 3) (vx, vy, wz), the
-    command already low-passed as the env does; both averaged over one stride, then the error's xy norm (m/s) and
+    command as the policy read it; both averaged over one stride, then the error's xy norm (m/s) and
     its yaw-rate magnitude (rad/s), mean and p95 over the masked samples (masks: per series (T,) bool). NaN without
     samples."""
     from scipy.ndimage import uniform_filter1d

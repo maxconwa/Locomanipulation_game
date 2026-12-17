@@ -9,7 +9,7 @@ deterministic actions, and every step compares, on env 0:
                      (ArmTargetsCommand.seed_q): the export's step_iters iterations from the env's last solution
                      toward its command, on the steps without a new goal
 and, with lmg_deploy's controller (MarlController, numpy + pinocchio) synced to the env's command and action state
-(arm goal, joint solution and its error, velocity command and its low-pass, gait clock, last actions, the arms'
+(arm goal, joint solution and its error, velocity command, gait clock, last actions, the arms'
 residual, trajectory, integral and latch, each agent's reward-share lambda):
   legs/*, arms/*     both agents' observations, term by term
   target/*           the controller's joint targets for the env's action vs the targets the env applied
@@ -199,6 +199,7 @@ def main(env_cfg, agent_cfg: dict):
         ctrl.seed_q = arm.seed_q[i].double().cpu().numpy().reshape(-1).copy()
         ctrl.seed_error = float(arm.seed_error[i])
         ctrl.cmd_vel = vel.vel_command_b[i, :3].double().cpu().numpy().copy()
+        # the env's command as it is, also for a controller whose export has a command low-pass
         ctrl.cmd_filtered = vel.command[i, :3].double().cpu().numpy().copy()
         ctrl.steps = int(base.episode_length_buf[i])
         ctrl.reward_share = {agent: float(base.reward_share.lambda_of(agent)[i]) for agent in base.possible_agents}

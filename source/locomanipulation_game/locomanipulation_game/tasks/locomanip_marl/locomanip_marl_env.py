@@ -374,13 +374,12 @@ class LocoManipMarlEnv(DirectMARLEnv):
 
     def _hand_over(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
         """At the pre-pose resets (mdp.prepose_reset), what lmg_deploy's reset hands the policies besides what every
-        reset already does: a zero velocity command (and low-pass) until its next resample, and the targets before
+        reset already does: a zero velocity command until its next resample, and the targets before
         the first policy step at the default pose, the pre-pose's hold, not the measured one."""
         ids = env_ids[self._prepose.active[env_ids]]
         if len(ids) > 0:
             velocity = self.command_manager.get_term("base_velocity")
             velocity.vel_command_b[ids] = 0.0
-            velocity.vel_command_filtered[ids] = 0.0
             velocity.is_standing_env[ids] = True
             default = self._robot.data.default_joint_pos[ids]
             for term, history in zip(self._delay_terms, self._target_history):

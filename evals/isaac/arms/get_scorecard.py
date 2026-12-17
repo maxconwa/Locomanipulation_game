@@ -21,7 +21,7 @@ policy running. Two phases of --goals goals each, each from a reset:
             training draws them (evals/common/legs_scorecard.py walking_commands), held WALK_LEAD_S before the goal is
             drawn and through it; the goals ride on the pelvis, without a height offset.
 Both phases also report the legs' velocity errors over the goals (arms_scorecard.legs_tracking: stride-mean pelvis
-velocity against the stride-mean low-passed command). evals/isaac/env.py checks that each agent fits the env.
+velocity against the stride-mean command). evals/isaac/env.py checks that each agent fits the env.
 
 --ik_only: zero arms actions (the base controller alone; the checkpoint only sets the run up): the reference the
 policy's residual is judged against, under the same conditions as the scorecard it is the reference of (pinned or
@@ -157,8 +157,8 @@ def pick(outputs_, agent):
 
 def run_goals(base, runner, arm, robot, arm_joints, walk_cmds=None):
     """One phase from a reset: args_cli.goals goals for every env. walk_cmds (N, goals, 3): each goal's velocity
-    command, written WALK_LEAD_S before the goal is drawn (the arm command reads the low-passed velocity command to
-    tell a walk from a stand) and through it; None: the zero command the env's own velocity term holds. Returns the
+    command, written WALK_LEAD_S before the goal is drawn (the arm command reads the velocity command to tell a walk
+    from a stand) and through it; None: the zero command the env's own velocity term holds. Returns the
     phase's result."""
     N, dt, G = base.num_envs, base.step_dt, args_cli.goals
     steps, lead = int(round(A.GOAL_S / dt)), int(round(A.WALK_LEAD_S / dt))

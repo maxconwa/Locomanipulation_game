@@ -35,7 +35,7 @@ REACH_POS = 0.05  # m: the time-to-reach threshold
 REACH_TOLS = {"5cm_20deg": (0.05, 0.35), "5mm_5deg": (0.005, math.radians(5.0)), "1mm_5deg": (0.001, math.radians(5.0))}
 REACH_HOLD_S = 1.0
 TARGET_END_MM, TARGET_END_DEG = 4.0, 5.0  # the success criteria
-WALK_LEAD_S = 1.0  # s a walking goal's velocity command is held before the goal is drawn (two command time constants)
+WALK_LEAD_S = 1.0  # s a walking goal's velocity command is held before the goal is drawn: the walk is under way
 
 
 def moving_average(x: np.ndarray, n: int) -> np.ndarray:
@@ -118,7 +118,7 @@ def compute(err: np.ndarray, rot_t: np.ndarray, pos: np.ndarray, qd: np.ndarray,
 
 def legs_tracking(cmd: np.ndarray, vel: np.ndarray, fell: np.ndarray, dt: float, gait_period: float) -> dict:
     """The legs during the arm goals: cmd, vel (N, goals, steps, 3), the velocity command as the policy sees it
-    (low-passed) and the pelvis velocity in the yaw frame with the yaw rate (vx, vy, wz), per policy step. Each goal's
+    and the pelvis velocity in the yaw frame with the yaw rate (vx, vy, wz), per policy step. Each goal's
     two series are averaged over one stride (gait_period); the error's xy norm (m/s) and yaw-rate magnitude (rad/s),
     mean and p95 over every step of the goals without a fall (legs_metrics.command_tracking)."""
     keep = ~fell
@@ -178,9 +178,9 @@ def _rows_of(res: dict, ref: dict | None, sec: str, prefix: str = "") -> list[Ro
     ]
     legs, rlegs = res.get("legs_tracking"), (ref or {}).get("legs_tracking") or {}
     if legs:
-        rows += [Row(sec, prefix + "legs_lin_err", "Legs: linear velocity error vs the low-passed command, mean (m/s)",
+        rows += [Row(sec, prefix + "legs_lin_err", "Legs: linear velocity error vs the command the policy sees, mean (m/s)",
                      num(legs.get("lin_err_mean")), ref_of(rlegs.get("lin_err_mean"))),
-                 Row(sec, prefix + "legs_ang_err", "Legs: angular velocity error vs the low-passed command, mean (rad/s)",
+                 Row(sec, prefix + "legs_ang_err", "Legs: angular velocity error vs the command the policy sees, mean (rad/s)",
                      num(legs.get("ang_err_mean")), ref_of(rlegs.get("ang_err_mean")))]
     return rows
 

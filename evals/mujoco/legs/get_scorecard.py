@@ -156,7 +156,7 @@ def score_one(a, checkpoint: str | None):
     rec = {k: np.stack([res[1][k] for res in results]) for k in results[0][1]}
     fell_at = np.array([res[2] for res in results])
     out = L.compute(cmds, kinds, {k: rec[k] for k in ("vel", "q", "rp", "foot_z", "contact")}, fell_at, dt,
-                    results[0][4], None, command_tau=float(settings["command_filter_tau"]))
+                    results[0][4], None, command_tau=float(settings.get("command_filter_tau") or 0.0))
     if arms_export is not None:
         out["coupled_rows"] = coupled_rows(rec["arm_pos"], rec["arm_rot"], rec["arm_mode"], fell_at)
     out.update(backend="mujoco", body="legs", run=runs.name(run_dir) if run_dir else str(legs_export),

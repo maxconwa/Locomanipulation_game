@@ -16,8 +16,8 @@ The backend records per policy step: the pelvis velocity in the yaw frame and th
 order), the torso's roll and pitch, e-stop trips, the feet's world heights and contacts (if it can), and the step of
 the env's first fall. compute() resamples to 100 Hz (commands held, the rest interpolated), cuts each env at its fall,
 and scores: against sport mode (the lag-allowed command, while stepping: legs_metrics.score), and against the command
-the policy sees (the command through the env's low-pass, over the whole program: legs_metrics.command_tracking), with
-the fall rate, the share of envs that fell.
+the policy sees (over the whole program: legs_metrics.command_tracking; through its low-pass for a run that trained
+with one), with the fall rate, the share of envs that fell.
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ from .scorecard import Row, num
 SETTLE_S, HOLD_S, FLICK_S, GAP_S = 2.0, 4.0, 5.0, 2.0
 PULSE_S, PULSE_EVERY = 0.15, (0.3, 0.5)
 BASE_FULL = (0.7, 0.3, 0.5)  # the baseline's range edges, which STEPS are written for
-COMMAND_TAU = 0.5  # s: the env's low-pass on the command the policy sees (ModalVelocityCommandCfg.command_filter_tau)
 KINDS = ("step", "flick", "small", "sampled")
 STEPS = ([(s * v, 0.0, 0.0) for v in (0.2, 0.4, 0.6) for s in (1, -1)]
          + [(0.0, s * v, 0.0) for v in (0.15, 0.25) for s in (1, -1)]
@@ -110,9 +109,11 @@ def sampled_program(num_envs: int, per_env: int, dt: float, rng: np.random.Gener
     """program()'s (commands, kind index) with every command drawn from the training distribution
     (mdp.ModalVelocityCommand; command: the env cfg's commands.base_velocity as a dict): per env per_env commands,
     each a stand with probability rel_standing_envs, else a moving command (moving_command); held for
-    U(resampling_time_range); after a walk, with probability stop_after_walk_prob, a stand held for
-    U(stop_time_range) instead. No gaps: kind "sampled"."""
+    U(resampling_time_range). No gaps: kind "sampled". A run that trained with stops after a walk (command has
+    stop_after_walk_prob) gets them: after a command of norm above stop_after_walk_speed, with that probability, a
+    stand held for U(stop_time_range) instead."""
     settle = int(round(SETTLE_S / dt))
+    stops = "stop_after_walk_prob" in command
     seqs = []
     for _ in range(num_envs):
         cmd, kind, walked = [np.zeros((settle, 3))], [np.full(settle, -1)], False
@@ -123,7 +124,7 @@ def sampled_program(num_envs: int, per_env: int, dt: float, rng: np.random.Gener
                 hold = rng.uniform(*command["stop_time_range"])
             elif rng.random() >= float(command["rel_standing_envs"]):
                 c = moving_command(rng, command)
-            walked = bool(np.linalg.norm(c) > float(command["stop_after_walk_speed"]))
+            walked = stops and bool(np.linalg.norm(c) > float(command["stop_after_walk_speed"]))
             n = int(round(hold / dt))
             cmd.append(np.tile(c, (n, 1)))
             kind.append(np.full(n, KINDS.index("sampled")))
@@ -149,12 +150,12 @@ def to_100hz(x: np.ndarray, dt: float, hold: bool, n: int, offset: float) -> np.
 
 
 def compute(cmds: np.ndarray, kinds: np.ndarray, rec: dict, fell_at: np.ndarray, dt: float, gait_period: float,
-            estop: np.ndarray | None = None, command_tau: float = COMMAND_TAU) -> dict:
+            estop: np.ndarray | None = None, command_tau: float = 0.0) -> dict:
     """Score a recording. cmds (N, T, 3) and kinds (N, T) from program() or sampled_program(); rec: (N, T, ...)
     arrays "vel" (3), "q" (12), "rp" (2), and optionally "foot_z" (2) and "contact" (2, bool); fell_at (N,): the step
     of each env's first fall (T: none); estop (N, T) bool or None. dt: the policy step; gait_period: the run's stride
-    (the averaging window); command_tau: the env's command low-pass (s; 0: none), for the error against the command
-    the policy sees."""
+    (the averaging window); command_tau: the low-pass on the command of a run that trained with one (s; 0: none),
+    for the error against the command the policy sees."""
     N, T = cmds.shape[:2]
     rp_all = np.unwrap(rec["rp"].astype(float), axis=1)
     has_feet = "foot_z" in rec and "contact" in rec
@@ -227,12 +228,12 @@ def rows(res: dict) -> list[Row]:
         out.append(Row(sec, key, label, num(lag.get(key)), sport, target, sense))
     out += [Row(sec, "lin_err_p95", "Linear velocity error, p95 (m/s)", num(lag.get("lin_err_p95")), 0.221),
             Row(sec, "ang_err_p95", "Angular velocity error, p95 (rad/s)", num(lag.get("ang_err_p95")), 0.122)]
-    sec = "The command the policy sees (low-passed), the whole program: stride-mean velocity error; falls"
+    sec = "The command the policy sees, the whole program: stride-mean velocity error; falls"
     seen = res.get("command_tracking", {})
     falls, envs = num(res.get("falls")), num(res.get("num_envs"))
-    out += [Row(sec, "cmd_lin_err_mean", "Linear velocity error vs the low-passed command, mean (m/s)",
+    out += [Row(sec, "cmd_lin_err_mean", "Linear velocity error vs the command the policy sees, mean (m/s)",
                 num(seen.get("lin_err_mean"))),
-            Row(sec, "cmd_ang_err_mean", "Angular velocity error vs the low-passed command, mean (rad/s)",
+            Row(sec, "cmd_ang_err_mean", "Angular velocity error vs the command the policy sees, mean (rad/s)",
                 num(seen.get("ang_err_mean"))),
             Row(sec, "fall_rate", "Fall rate: envs that fell, share", num(res.get("fall_rate", falls / envs))),
             Row(sec, "falls", "Envs that fell", falls, digits=0)]

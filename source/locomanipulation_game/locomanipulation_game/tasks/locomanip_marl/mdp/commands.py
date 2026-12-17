@@ -1,9 +1,9 @@
 """Commands for the two-agent task: the legs' velocity command, the arms' wrist-pose goals and the reward-share weights.
 
 The three run side by side on their own timers: the velocity command (ModalVelocityCommand) never waits for an arm
-goal, and an arm goal (ArmTargetsCommand) rides along with the pelvis at its height over the ground whatever the legs
-do, or stays fixed in the world while the velocity command is still. Every arm command is a pose in the pelvis frame:
-what the policies see.
+goal, and an arm goal (ArmTargetsCommand) rides along with the pelvis, upright at its height over the ground whatever
+the legs do, or stays fixed in the world while the velocity command is still. Every arm command is a pose in the
+pelvis frame: what the policies see.
 """
 
 from __future__ import annotations
@@ -80,19 +80,14 @@ def _add_weighted_mean(extras: dict, key: str, total: torch.Tensor, count: torch
 
 
 class ModalVelocityCommand(UniformVelocityCommand):
-    """UniformVelocityCommand drawn in modes, low-passed, with the tracking-kernel curriculum and the tracking metrics.
+    """UniformVelocityCommand drawn in modes, with the tracking-kernel curriculum and the tracking metrics.
 
     **Modes.** A resample is a stand (zero command) with probability rel_standing_envs. A moving command is, with
     probability pure_longitudinal_prob, a walk forward or backward (|vx| in pure_longitudinal_speed), with
     pure_lateral_prob a sideways walk (|vy| in pure_lateral_speed), with pure_turn_prob a turn in place (|yaw rate|
-    in pure_turn_speed), each with a random sign, and otherwise uniform over cfg.ranges on all three axes.
-
-    **Stops.** A resample that follows a walk (the ending raw command's norm over vx, vy, wz above
-    stop_after_walk_speed) is, with probability stop_after_walk_prob, a stand held for stop_time_range s.
-
-    **Filter.** `command`, what the observations, the tracking rewards, the gait clock and the metrics read, is the
-    sampled command vel_command_b through a first-order low-pass with time constant command_filter_tau (sport mode's
-    response), stepped once per policy step and zeroed at reset; 0: no filter.
+    in pure_turn_speed), each with a random sign, and otherwise uniform over cfg.ranges on all three axes. Every
+    command is held for resampling_time_range. The observations, the tracking rewards, the gait clock and the metrics
+    read the sampled command as it is (`command`).
 
     **Window.** The pelvis velocity (vx, vy, wz) and the command are each averaged over the last gait cycle (the env's
     gait_period): within a stride the pelvis sways, surges and twists about as much as a small command asks for.
@@ -106,7 +101,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
     error down, so standing still against a walk command stops paying.
 
     **Tracking metrics.** The legs scorecard's tracking numbers (evals/common/legs_metrics.py), measured on
-    training's own commands from the cycle means of the velocity and of the (low-passed) command: a sample every
+    training's own commands from the cycle means of the velocity and of the command: a sample every
     sport_metric_stride steps per env once the window is full, sport_settle_s after a resample or reset, while a
     command is given (|vx| or |vy| or |wz| over 0.05). The last sport_metric_samples samples of each kind are kept
     (sport_metrics): linear and angular error over all of them; cos and the speed ratio (median) where
@@ -140,21 +135,12 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self._kernel_counts = {k: torch.zeros(2, device=self.device) for k in ("lin", "ang")}  # hits, judged
         self.lin_kernel_window_share = torch.tensor(float("nan"), device=self.device)
         self.ang_kernel_window_share = torch.tensor(float("nan"), device=self.device)
-        # -- the command low-pass: one step of tau per policy step
-        self.vel_command_filtered = torch.zeros_like(self.vel_command_b)
-        self._filter_alpha = 1.0 - math.exp(-env.step_dt / cfg.command_filter_tau) if cfg.command_filter_tau > 0 else 1.0
         # -- sport-mode metrics: steps since the last resample, the sample rings
         self._since_cmd = zeros()
         self._settle_steps = int(round(cfg.sport_settle_s / env.step_dt))
         self._env_ids = torch.arange(self.num_envs, device=self.device)
         self._rings = {key: [torch.zeros(cfg.sport_metric_samples, 2, device=self.device), 0, 0]
                        for key in ("all", "lin", "ang")}
-        self.stops_after_walk = 0  # stands drawn after a walk (stop_after_walk_prob), since the start
-
-    @property
-    def command(self) -> torch.Tensor:
-        """The command the policies and rewards see: the filtered one with command_filter_tau, else the sampled one."""
-        return self.vel_command_filtered if self.cfg.command_filter_tau > 0 else self.vel_command_b
 
     @property
     def lin_vel_std(self) -> float:
@@ -211,7 +197,6 @@ class ModalVelocityCommand(UniformVelocityCommand):
         all_ids = torch.as_tensor(env_ids, device=self.device)
         self._end_segments(all_ids)
         self._since_cmd[env_ids] = 0.0
-        walked = self.vel_command_b[all_ids].norm(dim=1) > self.cfg.stop_after_walk_speed  # the command ending now
         super()._resample_command(env_ids)  # uniform over the ranges; the standing share
         cfg = self.cfg
         ids = all_ids[~self.is_standing_env[all_ids]]
@@ -227,17 +212,6 @@ class ModalVelocityCommand(UniformVelocityCommand):
             sign = torch.where(torch.rand(len(sub), device=self.device) < 0.5, -1.0, 1.0)
             self.vel_command_b[sub] = 0.0
             self.vel_command_b[sub, axis] = sign * torch.empty(len(sub), device=self.device).uniform_(*speed)
-        stop = all_ids[walked & (torch.rand(len(all_ids), device=self.device) < cfg.stop_after_walk_prob)]
-        if len(stop) > 0:
-            self.is_standing_env[stop] = True
-            self.vel_command_b[stop] = 0.0
-            self.time_left[stop] = torch.empty(len(stop), device=self.device).uniform_(*cfg.stop_time_range)
-            self.stops_after_walk += len(stop)
-
-    def _update_command(self):
-        super()._update_command()
-        if self.cfg.command_filter_tau > 0:
-            self.vel_command_filtered += self._filter_alpha * (self.vel_command_b - self.vel_command_filtered)
 
     def _update_metrics(self):
         super()._update_metrics()
@@ -330,16 +304,13 @@ class ModalVelocityCommand(UniformVelocityCommand):
         _add_weighted_mean(extras, "nav_cos_vel_xy", self._walk_cos[ids], self._walk_steps[ids])
         _add_weighted_mean(extras, "stand_knee", self._stand_knee[ids], self._stand_steps[ids])
         _add_weighted_mean(extras, "walk_knee", self._move_knee[ids], self._move_steps[ids])
-        extras["stops_after_walk"] = float(self.stops_after_walk)  # since the start (stop_after_walk_prob)
         for buffer in (self._nav_steps, self._nav_err_xy, self._nav_err_yaw, self._walk_steps, self._walk_cos,
                        self._stand_steps, self._stand_knee, self._move_steps, self._move_knee, self._since_cmd,
                        self._count):
             buffer[ids] = 0.0
         self._vel_samples[ended] = 0.0
         self._cmd_samples[ended] = 0.0
-        self.vel_command_b[ended] = 0.0  # a new episode's first command follows no walk (no stop drawn)
         extras.update(super().reset(env_ids))
-        self.vel_command_filtered[ended] = 0.0
         return extras
 
 
@@ -354,17 +325,9 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     pure_turn_speed: tuple[float, float] = (0.2, 0.5)          # rad/s
     """Shares of the moving commands that are a walk along x, a walk along y or a turn in place, and each one's
     speed range (random sign); the rest are uniform over the ranges."""
-    stop_after_walk_prob: float = 0.0
-    """Probability that a resample following a walk is a stand held for stop_time_range (the class doc)."""
-    stop_after_walk_speed: float = 0.03
-    """The norm over (vx, vy, wz) of the ending command above which it was a walk (the env's stand/walk gate)."""
-    stop_time_range: tuple[float, float] = (5.0, 10.0)
-    """s a stop after a walk is held."""
     min_cos_speed: float = 0.1
     """The commanded |v_xy| (m/s) from which a step counts for nav_cos_vel_xy and a segment is judged for the linear
     kernel, and the commanded |w_z| (rad/s) from which a segment is judged for the yaw kernel."""
-    command_filter_tau: float = 0.5
-    """s: the first-order low-pass on the command the policies and rewards see (`command`); 0: none."""
     # -- tracking-kernel curriculum (ModalVelocityCommand._judge_kernels): the tracking terms' stds per stage,
     # narrowest last
     lin_vel_stds: tuple[float, ...] = MISSING
@@ -404,11 +367,11 @@ class ArmTargetsCommand(CommandTerm):
     each other or the two share no drop the level allows. The pair's smallest common drop is the crouch it needs
     (needs_legs, z_offset = minus it). With rest_goal_prob, that share of arm goals is the rest pose.
 
-    **Goal heights.** An arm goal holds its height over the ground: it is placed on the stance frame, the pelvis's
-    position with its height set to the stance's (stance_height over the ground), so the legs lowering the
-    pelvis bring a low goal within reach. A riding goal (goal_v) follows the stance frame with the pelvis's
-    orientation; a goal world-fixed when drawn is placed upright, on the pelvis's heading only. Rest poses ride on the
-    pelvis itself.
+    **The stance frame.** An arm goal is a pose in the stance frame (_stance_frame): the pelvis's horizontal position
+    at the stance's height over the ground (stance_height), its z axis normal to the ground and its x axis along the
+    pelvis's heading (cfg.stance_frame "heading"). A goal holds its height over the ground and stays upright: the
+    legs lowering the pelvis bring a low goal within reach, and the pelvis pitching or rolling does not move it. A
+    riding goal (goal_v) follows the stance frame. Rest poses ride on the pelvis itself.
 
     **World-fixed goals.** With world_frame_prob, that share of arm goals (not the rest goals) carries a hidden world
     flag (no policy or critic observes it). While the velocity command is still (its norm under the env's stand/walk
@@ -442,6 +405,9 @@ class ArmTargetsCommand(CommandTerm):
 
     def __init__(self, cfg: ArmTargetsCommandCfg, env: ManagerBasedEnv):
         super().__init__(cfg, env)
+        if cfg.stance_frame != "heading":
+            raise ValueError(f"stance_frame {cfg.stance_frame!r}: the stance frame is upright on the pelvis's heading"
+                             " (\"heading\")")
 
         self.robot: Articulation = env.scene[cfg.asset_name]
         self.num_arms = len(cfg.body_names)
@@ -536,17 +502,17 @@ class ArmTargetsCommand(CommandTerm):
     def targets_w(self) -> torch.Tensor:
         """The targets in world, (num_envs, num_arms, 7): a world-fixed goal's world pose; a riding arm goal on the
         stance frame; rest poses on the pelvis."""
-        root_pos, root_quat = self.robot.data.root_pos_w, self.robot.data.root_quat_w
-        on_pelvis = _apply(root_pos, root_quat, self.believed_b)
-        riding = _apply(self._stance_frame(), root_quat, self.goal_v)
+        on_pelvis = _apply(self.robot.data.root_pos_w, self.robot.data.root_quat_w, self.believed_b)
+        riding = _apply(*self._stance_frame(), self.goal_v)
         pinned = (self.arm_mode & ~self.rest_goal).view(-1, 1, 1)
         return torch.where(self.world_fixed.view(-1, 1, 1), self.goal_w, torch.where(pinned, riding, on_pelvis))
 
-    def _stance_frame(self, ids: torch.Tensor | slice = slice(None)) -> torch.Tensor:
-        """(n, 3): the pelvis's position with its height at the stance's over the ground (STANCE_PELVIS_HEIGHT)."""
+    def _stance_frame(self, ids: torch.Tensor | slice = slice(None)) -> tuple[torch.Tensor, torch.Tensor]:
+        """The stance frame, (position (n, 3), orientation (n, 4)): the pelvis's position with its height at the
+        stance's over the ground (cfg.stance_height), upright on the pelvis's heading."""
         pos = self.robot.data.root_pos_w[ids].clone()
         pos[:, 2] = ground_height(self._env)[ids] + self.cfg.stance_height
-        return pos
+        return pos, yaw_quat(self.robot.data.root_quat_w[ids])
 
     def still(self) -> torch.Tensor:
         """(num_envs,): the velocity command is still (its norm over vx, vy, wz under the env's stand/walk gate)."""
@@ -786,14 +752,11 @@ class ArmTargetsCommand(CommandTerm):
                            torch.maximum(self._lowest_drop(picked[0]), self._lowest_drop(picked[1])))
         drop = torch.where(rest, torch.zeros_like(drop), drop)
 
-        # placed on the stance frame (the pelvis's position at the stance height over the ground): a world-fixed goal
-        # with the pelvis's heading only (upright), a riding goal with its full orientation (targets_w); then in the
-        # pelvis frame (believed_b)
+        # placed on the stance frame, riding or world-fixed (rest goals on the pelvis itself); then in the pelvis
+        # frame (believed_b)
         root_pos, root_quat = self.robot.data.root_pos_w[arm_ids], self.robot.data.root_quat_w[arm_ids]
-        stance = self._stance_frame(arm_ids)
         targets_b = targets_b.to(self.believed_b.dtype)
-        anchor = torch.where(fixed.view(-1, 1, 1), _apply(stance, yaw_quat(root_quat), targets_b),
-                             _apply(stance, root_quat, targets_b))
+        anchor = _apply(*self._stance_frame(arm_ids), targets_b)
         goal_v = targets_b.clone()
         if rest.any():
             goal_v[rest] = self.rest_pose_b
@@ -870,11 +833,11 @@ class ArmTargetsCommand(CommandTerm):
             entering = want & ~self.world_fixed
             if entering.any():  # anchored in the world where the riding goal is now
                 ids = entering.nonzero(as_tuple=True)[0]
-                self.goal_w[ids] = _apply(self._stance_frame(ids), root_quat[ids], self.goal_v[ids])
+                self.goal_w[ids] = _apply(*self._stance_frame(ids), self.goal_v[ids])
             leaving = self.world_fixed & ~want
             if leaving.any():  # riding on from where the world-fixed goal is now
                 ids = leaving.nonzero(as_tuple=True)[0]
-                self.goal_v[ids] = _relative(self._stance_frame(ids), root_quat[ids], self.goal_w[ids])
+                self.goal_v[ids] = _relative(*self._stance_frame(ids), self.goal_w[ids])
             self.world_fixed = want
         # every arm goal in the pelvis frame as it is now: world-fixed ones from the world, riding ones from the
         # stance frame (rest poses stay on the pelvis)
@@ -1022,7 +985,10 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     drop_step: float = 0.05
     """m: the pool's grid of pelvis drops, 0 to curriculum_drop."""
     stance_height: float = STANCE_PELVIS_HEIGHT
-    """m: the pelvis's height over the ground in the stance: the stance frame's (the class doc's goal heights)."""
+    """m: the pelvis's height over the ground in the stance: the stance frame's (the class doc)."""
+    stance_frame: str = "heading"
+    """The stance frame's orientation: "heading", upright on the pelvis's heading (the class doc), the only one. A
+    run's params/env.yaml records it, and its export (arm_goal_sampler.stance_frame), for the evals and the deploy."""
     curriculum_window: int = 2000
     """Finished non-rest goals per judgement."""
     curriculum_up: float = 0.8

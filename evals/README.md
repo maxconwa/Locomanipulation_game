@@ -43,14 +43,14 @@ scores it again.
 - **Legs.** The commands are the scripted segments (`common/legs_scorecard.py` `program`: steps, stick flicks, small
   commands) or, with `--training_commands` (suffix `_traincmd`), commands drawn as training draws them
   (`sampled_program`: 25% stands; of the rest 20% each a walk along x, along y and a turn in place, else uniform over
-  the ranges; held 4-8 s; after a walk a 5-10 s stop with probability 0.3). `--training_commands` with the arms at
-  rest is the paper's locomotion evaluation. Reported:
+  the ranges; held 4-8 s). `--training_commands` with the arms at rest is the paper's locomotion evaluation.
+  Reported:
   - against sport mode, by the report's own code (`common/sportmode.py`, copied in;
     `deploy/test_sportmode_metrics.py` checks the copy on the bags): direction cos and turn sense first, the errors
     against the lag-allowed command while stepping, the response fit per axis. Reference: sport mode.
-  - against the command the policy sees: the stride-mean pelvis velocity less the stride-mean low-passed command
-    (0.5 s), its xy norm (linear, m/s) and yaw-rate magnitude (angular, rad/s), mean over the whole program after the
-    settle, each env up to its fall; and the fall rate, the share of envs that fell (`fall_rate`, beside `falls`).
+  - against the command the policy sees: the stride-mean pelvis velocity less the stride-mean command, its xy norm
+    (linear, m/s) and yaw-rate magnitude (angular, rad/s), mean over the whole program after the settle, each env up
+    to its fall; and the fall rate, the share of envs that fell (`fall_rate`, beside `falls`).
   - stride, foot clearance and lift, knee swing, steps/s, air time; torso sway, falls per minute, e-stops; the
     tracking numbers per segment kind.
 - **Arms.** Goals from the run's pool (MuJoCo: only the rows training draws, the wrist's z within the run's
@@ -86,7 +86,10 @@ scores it again.
   taken under the same ones.
 - **Isaac vs MuJoCo**: the same programs and metric code; MuJoCo runs the export with the deploy's settings
   (`--plant isaac` training's joint dynamics, `robocasa` GOLEM's sim's), with the same `--training_commands` and
-  `--reward_share`, and the arms' standing phase on world-fixed goals at level 10.
+  `--reward_share`, and the arms' standing phase on world-fixed goals at level 10. MuJoCo scores a run as its
+  `params/env.yaml` records it trained: with the command's low-pass (`command_filter_tau`), the stops after a walk
+  (`stop_after_walk_prob`) and the stance frame on the pelvis's own orientation (no `stance_frame`) for a run that
+  had them. Isaac rebuilds every run in the current env, which has none of the three.
 
 A new metric: compute it in `common/legs_metrics.py` / `arms_scorecard.py`, add its `Row` in the scorecard's
 `rows()`, and its key to `PLOT_KEYS` to plot it. Older jsons without it show it as missing.

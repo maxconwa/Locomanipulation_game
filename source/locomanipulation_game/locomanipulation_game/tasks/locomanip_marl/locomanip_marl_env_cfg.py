@@ -16,12 +16,12 @@ commands (LocoManipMarlEnv._sport_gate, warm_start_*); then the arm goals and th
 goals follow a curriculum of height offsets on world-fixed goals (mdp.ArmTargetsCommand).
 
 The robot side copies Unitree's sport mode where it can (assets/h1_2.py): its PD gains with matched action scales, its
-stance, its 0.5 s command low-pass and 0.70 s stride. The policy runs at 100 Hz over 500 Hz physics with an explicit
-PD and 0-20 ms of action delay. Joint targets are clipped inside GOLEM's position e-stop range and bounded by PD
-torque; GOLEM's e-stops are checked and charged (golem_safety.py). Domain randomization: friction and torso mass (per
-env), motor gains and strength, the torso IMU's bias, lag and noise (lowstate_imu.py), the joint encoders' offsets and
-noise (joint_noise.py), all per reset; a third of the resets from the robot's pre-pose, standing or hung from a
-gantry (mdp/prepose.py). Flat ground, no pushes. Episodes have drawn lengths (uniform, 90-300 s).
+stance and its 0.70 s stride. The policy runs at 100 Hz over 500 Hz physics with an explicit PD and 0-20 ms of action
+delay. Joint targets are clipped inside GOLEM's position e-stop range and bounded by PD torque; GOLEM's e-stops are
+checked and charged (golem_safety.py). Domain randomization: friction and torso mass (per env), motor gains and
+strength, the torso IMU's bias, lag and noise (lowstate_imu.py), the joint encoders' offsets and noise
+(joint_noise.py), all per reset; a third of the resets from the robot's pre-pose, standing or hung from a gantry
+(mdp/prepose.py). Flat ground, no pushes. Episodes have drawn lengths (uniform, 90-300 s).
 
 LocoManip-LegsOnly-v0 (legs_only_env_cfg.py) and LocoManip-ArmsOnly-v0 (arms_only_env_cfg.py) are this task with one
 agent's side switched off.
@@ -163,8 +163,6 @@ class MarlCommandsCfg:
         pure_longitudinal_prob=0.2, pure_longitudinal_speed=(0.1, COMMAND_LIMITS[0]),
         pure_lateral_prob=0.2, pure_lateral_speed=(0.1, COMMAND_LIMITS[1]),
         pure_turn_prob=0.2, pure_turn_speed=(0.2, COMMAND_LIMITS[2]),
-        stop_after_walk_prob=0.3,
-        stop_time_range=(5.0, 10.0),
         lin_vel_stds=LIN_VEL_STDS,
         ang_vel_stds=ANG_VEL_STDS,
     )
