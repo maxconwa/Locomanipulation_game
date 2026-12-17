@@ -242,12 +242,17 @@ Taken by `mujoco/{legs,arms}/get_scorecard.py`, `mujoco/arms/get_skill_replay.py
 every stress job and recorded). The networks' rounding differs between torch versions (2.4 vs 2.7 moves an 11 s
 rollout by ~2 cm), so compare numbers from the same python; `skills_acceptance` records its torch version.
 
-Every stress job also records GOLEM's position e-stop margins (`golem_safety/robots/h12.yaml`) on the angles the robot
-reports: ankle roll within +-0.262, hip roll above -0.43 (left) / below 0.43 (right), every step until the end or the
-fall step included, counted from the first step a foot is on the ground (the robot is engaged with its feet in
-contact; hang's legs flailing 8 cm up are recorded as `estop_all`, not gated). The cells give the share of runs that
-crossed one (falls or not) and the smallest margins; with `gate.yaml` `stress.no_estop` (on) a crossing in a gated cell
-fails the gate. The real engage is `hang_contact*`: on the gantry with the feet on the ground, the rope carrying 40 % of
+Every stress job also records GOLEM's safety-layer e-stop (`golem_safety`, the config `gate.yaml`
+`stress.safety_config` names: `relax_safety_split`, what `lmg_real` and `lmg_sim` launch): the angles the robot reports
+1 deg inside each measured stop (the ankles 1 deg + 0.02 rad; `assets/h1_2_limits.py`), and the reported |dq| and the
+motors' |tau| under the joint table's velocity and effort (`golem_safety/robots/h12.yaml`) times the config's
+`limits.estop` ratios, every physics step until the end or the fall step included, counted from the first step a foot
+is on the ground (the robot is engaged with its feet in contact; hang's legs flailing 8 cm up are recorded as
+`estop_all`, not gated). The cells give the share of runs that tripped it (falls or not), the smallest position margins
+and the largest |dq| and |tau| shares; with `gate.yaml` `stress.no_estop` (on) a trip in a gated cell fails the gate.
+The pre-pose engage cells pass on no fall, no e-stop and the stance's balance (pelvis pitch within +-2 deg from 2 s
+on); their target-jump, torque, knee and at-limit columns are reported only: what the safety layer would not stop
+passes. The real engage is `hang_contact*`: on the gantry with the feet on the ground, the rope carrying 40 % of
 the weight for 4 s, then released (`hang_contact_hw_drive`: with the hardware effects and always the hip-roll drive);
 these are gated. `hang`/`hang_hw` (engaged 8 cm up in the air, which the robot never is) are run and reported only
 (`gate.yaml` `report_only`).

@@ -11,9 +11,11 @@ Checks (gate.yaml has their thresholds):
                fails (Isaac, GPU; --isaac_python)
   stress       stress_mujoco.py: the hardware-perturbation grid (no falls in its zero-fall cells; gate.yaml's
                report_only conditions run and reported, never gated), the 180 s stands,
-               a small command after a 60 s stand (no falls), the pre-pose engage grid (every cell passes); with
-               gate.yaml stress.no_estop, no run of those cells crossing GOLEM's position e-stop (every joint 1 deg
-               inside its measured stop, the ankles 1 deg + 0.02) from its first foot contact on, falls included; --drive on: every job with the
+               a small command after a 60 s stand (no falls), the pre-pose engage grid (every cell: no fall, no
+               e-stop, the stance's pitch within its balance limit); with gate.yaml stress.no_estop, no run of those
+               cells tripping GOLEM's safety-layer e-stop (gate.yaml stress.safety_config: a reported angle past 1 deg
+               inside its measured stop, the ankles 1 deg + 0.02, or a |dq| or motor |tau| past the config's limits)
+               from its first foot contact on, falls included: what the safety layer would not stop passes; --drive on: every job with the
                robot's hip-roll drive (the hang_contact_hw_drive cells, the real engage, always have it) (CPU)
   golem        golem/run.sh: the export under lmg_deploy in GOLEM's RoboCasa sim, THE command program (docker, GPU)
 
@@ -111,7 +113,9 @@ def check_stress(a, g, d: Path, export: Path):
     for name, extra in jobs.items():
         out = d / f"stress_{name}"
         code = run([sys.executable, "-m", "evals.deploy.stress_mujoco", "--export", export, "--label", name,
-                    "--out", out, "--workers", a.workers, "--drive", a.drive] + extra, d / f"stress_{name}.log")
+                    "--out", out, "--workers", a.workers, "--drive", a.drive,
+                    "--safety_config", s.get("safety_config", "relax_safety_split"), "--golem", a.golem] + extra,
+                   d / f"stress_{name}.log")
         f = out / "summary.json"
         if not f.is_file():
             missing.append(f"{name} (exit {code}: {tail(d / f'stress_{name}.log', 1)})")
@@ -119,7 +123,9 @@ def check_stress(a, g, d: Path, export: Path):
         summ = json.load(open(f))
         cells, pp = summ.get("cells", {}), summ.get("pp_cells", {})
         estop = lambda v: {k: v.get(k) for k in ("estop_pct", "estop_margin_ankle_roll", "estop_margin_hip_roll", "estop_margin_other",  # noqa: E731
-                                                 "estop_all_pct", "estop_margin_ankle_roll_all", "estop_margin_hip_roll_all")}
+                                                 "estop_all_pct", "estop_margin_ankle_roll_all", "estop_margin_hip_roll_all",
+                                                 "estop_velocity_share", "estop_velocity_joint",
+                                                 "estop_torque_share", "estop_torque_joint")}
         details[name] = {"cells": {k: v.get("fell_pct") for k, v in cells.items()},
                          "pp": {k: v.get("pass") for k, v in pp.items()},
                          "estop": {k: estop(v) for k, v in {**cells, **pp}.items()}}
@@ -131,7 +137,11 @@ def check_stress(a, g, d: Path, export: Path):
             problems += [f"{name} {k} fell {v['fell_pct']:.0f}%" for k, v in gated.items() if (v.get("fell_pct") or 0) > 0]
         else:
             gated = pp
-            problems += [f"engage {k} failed its marks" for k, v in pp.items() if not v.get("pass")]
+            problems += [f"engage {k}: " + ", ".join(
+                ([f"fell {v['fell_pct']:.0f}%"] if v.get("fell_pct") else [])
+                + ([f"e-stop {v['estop_pct']:.0f}%"] if v.get("estop_pct") else [])
+                + ([f"stance pitch {v.get('stance_pitch_range')} deg"] if not (v.get("fell_pct") or v.get("estop_pct")) else []))
+                for k, v in pp.items() if not v.get("pass")]
         if s.get("no_estop"):
             problems += [f"{name} {k} e-stop {v['estop_pct']:.0f}%" for k, v in gated.items()
                          if (v.get("estop_pct") or 0) > 0]
