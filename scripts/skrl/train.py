@@ -34,6 +34,8 @@ from datetime import datetime  # noqa: E402
 
 import gymnasium as gym  # noqa: E402
 import torch  # noqa: E402
+
+torch.set_float32_matmul_precision("high")
 from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner, per_action_dims  # noqa: E402
 
 from isaaclab.utils.io import dump_yaml  # noqa: E402

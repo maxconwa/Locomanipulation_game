@@ -77,6 +77,9 @@ class LowstateImu:
         self.target_rate = zeros()  # the env sets it at every policy step (rms leg target change, rad)
         self.gyro_lowpass = GyroLowpass(gyro_lowpass_hz, physics_dt, num_envs, device)
         self._axes = torch.tensor(cfg.vibration_axes, device=device)
+        self._rows = torch.arange(num_envs, device=device)
+        self._down = torch.tensor([0.0, 0.0, -1.0], device=device).expand(num_envs, 3)
+        self._zero_yaw = torch.zeros(num_envs, device=device)
         self.reset(None)
 
     def reset(self, env_ids):
@@ -119,12 +122,10 @@ class LowstateImu:
 
     def quaternion(self) -> torch.Tensor:
         """The reported quaternion (w, x, y, z; imu_link to world): lagged, biased, with fresh noise."""
-        rows = torch.arange(self.n, device=self.device)
-        q = quat_mul(self._quat_hist[rows, self.lag], self.bias_quat)
+        q = quat_mul(self._quat_hist[self._rows, self.lag], self.bias_quat)
         noise = torch.randn(self.n, 2, device=self.device) * math.radians(self.cfg.quat_noise_deg)
-        return quat_mul(q, quat_from_euler_xyz(noise[:, 0], noise[:, 1], torch.zeros_like(noise[:, 0])))
+        return quat_mul(q, quat_from_euler_xyz(noise[:, 0], noise[:, 1], self._zero_yaw))
 
     def projected_gravity(self) -> torch.Tensor:
         """Gravity's direction in the reported imu_link frame."""
-        down = torch.tensor([0.0, 0.0, -1.0], device=self.device).expand(self.n, 3)
-        return quat_apply_inverse(self.quaternion(), down)
+        return quat_apply_inverse(self.quaternion(), self._down)
