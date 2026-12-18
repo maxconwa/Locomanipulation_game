@@ -88,9 +88,11 @@ class _BoundedTargets(JointPositionAction):
 
 
 class BoundedJointPositionAction(_BoundedTargets):
-    """JointPositionAction (target = action * scale + offset, offset the default pose) with the bounds. A scale of 0
-    on every joint holds the default pose whatever the action (LocoManip-ArmsOnly-v0's legs); its applied action and
-    its overshoot past the bounds then read 0, not the division by 0."""
+    """JointPositionAction (target = action * scale + offset, offset the default pose) with an optional one-pole
+    target low-pass (target_lowpass_hz: y += alpha (target - y), alpha = 1 - exp(-2 pi f step_dt), before bounds;
+    matches GOLEM lmg_deploy controller.py leg_action_lowpass_hz) and the bounds. A scale of 0 on every joint holds the
+    default pose whatever the action (LocoManip-ArmsOnly-v0's legs); its applied action and its overshoot past the
+    bounds then read 0, not the division by 0."""
 
     cfg: BoundedJointPositionActionCfg
 
@@ -98,7 +100,13 @@ class BoundedJointPositionAction(_BoundedTargets):
         super().__init__(cfg, env)
         self._beyond = torch.zeros_like(self._raw_actions)
         self._held = not bool(torch.as_tensor(self._scale).any())
-        self._describe("the default pose held (scale 0): " if self._held else "")
+        hz = float(cfg.target_lowpass_hz or 0.0)
+        self._lowpass_alpha = 1.0 - math.exp(-2.0 * math.pi * hz * env.step_dt) if hz > 0.0 else 1.0
+        self._lowpass = self._asset.data.joint_pos[:, self._joint_ids].clone()
+        extra = "the default pose held (scale 0): " if self._held else ""
+        if not self._held and hz > 0.0:
+            extra += f"target low-pass {hz:g} Hz (alpha={self._lowpass_alpha:.3f}), "
+        self._describe(extra)
 
     @property
     def applied_actions(self) -> torch.Tensor:
@@ -113,6 +121,9 @@ class BoundedJointPositionAction(_BoundedTargets):
     def process_actions(self, actions: torch.Tensor):
         self._raw_actions[:] = actions
         target = self._raw_actions * self._scale + self._offset
+        if not self._held and self._lowpass_alpha < 1.0:
+            self._lowpass = self._lowpass + self._lowpass_alpha * (target - self._lowpass)
+            target = self._lowpass
         bounded = self._apply_bounds(target)
         self._beyond = torch.zeros_like(target) if self._held else (target - bounded).abs() / abs(self._scale)
 
@@ -120,6 +131,7 @@ class BoundedJointPositionAction(_BoundedTargets):
         super().reset(env_ids)
         ids = slice(None) if env_ids is None else env_ids
         self._beyond[ids] = 0.0
+        self._lowpass[ids] = self._asset.data.joint_pos[ids][:, self._joint_ids]
 
 
 @configclass
@@ -132,6 +144,8 @@ class BoundedJointPositionActionCfg(JointPositionActionCfg):
     """joint name -> (low, high) the target must also stay inside (golem_safety.position_envelope)."""
     torque_headroom: float = MISSING
     """Share of the effort limit the PD torque of a target may ask for at the measured state."""
+    target_lowpass_hz: float = 0.0
+    """Hz: one-pole low-pass cutoff on the joint target before bounds (exported as leg_action_lowpass_hz); 0: off."""
 
 
 class IKPostureArmAction(_BoundedTargets):

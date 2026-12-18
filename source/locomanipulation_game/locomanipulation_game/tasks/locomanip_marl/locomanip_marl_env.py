@@ -616,14 +616,16 @@ class LocoManipMarlEnv(DirectMARLEnv):
 
     @property
     def action_accel_scale(self) -> float:
-        """The share of its weight that the legs' action_accel penalty pays now (mdp.action_term_accel_l2): 0 through
-        the warm start (_update_warm_start), then linearly to 1 over
+        """The share of its weight that the legs' action_accel penalty pays now (mdp.action_term_accel_l2):
+        cfg.action_accel_warm_start_scale through the warm start (_update_warm_start), then linearly to 1 over
         cfg.action_accel_ramp_steps env steps; 1 outside training and after a resume past the ramp's start."""
+        floor = float(getattr(self.cfg, "action_accel_warm_start_scale", 0.0))
         at = self._accel_started_at
         if at is None:
-            return 0.0
+            return floor
         ramp = self.cfg.action_accel_ramp_steps
-        return 1.0 if ramp <= 0 else min(1.0, max(0.0, (self.common_step_counter - at) / ramp))
+        frac = 1.0 if ramp <= 0 else min(1.0, max(0.0, (self.common_step_counter - at) / ramp))
+        return floor + (1.0 - floor) * frac
 
     def save_state(self):
         """Save the curriculum state (the velocity command's kernel stages, whether the arm goals and the action_accel

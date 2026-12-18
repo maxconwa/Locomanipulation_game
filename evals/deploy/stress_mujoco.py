@@ -471,7 +471,7 @@ def run_prepose_job(job, video: str | None = None):
                 # residual zero and their trajectory from the measured angles, a zero command at the gait clock's start
                 for a in actors.values():
                     a.reset_state()
-                sim.start_episode()
+                sim.start_episode(held_target=sim.applied.copy())
                 engaged = True
                 obs = sim.observations()
                 w0 = np.linalg.norm(sim.wrist_poses_b()[:, :3] - sim.believed[:, :3], axis=1).mean()

@@ -125,3 +125,35 @@ def ankle_action_rate_l2(
     ids = [action_order[asset.joint_names[i]] for i in asset_cfg.joint_ids]
     a, prev = term_actions(env, ids)  # the sampled actions, or the policy's mean (smoothness.py)
     return torch.sum(torch.square(prev - a), dim=1)
+
+
+def standing_action_rate_l2(
+    env: ManagerBasedRLEnv,
+    action_name: str = "joint_pos",
+    command_name: str = "base_velocity",
+) -> torch.Tensor:
+    """Squared change of one action term's raw actions (the sampled ones, or the policy's mean: smoothness.py) while
+    standing is commanded, 0 while moving."""
+    manager = env.action_manager
+    start = 0
+    for name, dim in zip(manager.active_terms, manager.action_term_dim):
+        if name == action_name:
+            idx = slice(start, start + dim)
+            break
+        start += dim
+    else:
+        raise KeyError(f"no action term {action_name!r}")
+    a, prev = term_actions(env, idx)
+    standing = standing_command(env, env.command_manager.get_command(command_name)).float()
+    return torch.sum(torch.square(a - prev), dim=1) * standing
+
+
+def standing_joint_vel_l2(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg,
+    command_name: str = "base_velocity",
+) -> torch.Tensor:
+    """Sum of squared joint velocities (rad^2/s^2) for asset_cfg's joints while standing is commanded, 0 while moving."""
+    dq = env.scene[asset_cfg.name].data.joint_vel[:, asset_cfg.joint_ids]
+    standing = standing_command(env, env.command_manager.get_command(command_name)).float()
+    return torch.sum(torch.square(dq), dim=1) * standing

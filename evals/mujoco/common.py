@@ -146,6 +146,8 @@ def read_deploy_settings(run_dir: Path) -> dict:
         **gains,
         "default_joint_pos": per_joint(robot["init_state"]["joint_pos"], names),
         "leg_action_scales": per_joint(legs["scale"], legs["joint_names"]),
+        **({"leg_action_lowpass_hz": float(legs["target_lowpass_hz"])}
+           if float(legs.get("target_lowpass_hz") or 0.0) > 0.0 else {}),
         "arm_residual_scales": [float(arms["residual_gain"]) * s for s in per_joint(arms["scale"], arms["joint_names"])],
         "clip_actions": float(env["clip_actions"]),
         "target_margin": float(legs["target_margin"]),

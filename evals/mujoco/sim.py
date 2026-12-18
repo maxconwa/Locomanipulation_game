@@ -283,6 +283,10 @@ class MarlMujoco:
         self.whole_drives = tuple(whole_drives) if "whole" in actors else ()
         legs_driven = "legs" in actors or "legs" in self.whole_drives
         self.leg_scale = np.asarray(settings["leg_action_scales"], float) if legs_driven else np.zeros(12)
+        lowpass_hz = float(settings.get("leg_action_lowpass_hz") or 0.0)
+        self.legs_lowpass_alpha = (
+            1.0 - math.exp(-2.0 * math.pi * lowpass_hz * self.policy_dt) if lowpass_hz > 0.0 else 1.0
+        )
         self.arm_scale = np.asarray(settings["arm_residual_scales"], float)
         # mdp.IKPostureArmAction's settings and mdp.ArmTargetsCommand's joint solve (export.yaml arm_ik)
         self.arm_ik = c = settings["arm_ik"]
@@ -453,13 +457,16 @@ class MarlMujoco:
             self._dq_filtered = None
             self._sample_dq()
 
-    def start_episode(self):
+    def start_episode(self, held_target: np.ndarray | None = None):
         """The controllers' and commands' state at an episode's start, where the robot is now (the env's action and
         command resets; lmg_deploy's controller.reset at its engage): the targets at the measured angles, the arms'
         trajectory from there at rest, no residual, integral or latch, no arm goal, a zero velocity command, the gait
         clock at 0."""
         q = self.measured_q()
         self.applied = q.copy()
+        self._legs_lowpass = (
+            np.asarray(held_target, float)[self.leg_idx].copy() if held_target is not None else q[self.leg_idx].copy()
+        )
         self.residual = np.zeros(self.n_up)  # the arms' integrated residual, action units (upper-body joints)
         self.ik_q = q[self.up_idx].copy()   # the arms' trajectory target, its own last value
         self.traj_v = np.zeros(self.n_up)   # the trajectory's velocity (rad/s)
@@ -831,7 +838,11 @@ class MarlMujoco:
     def process_actions(self, a_legs: np.ndarray, a_arms: np.ndarray):
         clip = self.clip_actions
         a_legs, a_arms = np.clip(a_legs, -clip, clip), np.clip(a_arms, -clip, clip)
-        self.applied[self.leg_idx] = self._bounded(self.default[self.leg_idx] + self.leg_scale * a_legs, self.leg_idx)
+        leg_target = self.default[self.leg_idx] + self.leg_scale * a_legs
+        if self.leg_scale.any() and self.legs_lowpass_alpha < 1.0:
+            self._legs_lowpass = self._legs_lowpass + self.legs_lowpass_alpha * (leg_target - self._legs_lowpass)
+            leg_target = self._legs_lowpass.copy()
+        self.applied[self.leg_idx] = self._bounded(leg_target, self.leg_idx)
         if not self.use_torso:
             self.applied[TORSO] = self.default[TORSO]  # held at its default angle by its own actuator
         idx = self.up_idx

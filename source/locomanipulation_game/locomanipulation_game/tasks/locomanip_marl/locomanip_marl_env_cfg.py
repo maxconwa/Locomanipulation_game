@@ -107,7 +107,12 @@ AGENT_ACTION_TERMS = {"legs": [LEGS_ACTION], "arms": [ARMS_ACTION]}
 SIM_DT = 0.002            # physics 500 Hz
 DECIMATION = 5            # policy 100 Hz
 # Each env's joint targets reach the robot this many physics substeps late (0-20 ms), drawn at every reset
-ACTION_DELAY_RANGE = (0, 10)
+# Physics substeps (2 ms each) of action delay drawn per reset: 8-28 ms (mean 18 ms), bracketing the real robot's
+# 14-16 ms hip actuation lag + ~4 ms ROS/DDS/safety stack (2026-12-16 SysID & 2026-12-17 real engage).
+ACTION_DELAY_RANGE = (4, 14)
+# Hz: one-pole low-pass on leg joint targets before bounds (alpha = 1 - exp(-2 pi f control_dt) = 0.467 at 100 Hz;
+# passes 1.4 Hz gait at 99% gain / 6.4 deg lag, cuts 22 Hz buzz by 7.0 dB, matches GOLEM lmg_deploy controller.py).
+LEG_ACTION_LOWPASS_HZ = 10.0
 # Sport mode's leg-joint motion by gait phase and velocity (scripts/fit_sport_gait.py, the legs' sport_gait term)
 SPORT_GAIT_REFERENCE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data",
                                                      "sport_gait_reference.npz"))
@@ -254,6 +259,7 @@ class MarlActionsCfg:
         preserve_order=True,
         target_margin=-GOLEM_TARGET_CLIP,
         torque_headroom=TORQUE_HEADROOM,
+        target_lowpass_hz=LEG_ACTION_LOWPASS_HZ,
     )
     arm_pos = mdp.IKPostureArmActionCfg(
         asset_name="robot",
@@ -451,12 +457,20 @@ class LegsRewardsCfg:
     dof_vel = RewTerm(func=mdp.joint_vel_l2, weight=-1.0e-3, params={"asset_cfg": _LEGS})
     dof_acc = RewTerm(func=mdp.joint_acc_l2, weight=-2.5e-7, params={"asset_cfg": _LEGS})
     energy = RewTerm(func=mdp.joint_power_l1, weight=-1.0e-3, params={"asset_cfg": _LEGS})  # mechanical power (W)
-    # --- smoothness, on the raw actions
+    # --- smoothness, on the raw actions (anti-buzz tuning from 2026-12-17 0217_paperv2_engage 21-25 Hz limit cycle)
+    # Keep step-0 movement taxes (action_rate, ankle_action_rate, warm-start action_accel=0) light so early walking
+    # exploration does not collapse into standing still; the 10 Hz leg target low-pass + damped gains + standing-only
+    # penalties suppress 21-25 Hz buzz, and stronger action_accel (-0.25) ramps in once walking clears warm-start.
     action_rate = RewTerm(func=mdp.action_term_rate_l2, weight=-0.1, params={"action_name": LEGS_ACTION})
-    # the second difference, ramped in once the robot walks (LocoManipMarlEnv.action_accel_scale)
-    action_accel = RewTerm(func=mdp.action_term_accel_l2, weight=-0.1, params={"action_name": LEGS_ACTION})
+    # the second difference, 0 through warm start then ramped linearly to -0.25 once the robot walks
+    action_accel = RewTerm(func=mdp.action_term_accel_l2, weight=-0.25, params={"action_name": LEGS_ACTION})
     ankle_action_rate = RewTerm(func=mdp.ankle_action_rate_l2, weight=-0.05,
                                 params={"asset_cfg": SceneEntityCfg("robot", joint_names=ANKLE_JOINT_NAMES)})
+    standing_action_rate = RewTerm(func=mdp.standing_action_rate_l2, weight=-0.25,
+                                   params={"action_name": LEGS_ACTION, "command_name": "base_velocity"})
+    standing_ankle_vel = RewTerm(func=mdp.standing_joint_vel_l2, weight=-0.02,
+                                 params={"asset_cfg": SceneEntityCfg("robot", joint_names=ANKLE_JOINT_NAMES),
+                                         "command_name": "base_velocity"})
     # --- safety
     dof_pos_limits = RewTerm(func=mdp.joint_pos_limits, weight=-5.0, params={"asset_cfg": _LEGS})
     # the targets off their bounds (GOLEM's e-stop range): 1 per joint at a bound, 0 TARGET_BOUND_MARGIN in
@@ -779,9 +793,11 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     warm_start_deadline_steps: int = 0
     """0: no deadline, the gate alone (the paper's warm start). A gate that passes late or never is fixed in the gate
     (its thresholds here, LocoManipMarlEnv._sport_gate, ModalVelocityCommand.sport_metrics), not by a deadline."""
-    # The legs' action_accel penalty ramps in once the robot walks: 0 through the warm start, then from the step the
-    # warm start ends (the gate above, or its deadline) linearly to its full weight over action_accel_ramp_steps. At
-    # its full weight from the start it costs more than a first step earns.
+    # The legs' action_accel penalty holds at action_accel_warm_start_scale (0 by default: any nonzero step-0 floor
+    # paired with EMA/delay taxes first steps into a standing local optimum), then ramps linearly to 1 over
+    # action_accel_ramp_steps once the warm start ends.
+    action_accel_warm_start_scale: float = 0.0
+    """Share of action_accel weight active during warm start (0: off during warm start, 1: full from step 0)."""
     action_accel_ramp_steps: int = 20000
     """Env steps from the ramp's start to action_accel's full weight (0: at once)."""
     smoothness_on_mean_action: list[str] = ["legs"]
