@@ -23,6 +23,7 @@ from isaaclab.utils.math import (compute_pose_error, matrix_from_quat, quat_erro
                                  subtract_frame_transforms)
 
 from ..hip_roll_drive import motor_effort_limits
+from .warm_start_ramp import ramped_lowpass_alpha
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -105,8 +106,16 @@ class BoundedJointPositionAction(_BoundedTargets):
         self._lowpass = self._asset.data.joint_pos[:, self._joint_ids].clone()
         extra = "the default pose held (scale 0): " if self._held else ""
         if not self._held and hz > 0.0:
-            extra += f"target low-pass {hz:g} Hz (alpha={self._lowpass_alpha:.3f}), "
+            ramp_note = ", ramped after warm-start" if cfg.ramp_lowpass else ""
+            extra += f"target low-pass {hz:g} Hz (alpha={self._lowpass_alpha:.3f}{ramp_note}), "
         self._describe(extra)
+
+    @property
+    def effective_lowpass_alpha(self) -> float:
+        """Current one-pole alpha: 1.0 during warm-start when ramp_lowpass is True, else target _lowpass_alpha."""
+        if not self.cfg.ramp_lowpass or self._lowpass_alpha >= 1.0:
+            return self._lowpass_alpha
+        return ramped_lowpass_alpha(self._lowpass_alpha, float(getattr(self._env, "action_accel_scale", 1.0)))
 
     @property
     def applied_actions(self) -> torch.Tensor:
@@ -121,9 +130,13 @@ class BoundedJointPositionAction(_BoundedTargets):
     def process_actions(self, actions: torch.Tensor):
         self._raw_actions[:] = actions
         target = self._raw_actions * self._scale + self._offset
-        if not self._held and self._lowpass_alpha < 1.0:
-            self._lowpass = self._lowpass + self._lowpass_alpha * (target - self._lowpass)
-            target = self._lowpass
+        if not self._held:
+            alpha = self.effective_lowpass_alpha
+            if alpha < 1.0:
+                self._lowpass = self._lowpass + alpha * (target - self._lowpass)
+                target = self._lowpass
+            else:
+                self._lowpass = target.clone()
         bounded = self._apply_bounds(target)
         self._beyond = torch.zeros_like(target) if self._held else (target - bounded).abs() / abs(self._scale)
 
@@ -146,6 +159,8 @@ class BoundedJointPositionActionCfg(JointPositionActionCfg):
     """Share of the effort limit the PD torque of a target may ask for at the measured state."""
     target_lowpass_hz: float = 0.0
     """Hz: one-pole low-pass cutoff on the joint target before bounds (exported as leg_action_lowpass_hz); 0: off."""
+    ramp_lowpass: bool = False
+    """If True, hold alpha=1.0 (unfiltered) through warm-start then ramp to target_lowpass_hz with action_accel_scale."""
 
 
 class IKPostureArmAction(_BoundedTargets):

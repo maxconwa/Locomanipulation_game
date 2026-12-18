@@ -120,6 +120,30 @@ def drive_rigid_prob(rigid_prob: float, ramp: float) -> float:
     return 1.0 - ramp * (1.0 - float(rigid_prob))
 
 
+def ramped_delay_range(
+    warm_start_range: tuple[int, int] | None, target_range: tuple[int, int], ramp: float
+) -> tuple[int, int]:
+    """Interpolate inclusive physics-substep delay bounds from warm_start_range (ramp 0) to target_range (ramp 1)."""
+    if warm_start_range is None:
+        return int(target_range[0]), int(target_range[1])
+    r = min(max(float(ramp), 0.0), 1.0)
+    lo = int(round(warm_start_range[0] + r * (target_range[0] - warm_start_range[0])))
+    hi = int(round(warm_start_range[1] + r * (target_range[1] - warm_start_range[1])))
+    return min(lo, hi), max(lo, hi)
+
+
+def ramped_lowpass_alpha(target_alpha: float, ramp: float) -> float:
+    """Interpolate one-pole low-pass alpha from 1.0 (unfiltered at ramp 0) to target_alpha (ramp 1)."""
+    r = min(max(float(ramp), 0.0), 1.0)
+    return 1.0 - r * (1.0 - float(target_alpha))
+
+
+def ramped_threshold(warm_start_value: float, target_value: float, ramp: float) -> float:
+    """Linearly interpolate a scalar threshold from warm_start_value (ramp 0) to target_value (ramp 1)."""
+    r = min(max(float(ramp), 0.0), 1.0)
+    return float(warm_start_value) + r * (float(target_value) - float(warm_start_value))
+
+
 def redraw_rigid(rigid: torch.Tensor, env_ids, prob: float, generator: torch.Generator | None = None) -> torch.Tensor:
     """rigid (num_envs,) with the flags of env_ids drawn again, each rigid with prob (in place; returned)."""
     ids = torch.as_tensor(env_ids, device=rigid.device, dtype=torch.long)

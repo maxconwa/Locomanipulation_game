@@ -7,11 +7,13 @@ import torch
 from typing import TYPE_CHECKING
 
 from isaaclab.assets import Articulation
-from isaaclab.managers import SceneEntityCfg
+from isaaclab.managers import ManagerTermBase, RewardTermCfg, SceneEntityCfg
 from isaaclab.sensors import ContactSensor
 from isaaclab.utils.math import quat_apply_inverse, yaw_quat
 
+from ..hip_roll_drive import motor_effort_limits
 from ..smoothness import term_actions
+from .warm_start_ramp import ramped_threshold
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -64,16 +66,23 @@ def contact_matches_phase(
 
 
 def feet_contact_forces(
-    env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, max_force: float = 700.0, window: int = 3
+    env: ManagerBasedRLEnv,
+    sensor_cfg: SceneEntityCfg,
+    max_force: float = 700.0,
+    window: int = 3,
+    max_force_warm_start: float | None = None,
 ) -> torch.Tensor:
     """Each foot's contact force above max_force, summed (N): per foot the peak over the policy step's physics
     substeps of the force averaged over `window` consecutive substeps (6 ms at 500 Hz). The raw per-substep peak
-    caught every landing's spike, and a policy charged with it stopped stepping."""
+    caught every landing's spike, and a policy charged with it stopped stepping. With max_force_warm_start set,
+    the ceiling ramps from max_force_warm_start (warm-start) down to max_force with env.action_accel_scale."""
     sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
     force = sensor.data.net_forces_w_history[:, :, sensor_cfg.body_ids, :].norm(dim=-1)
     if window > 1:
         force = force.unfold(1, window, 1).mean(dim=-1)  # (N, T - window + 1, B)
-    return torch.sum((force.max(dim=1)[0] - max_force).clip(min=0.0), dim=1)
+    limit = (ramped_threshold(max_force_warm_start, max_force, float(getattr(env, "action_accel_scale", 1.0)))
+             if max_force_warm_start is not None else max_force)
+    return torch.sum((force.max(dim=1)[0] - limit).clip(min=0.0), dim=1)
 
 
 def body_pair_offset_band(
@@ -157,3 +166,103 @@ def standing_joint_vel_l2(
     dq = env.scene[asset_cfg.name].data.joint_vel[:, asset_cfg.joint_ids]
     standing = standing_command(env, env.command_manager.get_command(command_name)).float()
     return torch.sum(torch.square(dq), dim=1) * standing
+
+
+class feet_impact_vel_l2(ManagerTermBase):
+    """Squared excess downward foot velocity (m^2/s^2) on touchdown (first contact step after airborne), ramped in
+    after warm-start with env.action_accel_scale so early stepping is never suppressed.
+
+    Uses the previous step's airborne vertical velocity (before PhysX's floor impulse snaps vz to ~0), penalizing
+    only downward speed exceeding max_speed (m/s).
+    """
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        scfg = cfg.params["sensor_cfg"]
+        n_feet = (len(scfg.body_ids) if isinstance(scfg.body_ids, (list, tuple))
+                  else len(env.scene.sensors[scfg.name].body_names))
+        self._prev_contact = torch.ones((env.num_envs, n_feet), dtype=torch.bool, device=env.device)
+        self._prev_vz = torch.zeros((env.num_envs, n_feet), device=env.device)
+
+    def reset(self, env_ids=None):
+        ids = slice(None) if env_ids is None else env_ids
+        self._prev_contact[ids] = True
+        self._prev_vz[ids] = 0.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRLEnv,
+        asset_cfg: SceneEntityCfg,
+        sensor_cfg: SceneEntityCfg,
+        max_speed: float = 0.20,
+        contact_threshold: float = 10.0,
+        ramped: bool = True,
+    ) -> torch.Tensor:
+        sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
+        fz = sensor.data.net_forces_w_history[:, :, sensor_cfg.body_ids, 2].max(dim=1)[0]
+        in_contact = fz > contact_threshold
+        touchdown = in_contact & ~self._prev_contact
+        vz = env.scene[asset_cfg.name].data.body_lin_vel_w[:, asset_cfg.body_ids, 2]
+        # Impact speed: worst downward speed between the last airborne step and the current step
+        impact_vz = torch.minimum(self._prev_vz, vz)
+        excess = (-impact_vz - max_speed).clamp(min=0.0)
+        penalty = torch.sum(torch.square(excess) * touchdown.float(), dim=1)
+        self._prev_contact[:] = in_contact
+        self._prev_vz[:] = vz
+        if ramped:
+            penalty = penalty * float(getattr(env, "action_accel_scale", 1.0))
+        return penalty
+
+
+def feet_heel_toe_pitch_exp(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg,
+    command_name: str = "base_velocity",
+    landing_pitch_rad: float = -0.175,
+    std: float = 0.15,
+    min_fwd_speed: float = 0.10,
+) -> torch.Tensor:
+    """In [0, 2] while walking (0 while standing): shapes foot sole pitch for heel-toe forward walking.
+
+    Foot sole pitch = -asin(R_foot[2, 0]) where + is toe-down and - is toe-up (heel-first):
+    - Late swing (phase >= 0.80): targets landing_pitch_rad (-10 deg, toes up) when walking forward
+      (vx_cmd >= min_fwd_speed), else 0 deg (flat) for backward/lateral stepping.
+    - Mid-stance (0.08 <= phase < 0.38): targets 0 deg (flat sole).
+    - Push-off / early swing: unconstrained so toe-off rolls naturally.
+    """
+    cmd = env.command_manager.get_command(command_name)
+    moving = (~standing_command(env, cmd)).float()
+    q = env.scene[asset_cfg.name].data.body_quat_w[:, asset_cfg.body_ids]  # (N, 2, 4) wxyz
+    w, x, y, z = q.unbind(-1)
+    r20 = (2.0 * (x * z - w * y)).clamp(-1.0, 1.0)
+    sole_pitch = -torch.asin(r20)  # + toe down, - toe up (heel-first)
+
+    phase = leg_phase(env, command_name)
+    late_swing = phase >= 0.80
+    mid_stance = (phase >= 0.08) & (phase < 0.38)
+    fwd = (cmd[:, 0] >= min_fwd_speed).unsqueeze(1)
+    target = torch.where(late_swing & fwd, landing_pitch_rad, 0.0)
+    active = (late_swing | mid_stance).float()
+    score = active * torch.exp(-torch.square((sole_pitch - target) / std))
+    return torch.sum(score, dim=1) * moving
+
+
+def standing_torque_symmetry_l2(
+    env: ManagerBasedRLEnv,
+    left_cfg: SceneEntityCfg,
+    right_cfg: SceneEntityCfg,
+    mirror: tuple[float, ...],
+    command_name: str = "base_velocity",
+) -> torch.Tensor:
+    """Normalized squared L/R leg torque asymmetry while standing (0 while moving).
+
+    Closes the closed-chain double-stance loophole where joint angles and vertical Fz match while
+    L/R knees and ankles fight each other with asymmetric torques.
+    """
+    asset: Articulation = env.scene[left_cfg.name]
+    tau = asset.data.applied_torque
+    lim = motor_effort_limits(asset)[:, left_cfg.joint_ids].clamp(min=1.0)
+    sign = tau.new_tensor(mirror)
+    diff = (tau[:, left_cfg.joint_ids] - sign * tau[:, right_cfg.joint_ids]) / lim
+    standing = standing_command(env, env.command_manager.get_command(command_name)).float()
+    return torch.sum(torch.square(diff), dim=1) * standing

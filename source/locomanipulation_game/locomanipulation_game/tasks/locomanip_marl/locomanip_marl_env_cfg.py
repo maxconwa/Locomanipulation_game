@@ -109,9 +109,13 @@ DECIMATION = 5            # policy 100 Hz
 # Each env's joint targets reach the robot this many physics substeps late (0-20 ms), drawn at every reset
 # Physics substeps (2 ms each) of action delay drawn per reset: 8-28 ms (mean 18 ms), bracketing the real robot's
 # 14-16 ms hip actuation lag + ~4 ms ROS/DDS/safety stack (2026-12-16 SysID & 2026-12-17 real engage).
+# During warm-start, delay holds at ACTION_DELAY_WARM_START_RANGE (0-4 ms) and ramps linearly to ACTION_DELAY_RANGE
+# after the warm-start gate passes so step-0 walking exploration is never stalled by 30+ ms loop lag.
 ACTION_DELAY_RANGE = (4, 14)
+ACTION_DELAY_WARM_START_RANGE = (0, 2)
 # Hz: one-pole low-pass on leg joint targets before bounds (alpha = 1 - exp(-2 pi f control_dt) = 0.467 at 100 Hz;
 # passes 1.4 Hz gait at 99% gain / 6.4 deg lag, cuts 22 Hz buzz by 7.0 dB, matches GOLEM lmg_deploy controller.py).
+# Ramped from alpha=1.0 (unfiltered) during warm-start to 10 Hz after warm-start (BoundedJointPositionAction.ramp_lowpass).
 LEG_ACTION_LOWPASS_HZ = 10.0
 # Sport mode's leg-joint motion by gait phase and velocity (scripts/fit_sport_gait.py, the legs' sport_gait term)
 SPORT_GAIT_REFERENCE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data",
@@ -260,6 +264,7 @@ class MarlActionsCfg:
         target_margin=-GOLEM_TARGET_CLIP,
         torque_headroom=TORQUE_HEADROOM,
         target_lowpass_hz=LEG_ACTION_LOWPASS_HZ,
+        ramp_lowpass=True,
     )
     arm_pos = mdp.IKPostureArmActionCfg(
         asset_name="robot",
@@ -427,6 +432,10 @@ class LegsRewardsCfg:
     feet_pass = RewTerm(func=mdp.feet_pass_cycle, weight=1.0, params={
         "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_LINK_NAMES, preserve_order=True),
         "command_name": "base_velocity", "target": 0.05, "min_speed": 0.15})
+    # forward walk heel-toe sole pitch: toes up (-10 deg) in late swing, flat (0 deg) in mid-stance; flat for bwd/lat
+    feet_heel_toe = RewTerm(func=mdp.feet_heel_toe_pitch_exp, weight=1.5, params={
+        "asset_cfg": _FEET, "command_name": "base_velocity", "landing_pitch_rad": -0.175,
+        "std": 0.15, "min_fwd_speed": 0.10})
     # --- posture: 1 inside each band, falling off outside it
     feet_distance = RewTerm(func=mdp.body_pair_offset_band, weight=0.5, params={
         "asset_cfg": _FEET, "axis": 1, "min_dist": FEET_DISTANCE_RANGE[0], "max_dist": FEET_DISTANCE_RANGE[1]})
@@ -478,8 +487,12 @@ class LegsRewardsCfg:
         "action_name": LEGS_ACTION, "margin": TARGET_BOUND_MARGIN, "joint_weights": {".*_ankle_roll_joint": 3.0}})
     action_beyond_clip = RewTerm(func=mdp.action_beyond_clip, weight=-0.02,
                                  params={"agent": "legs", "action_name": LEGS_ACTION, "clip": CLIP_ACTIONS})
-    feet_contact_forces = RewTerm(func=mdp.feet_contact_forces, weight=-0.01,
-                                  params={"sensor_cfg": _FEET_CONTACT, "max_force": 1400.0, "window": 3})
+    feet_contact_forces = RewTerm(func=mdp.feet_contact_forces, weight=-0.02,
+                                  params={"sensor_cfg": _FEET_CONTACT, "max_force": 900.0,
+                                          "max_force_warm_start": 1400.0, "window": 3})
+    # touchdown downward foot velocity above 0.20 m/s, ramped in after warm-start to soften real-robot stomps
+    feet_impact_vel = RewTerm(func=mdp.feet_impact_vel_l2, weight=-15.0,
+                              params={"asset_cfg": _FEET, "sensor_cfg": _FEET_CONTACT_ORDERED, "max_speed": 0.20})
     self_collision = RewTerm(func=mdp.self_contacts_involving, weight=-1.0,
                              params={**_SELF_CONTACT_PARAMS, "own_links": LEGS_OWN_LINKS})
     knee_valgus = RewTerm(func=mdp.knee_valgus, weight=-10.0, params={
@@ -506,6 +519,10 @@ class LegsRewardsCfg:
     # standing: the legs mirrored and the pelvis level in roll (GOLEM's sim: knees 0.87 / 0.76, roll -4.3 deg)
     stance_symmetry = RewTerm(func=mdp.stance_symmetry_l2, weight=-5.0, params={
         "left_cfg": _side("left"), "right_cfg": _side("right"), "mirror": _MIRROR, "roll_weight": 4.0,
+        "command_name": "base_velocity"})
+    # standing: L/R leg torque symmetry (closes the double-stance loophole where angles match while knees/ankles fight)
+    standing_torque_symmetry = RewTerm(func=mdp.standing_torque_symmetry_l2, weight=-2.0, params={
+        "left_cfg": _side("left"), "right_cfg": _side("right"), "mirror": _MIRROR,
         "command_name": "base_velocity"})
     # standing, goals within the standing reach: the pelvis level in pitch (std 0.05 rad: 3 deg off pays 0.70; the
     # deploy gate's prepose stance sat 4.5-11.7 deg pitched)
@@ -840,6 +857,10 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     measured stops either way (golem_safety.py)."""
     action_delay_range: tuple[int, int] | None = ACTION_DELAY_RANGE
     """Physics substeps each env's joint targets reach the robot late, drawn at each reset; None: on time."""
+    action_delay_warm_start_range: tuple[int, int] | None = ACTION_DELAY_WARM_START_RANGE
+    """Physics-substep delay bounds during warm-start (ramped to action_delay_range via action_accel_scale); None: off."""
+    legs_symmetry_loss_scale: float = 1.0
+    """Weight of the left-right mirror equivariance loss on the legs actor (symmetry.py; 0: disabled)."""
     encoder_offset_rad: dict[str, float] | None = ENCODER_OFFSET_RAD
     """rad: each named joint's encoder offset, uniform +- per reset (joint name pattern -> range; joint_noise.py): the
     actors' joint_pos reads angle + offset and the joint settles at target - offset. None: none."""

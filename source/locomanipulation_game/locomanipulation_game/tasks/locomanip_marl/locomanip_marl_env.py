@@ -44,10 +44,11 @@ from isaaclab.utils.math import quat_apply_inverse
 from .golem_safety import JOINT_STOPS, GolemEstopMonitor
 from .hip_roll_drive import HIP_ROLL_GROUP, reported_joint_state
 from .imu_filter import GyroLowpass
-from .mdp.warm_start_ramp import drive_rigid_prob
+from .mdp.warm_start_ramp import drive_rigid_prob, ramped_delay_range
 from .joint_noise import per_joint
 from .lowstate_imu import LowstateImu
 from .smoothness import MeanActions
+from .symmetry import LegsMirrorSpec
 from .locomanip_marl_env_cfg import ARM_COMMAND, LocoManipMarlEnvCfg
 
 
@@ -156,15 +157,20 @@ class LocoManipMarlEnv(DirectMARLEnv):
         self._delay_back: list[torch.Tensor] = []
         self._substep = 0
         if self.cfg.action_delay_range is not None:
-            low, high = self.cfg.action_delay_range
+            low, high = self.effective_delay_range()
+            max_high = max(self.cfg.action_delay_range[1],
+                           self.cfg.action_delay_warm_start_range[1] if self.cfg.action_delay_warm_start_range else 0)
             self._delay_steps = torch.randint(low, high + 1, (self.num_envs,), device=self.device)
             self._refresh_delay_back()
-            depth = -(-high // self.cfg.decimation)  # a delay of d substeps reaches back ceil(d / decimation) steps
+            depth = -(-max_high // self.cfg.decimation)  # a delay of d substeps reaches back ceil(d / decimation) steps
             self._target_history = [
                 self._robot.data.joint_pos[:, term._joint_ids].unsqueeze(1).repeat(1, depth + 1, 1).clone()
                 for term in self._delay_terms
             ]
-            print(f"[INFO] Action delay: {low}-{high} physics substeps per env, drawn at each reset")
+            ws = self.cfg.action_delay_warm_start_range
+            ramp_note = f" (ramping from {ws[0]}-{ws[1]} after warm-start)" if (ws is not None and self.cfg.training) else ""
+            print(f"[INFO] Action delay: {self.cfg.action_delay_range[0]}-{self.cfg.action_delay_range[1]} physics "
+                  f"substeps per env{ramp_note}, drawn at each reset")
 
         # -- the joint encoders' offsets (cfg.encoder_offset_rad, joint_noise.py), per env and robot joint, drawn at each
         # reset: the actors read angle + offset (mdp.joint_pos_rel_measured), the motors put the joints at target - offset
@@ -375,7 +381,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self.mean_actions.reset(env_ids)
         self._prev_leg_target[env_ids] = self._legs_term._applied[env_ids]  # the measured pose, the first rate's base
         if self._target_history:
-            low, high = self.cfg.action_delay_range
+            low, high = self.effective_delay_range()
             self._delay_steps[env_ids] = torch.randint(low, high + 1, (len(env_ids),), device=self.device)
             self._refresh_delay_back()
             for term, history in zip(self._delay_terms, self._target_history):
@@ -521,6 +527,12 @@ class LocoManipMarlEnv(DirectMARLEnv):
             print(f"[INFO] action_accel ramps in from step {self.common_step_counter}"
                   f"{' (the tracking gate passed)' if sport else ' (deadline)'} over {cfg.action_accel_ramp_steps} steps")
         self._warm_start_log["Curriculum/action_accel_scale"] = torch.tensor(self.action_accel_scale, device=self.device)
+        if self.cfg.action_delay_range is not None:
+            d_lo, d_hi = self.effective_delay_range()
+            self._warm_start_log["Curriculum/action_delay_low"] = torch.tensor(float(d_lo), device=self.device)
+            self._warm_start_log["Curriculum/action_delay_high"] = torch.tensor(float(d_hi), device=self.device)
+        self._warm_start_log["Curriculum/leg_lowpass_alpha"] = torch.tensor(
+            float(self._legs_term.effective_lowpass_alpha), device=self.device)
         arm = self._arm_command
         if not arm.goals_enabled and (sport or deadline):
             arm.goals_enabled = True
@@ -613,6 +625,28 @@ class LocoManipMarlEnv(DirectMARLEnv):
     """
     Curriculum state.
     """
+
+    def effective_delay_range(self) -> tuple[int, int]:
+        """Current inclusive (low, high) physics-substep delay bounds: ramped from action_delay_warm_start_range to
+        action_delay_range via action_accel_scale while training, else action_delay_range directly."""
+        target = self.cfg.action_delay_range
+        ws = getattr(self.cfg, "action_delay_warm_start_range", None)
+        if ws is None or not self.cfg.training:
+            return int(target[0]), int(target[1])
+        return ramped_delay_range(ws, target, self.action_accel_scale)
+
+    def symmetry_spec(self, agent: str):
+        """Return (LegsMirrorSpec, loss_scale) for agent when left-right mirror symmetry is active, else None."""
+        scale = float(getattr(self.cfg, "legs_symmetry_loss_scale", 0.0) or 0.0)
+        if agent != "legs" or scale <= 0.0:
+            return None
+        spec = getattr(self, "_legs_mirror_spec", None)
+        if spec is None:
+            term_names = self.observation_manager.active_terms["legs"]
+            spec = LegsMirrorSpec(term_names, device=self.device)
+            self._legs_mirror_spec = spec
+            print(f"[INFO] Legs mirror symmetry loss enabled: weight {scale:g}, obs terms {term_names}")
+        return spec, scale
 
     @property
     def action_accel_scale(self) -> float:

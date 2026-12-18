@@ -36,6 +36,8 @@ from skrl.multi_agents.torch.mappo.mappo import compute_gae
 from skrl.resources.schedulers.torch import KLAdaptiveLR
 from skrl.utils.runner.torch import Runner
 
+from .symmetry import compute_recurrent_symmetry_loss
+
 __all__ = ["LSTMGaussianPolicy", "MarlRunner", "MultiHeadValue", "RecurrentMAPPO", "RewardShareMAPPO",
            "per_action_dims", "reward_share_streams", "reward_share_targets"]
 
@@ -474,6 +476,8 @@ class RecurrentMAPPO(MAPPO):
     gradient and stay bit for bit as they are, and the learning-rate schedule (one rate for the agent's actor and
     critic) is not stepped, since a frozen actor's KL of about 0 would drive it to its cap. The observation and state
     scalers are fitted as in any update."""
+    symmetry_spec = None
+    """callable(uid) -> (LegsMirrorSpec, weight) | None, set by MarlRunner from the env (LocoManipMarlEnv.symmetry_spec)."""
 
     def update(self, *, timestep: int, timesteps: int, uid: str) -> None:
         # the rollout is over: the next act reads the policy's action dimensions again (_latch_action_dims); this
@@ -528,8 +532,9 @@ class RecurrentMAPPO(MAPPO):
         batches = memory.sample_all(names=names, mini_batches=mini_batches, sequence_length=length)
         rnn_batches = memory.sample_all(names=self._rnn_names[uid], mini_batches=mini_batches, sequence_length=length)
 
-        cumulative_policy_loss = cumulative_entropy_loss = cumulative_value_loss = 0
+        cumulative_policy_loss = cumulative_entropy_loss = cumulative_value_loss = cumulative_sym_loss = 0
         cumulative_head_losses = torch.zeros(2, device=self.device)
+        sym = self.symmetry_spec(uid) if (self.symmetry_spec and not frozen) else None
         for epoch in range(self.cfg.learning_epochs[uid]):
             kl_divergences = []
             for batch, rnn_batch in zip(batches, rnn_batches):
@@ -564,6 +569,14 @@ class RecurrentMAPPO(MAPPO):
                         ratio, 1.0 - self.cfg.ratio_clip[uid], 1.0 + self.cfg.ratio_clip[uid]
                     )
                     policy_loss = -torch.min(surrogate, surrogate_clipped).mean()
+                    if sym is not None:
+                        sym_spec, sym_weight = sym
+                        sym_loss = compute_recurrent_symmetry_loss(
+                            policy, sampled_observations, inputs["observations"], self._observation_preprocessor[uid],
+                            sampled_terminated, sampled_truncated, sym_spec, sym_weight,
+                        )
+                    else:
+                        sym_loss = 0
 
                     predicted_values, _ = value.act(inputs, role="value")
                     if self.cfg.value_clip[uid] > 0:
@@ -579,7 +592,7 @@ class RecurrentMAPPO(MAPPO):
                         value_loss = self.cfg.value_loss_scale[uid] * F.mse_loss(sampled_returns, predicted_values)
 
                 self.optimizers[uid].zero_grad()
-                loss = value_loss if frozen else policy_loss + entropy_loss + value_loss
+                loss = value_loss if frozen else policy_loss + entropy_loss + sym_loss + value_loss
                 self.scaler.scale(loss).backward()
                 if config.torch.is_distributed:
                     policy.reduce_parameters()
@@ -595,6 +608,8 @@ class RecurrentMAPPO(MAPPO):
                 cumulative_value_loss += value_loss.item()
                 if self.cfg.entropy_loss_scale[uid]:
                     cumulative_entropy_loss += entropy_loss.item()
+                if sym is not None:
+                    cumulative_sym_loss += sym_loss.item()
 
             if self.schedulers[uid] and not frozen:
                 if isinstance(self.schedulers[uid], KLAdaptiveLR):
@@ -615,6 +630,8 @@ class RecurrentMAPPO(MAPPO):
             self.track_data(f"Loss / Value loss tracking head ({uid})", head[1])
         if self.cfg.entropy_loss_scale[uid]:
             self.track_data(f"Loss / Entropy loss ({uid})", cumulative_entropy_loss / steps)
+        if sym is not None:
+            self.track_data(f"Loss / Symmetry loss ({uid})", cumulative_sym_loss / steps)
         self.track_data(f"Policy / Standard deviation ({uid})", policy.distribution(role="policy").stddev.mean().item())
         if self.schedulers[uid]:
             self.track_data(f"Learning / Learning rate ({uid})", self.schedulers[uid].get_last_lr()[0])
@@ -676,6 +693,7 @@ class MarlRunner(Runner):
         self.agent.policy_frozen = getattr(env.unwrapped, "policy_frozen", None)
         self.agent.policy_action_dims = getattr(env.unwrapped, "policy_action_dims", None)
         self.agent.mean_action_sink = getattr(env.unwrapped, "set_policy_mean_actions", None)
+        self.agent.symmetry_spec = getattr(env.unwrapped, "symmetry_spec", None)
 
     def _generate_models(self, env, cfg: dict):
         if not self._rnn_cfg:

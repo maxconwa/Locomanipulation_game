@@ -343,14 +343,13 @@ def feet_swing_height_tracking_exp(
     above_ground: bool = False,
     std: float = 0.03,
 ) -> torch.Tensor:
-    """sin(pi * s) * exp(-(foot_z - reference)^2 / std^2) per foot in its swing phase, summed over the feet; stance
+    """sin^2(pi * s) * exp(-(foot_z - reference)^2 / std^2) per foot in its swing phase, summed over the feet; stance
     feet give 0.
 
-    s is the swing's progress on the gait clock and the reference rest_height + lift_height * sin(pi * s), over the
-    ground under the pelvis with above_ground (terrain.py), else over z = 0. The error is two-sided (the foot goes to the reference's height, not past
-    it) and weighted by the reference's own lift share sin(pi * s): at the swing's ends the reference sits at
-    rest_height, where a dragged foot matches it (unweighted, that paid a dragged foot 0.31 of a full lift; weighted,
-    0.15 at std 0.03, and 0.54 at half the lift height).
+    s is the swing's progress on the gait clock and the reference rest_height + lift_height * sin^2(pi * s), over the
+    ground under the pelvis with above_ground (terrain.py), else over z = 0. Using sin^2(pi * s) instead of sin(pi * s)
+    keeps the same apex height at s = 0.5 while giving dz/ds = 0 at lift-off (s = 0) and touchdown (s = 1), preventing
+    the reference from commanding a steep downward slam at footstrike.
     """
     asset = env.scene[asset_cfg.name]
     foot_z = asset.data.body_pos_w[:, asset_cfg.body_ids, 2]
@@ -359,7 +358,7 @@ def feet_swing_height_tracking_exp(
     phase = leg_phase(env, command_name)
     swing = phase >= STANCE_THRESHOLD
     progress = ((phase - STANCE_THRESHOLD) / (1.0 - STANCE_THRESHOLD)).clamp(0.0, 1.0)
-    lift_share = torch.sin(torch.pi * progress)
+    lift_share = torch.square(torch.sin(torch.pi * progress))
     reference = rest_height + lift_height * lift_share
     error_sq = torch.square(foot_z - reference)
     kernel = torch.exp(-error_sq / std**2)
