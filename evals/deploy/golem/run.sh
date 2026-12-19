@@ -63,16 +63,23 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
 } > "$OUT/lmg_evals.yaml"
 
 # the standing arm goals the driver sends (an export that takes them), drawn as training draws them: a pool row per
-# arm, pairs whose solutions collide drawn again
+# arm, pairs whose solutions collide drawn again. The pool holds wrist poses in the stance frame; /grasp_frame_target
+# takes each arm's grasp frame (the URDF's <arm>_grasp_frame, fixed on the wrist_yaw_link with no rotation): so the
+# pinch point (ArmKinematics.pinch_points, the same URDF offset) with the wrist's orientation, still in the stance frame
 (cd "$REPO" && ${SCORE_PYTHON:-python3} -c "
 import sys
 import numpy as np
+import torch
 from evals.common import program
 from evals.mujoco import common, runner
 settings = common.load_deploy_cfg(sys.argv[1])
 if settings['arm_goals']:
     pool, rng = runner.GoalPool(settings), np.random.default_rng(0)
-    np.save(sys.argv[2], np.stack([pool.draw(rng)[0] for _ in range(program.ARMS_ONLY_GOALS)]))
+    wrists = np.stack([pool.draw(rng)[0] for _ in range(program.ARMS_ONLY_GOALS)])   # (goals, arm, 7)
+    grasp = wrists.copy()
+    for arm in range(2):
+        grasp[:, arm, :3] = pool._kin.pinch_points(torch.tensor(wrists[:, arm], dtype=pool._kin.dtype), arm).numpy()
+    np.save(sys.argv[2], grasp)
 " "$EXPORT" "$OUT/arm_goals.npy")
 
 echo "[lmg_evals] DDS domain $ROS_DOMAIN_ID, output in $OUT"

@@ -1,8 +1,11 @@
 """The deploy test's driver, in GOLEM's ros container (run.sh starts it): confirm the engage as the operator does,
 wait for the policy node's release of the sim's elastic band, then send THE command program (evals/common/program.py,
 its moves and stops from "standing free" on) on /cmd_vel at 50 Hz of sim time, and, if the export takes arm goals,
-the standing goals run.sh drew from its goal pool (<out>/arm_goals.npy: per goal a wrist pose per arm, pelvis frame,
-x y z qw qx qy qz) on /marl_deploy_node/arm_goal. Every segment is marked in events.json (with its sim time); GOLEM's
+the standing goals run.sh drew from its goal pool (<out>/arm_goals.npy: per goal each arm's grasp-frame pose in the
+stance frame, x y z qw qx qy qz) as /grasp_frame_target goals (custom_ros_messages/GraspFrameTarget: frame "stance",
+which keeps a goal's height over the ground as training does), one at a time, each with GOAL_EVERY_S of timeout and
+given GOAL_EVERY_S before the next. Per goal its outcome and the action's feedback (each grasp frame's distance and
+angle to its target) go to lmg_evals.npz. Every segment is marked in events.json (with its sim time); GOLEM's
 stack-test driver records /cmd_vel, /lowcmd's writers and SLAM's streams (drive.npz). Python 3.10 + rclpy, numpy,
 yaml (the ros image's).
 
@@ -12,7 +15,6 @@ yaml (the ros image's).
 from __future__ import annotations
 
 import argparse
-import math
 import os
 import sys
 import time
@@ -28,6 +30,8 @@ import test_sim_stack as stack_test  # noqa: E402
 from evals.common import program  # noqa: E402
 
 POLICY = "/home/code/core_ws/src/lmg_deploy/policies/h12"
+GRASP_ACTION = "/grasp_frame_target"   # lmg_deploy's grasp_server.py (marl_deploy_node), GraspFrameTarget.action
+GOAL_FRAME = "stance"                  # the controller's stance frame (grasp_server.STANCE_FRAME) in TF
 PUBLISH_DT = 0.02   # s of sim time between /cmd_vel messages
 WALL_LIMIT = 900.0  # s: the program must finish within this wall time
 
@@ -36,9 +40,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
-    from geometry_msgs.msg import Pose, PoseArray, Twist
-    from std_msgs.msg import Float32MultiArray, String
-    from std_srvs.srv import Trigger
+    from custom_ros_messages.action import GraspFrameTarget
+    from geometry_msgs.msg import PoseStamped, Twist
+    from rclpy.action import ActionClient
+    from std_msgs.msg import String
     settings = yaml.safe_load(open(os.path.join(POLICY, "export.yaml")))
     # the run's velocity command range's edge per axis
     full = tuple(float(max(abs(v) for v in settings["command_ranges"][axis]))
@@ -46,12 +51,11 @@ def main() -> int:
     d = stack_test.Driver(a.out)
     d.name = "lmg_evals"
     cmd_pub = d.node.create_publisher(Twist, "/cmd_vel", 10)
-    goal_pub = d.node.create_publisher(PoseArray, "/marl_deploy_node/arm_goal", 10)
-    end_goal = d.node.create_client(Trigger, "/marl_deploy_node/end_arm_goal")
+    grasp = ActionClient(d.node, GraspFrameTarget, GRASP_ACTION)
     d.info["program_full"] = list(full)
-    wrist, states = [], []   # (sim t, the node's wrist errors), (sim t, its state on a change)
-    d.node.create_subscription(Float32MultiArray, "/marl_deploy_node/wrist_error",
-                               lambda m: wrist.append([d._sim()] + list(m.data)), 10)
+    # (sim t, goal index, left m, left rad, right m, right rad): the action's feedback; per goal (index, sent sim t,
+    # ended sim t, outcome: GraspFrameTarget.Result's constant, -1 refused or no result)
+    feedback, results, states = [], [], []
 
     def on_state(m):
         if not states or states[-1][1] != m.data:
@@ -93,27 +97,47 @@ def main() -> int:
         d.mark("program_end")
         goals_file = os.path.join(a.out, "arm_goals.npy")
         if os.path.isfile(goals_file):
-            for g, poses in enumerate(np.load(goals_file)):
-                pa = PoseArray()
-                pa.header.frame_id = "pelvis"
-                for row in poses:
-                    p = Pose()
-                    p.position.x, p.position.y, p.position.z = (float(v) for v in row[:3])
-                    p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z = (float(v) for v in row[3:7])
-                    pa.poses.append(p)
-                goal_pub.publish(pa)
-                d.mark("arm_goal", index=g)
-                d.spin_for(program.GOAL_EVERY_S)
-            if end_goal.wait_for_service(timeout_sec=2.0):
-                end_goal.call_async(Trigger.Request())
+            if not grasp.wait_for_server(timeout_sec=10.0):
+                d.mark("no_grasp_server", action=GRASP_ACTION)
+            else:
+                for g, poses in enumerate(np.load(goals_file)):
+                    goal = GraspFrameTarget.Goal()
+                    for side, row in zip(("left", "right"), poses):
+                        target = PoseStamped()
+                        target.header.frame_id = GOAL_FRAME
+                        pos = target.pose.position
+                        pos.x, pos.y, pos.z = (float(v) for v in row[:3])
+                        o = target.pose.orientation
+                        o.w, o.x, o.y, o.z = (float(v) for v in row[3:7])
+                        setattr(goal, side, target)
+                    goal.plan = False
+                    goal.timeout.sec = int(program.GOAL_EVERY_S)
+                    goal.timeout.nanosec = int(round((program.GOAL_EVERY_S % 1.0) * 1e9))
+                    sent = d._sim()
+                    d.mark("arm_goal", index=g)
+
+                    def on_feedback(m, g=g):
+                        f = m.feedback
+                        feedback.append([d._sim(), g, f.left_error_m, f.left_error_rad, f.right_error_m,
+                                         f.right_error_rad])
+                    handle = d.wait_future(grasp.send_goal_async(goal, feedback_callback=on_feedback), 10.0)
+                    outcome, message = -1, "refused"
+                    if handle is not None and handle.accepted:
+                        got = d.wait_future(handle.get_result_async(), program.GOAL_EVERY_S * 4 + 30.0)
+                        outcome, message = (int(got.result.outcome), got.result.message) if got is not None \
+                            else (-1, "no result")
+                    results.append([g, sent, d._sim(), outcome])
+                    d.mark("arm_goal_result", index=g, outcome=outcome, message=message[:200])
+                    left = program.GOAL_EVERY_S - (d._sim() - sent)   # each goal its GOAL_EVERY_S, as training paces
+                    if left > 0.0:
+                        d.spin_for(left)
             d.mark("arms_end")
             d.spin_for(2.0)
         d.spin_for(stack_test.SETTLE_S)
         return 0
     finally:
-        n = max((len(w) for w in wrist), default=1)
-        np.savez(os.path.join(a.out, "lmg_evals.npz"),
-                 wrist=np.array([w + [math.nan] * (n - len(w)) for w in wrist], float).reshape(-1, n))
+        np.savez(os.path.join(a.out, "lmg_evals.npz"), feedback=np.array(feedback, float).reshape(-1, 6),
+                 results=np.array(results, float).reshape(-1, 4))
         try:
             d.finish()
         finally:

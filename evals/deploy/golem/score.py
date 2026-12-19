@@ -9,8 +9,10 @@ yaw frame (central differences over 0.1 s) and yaw rate, resampled to 100 Hz; sc
 out) with the sport-mode tracking code (evals/common/legs_metrics.py): direction cos and turn sense, the gate's
 criteria, plus linear and angular error and the feet's lift from the leg angles. Falls: the pelvis tilted past
 fall_tilt_rad or under fall_height_m after the band's release. E-stops: golem_safety's estop_command_written or
-estop diagnostic lines in launch.log. Faults: a "fault" node state. Arm goals: the node's own wrist distances
-(~/wrist_error) over each goal's last 0.5 s. Writes <out>/score.json and score.md; exit 0 when every check passes.
+estop diagnostic lines in launch.log. Faults: a "fault" node state. Arm goals (/grasp_frame_target, drive.py): a goal
+is reached when the action ended it REACHED, or when both grasp frames were within arm_reach_m of their targets over
+its feedback's last 0.5 s; a goal refused or never answered is not. Writes <out>/score.json and score.md; exit 0 when
+every check passes.
 """
 
 from __future__ import annotations
@@ -33,6 +35,8 @@ LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint"
              "left_ankle_pitch_joint", "left_ankle_roll_joint", "right_hip_yaw_joint", "right_hip_pitch_joint",
              "right_hip_roll_joint", "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint"]
 SKIP_S = 1.0
+REACHED = 1          # GraspFrameTarget.Result.REACHED
+LAST_S = 0.5         # s: the feedback window at a goal's end the reach is judged on
 
 
 def yaw_of(q):
@@ -177,17 +181,26 @@ def score(out_dir: str, gate: dict) -> dict:
     else:
         check("every move followed (cos v, turn sense)", False, "the program never started")
     goals = [e for e in events if e["name"] == "arm_goal"]
-    if goals:
-        w = np.load(os.path.join(out_dir, "lmg_evals.npz"))["wrist"]
-        reached = []
-        for i, e in enumerate(goals):
-            t_end = goals[i + 1]["sim"] if i + 1 < len(goals) else e["sim"] + 5.0
-            rows = w[(w[:, 0] > t_end - 0.5) & (w[:, 0] <= t_end)] if len(w) else np.zeros((0, 1))
-            # the node's ~/wrist_error: each wrist's distance to its goal (m)
-            err = float(np.nanmax(rows[:, 1:3])) if len(rows) else float("nan")
-            reached.append(bool(np.isfinite(err) and err <= g["arm_reach_m"]))
+    if any(e["name"] == "no_grasp_server" for e in events):
+        check("arm goals reached", False, "no /grasp_frame_target server (see launch.log)")
+    elif goals:
+        data = np.load(os.path.join(out_dir, "lmg_evals.npz"))
+        # drive.py's rows: feedback (t, goal, left m, left rad, right m, right rad); results (goal, t0, t1, outcome)
+        fb, res = data["feedback"], data["results"]
+        reached, details = [], []
+        for i in range(len(goals)):
+            row = res[res[:, 0] == i]
+            outcome = int(row[0, 3]) if len(row) else -1
+            mine = fb[fb[:, 1] == i] if len(fb) else fb
+            last = mine[mine[:, 0] >= mine[-1, 0] - LAST_S] if len(mine) else mine
+            # each grasp frame's distance to its target (m), the worse arm, over the goal's last LAST_S of feedback
+            err = float(np.max(last[:, [2, 4]])) if len(last) else float("nan")
+            reached.append(outcome == REACHED or bool(np.isfinite(err) and err <= g["arm_reach_m"]))
+            details.append(f"{i}: outcome {outcome}" + (f", {err * 1000:.0f} mm" if np.isfinite(err) else ""))
+        result["arm_goals"] = details
         share = float(np.mean(reached))
-        check("arm goals reached", share >= g["min_arm_reached"], f"{sum(reached)} of {len(reached)}")
+        check("arm goals reached", share >= g["min_arm_reached"],
+              f"{sum(reached)} of {len(reached)} ({'; '.join(details)})")
     result["passed"] = all(c["pass"] for c in checks)
     return result
 
