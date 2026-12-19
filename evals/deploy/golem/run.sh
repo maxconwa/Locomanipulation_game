@@ -13,7 +13,8 @@
 # driver (drive.py). GPU needed (the sim's cameras and lidar render with EGL); about 5 minutes.
 #
 # Env: GOLEM (default ~/GOLEM), ROS_DOMAIN_ID (default 196), SIM_IMAGE, ROS_IMAGE (GOLEM's defaults),
-#   GOLEM_SPAWN_BACKOFF (m, default 2.0), ARM_GOALS (default 40), SKILL_GOALS (skill_goals.npz),
+#   LMG_SIM_ARGS (golem_sim.py's scene, default "--task Blank --seed 42": the robot alone on an empty floor),
+#   GOLEM_SPAWN_BACKOFF (m, default unset), ARM_GOALS (default 40), SKILL_GOALS (skill_goals.npz),
 #   IMU_CALIBRATION_FILE: mounted over lmg_deploy's config/imu_calibration.yaml (default: GOLEM's own, as checked out),
 #   SCORE_PYTHON: the python that draws the arm goals and scores (mujoco, torch, numpy, scipy, yaml; default python3).
 # Exit: 0 when the drive and the scoring pass; 1 when a check fails or a step does; 2 bad arguments; 3 build failure.
@@ -30,10 +31,18 @@ if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
     exit 2
 fi
 export OUT=$OUT_ARG
-# the spawn backed into open floor (GOLEM's walking tests' 2 m; GOLEM_SPAWN_BACKOFF overrides): at the counter, the
-# program's forward move walked the grippers into the kitchen (score.py checks the room along its path)
-SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_LIDAR= -e "GOLEM_SPAWN_BACKOFF=${GOLEM_SPAWN_BACKOFF:-2.0}")
+SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_LIDAR= -e "GOLEM_SPAWN_BACKOFF=${GOLEM_SPAWN_BACKOFF:-}")
 source "$GOLEM/tests/sim/common.sh"
+# The scene: GOLEM's Blank task, the robot alone on an empty floor (Max, 2026-12-19), not the stack tests' layout 9
+# kitchen, where the program's moves walked the robot into the fixtures (score.py checks the room along its path and
+# any contact). common.sh's sim_test_start_sim fixes the kitchen's arguments; its own copy here takes LMG_SIM_ARGS.
+LMG_SIM_ARGS=${LMG_SIM_ARGS:---task Blank --seed 42}
+start_sim_def=$(declare -f sim_test_start_sim)
+[[ $start_sim_def == *"--layout 9 --style 9 --seed 42"* ]] || {
+    echo "[lmg_evals] GOLEM's sim_test_start_sim no longer passes '--layout 9 --style 9 --seed 42'; update run.sh" >&2
+    exit 2
+}
+eval "${start_sim_def//--layout 9 --style 9 --seed 42/\$LMG_SIM_ARGS}"
 sim_test_setup h12 sim lmg_evals lmg-evals program 196
 sim_test_log_load
 
@@ -63,6 +72,7 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
     echo "lmg_deploy_commit: $(git -C "$GOLEM/core_ws/src/lmg_deploy" log -1 --format=%H -- . 2>/dev/null)"
     echo "export: $EXPORT"
     echo "imu_calibration_file: ${IMU_CALIBRATION_FILE:-the one in GOLEM}"
+    echo "sim_args: $LMG_SIM_ARGS"
 } > "$OUT/lmg_evals.yaml"
 
 # the arm goals the driver sends (an export that takes them): GOLEM's real skill goals (skill_goals.npz, the goals
