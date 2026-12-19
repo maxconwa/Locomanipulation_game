@@ -21,7 +21,9 @@ parser.add_argument("--num_envs", type=int, default=None)
 parser.add_argument("--seed", type=int, default=None)
 parser.add_argument("--checkpoint", default=None, help="skrl checkpoint to resume from.")
 parser.add_argument("--max_iterations", type=int, default=None, help="Policy updates (of agent.rollouts steps each).")
-parser.add_argument("--name", default="mappo_torch", help="Run directory suffix: <time>_<name>.")
+parser.add_argument("--name", default="mappo_torch", help="Run directory suffix: <FAMILY>-<YYYY-MM-DD>_<HHMM>_<name>.")
+parser.add_argument("--family", default="PPO", choices=["PPO", "WM"],
+                    help="The policy's family, the run directory's prefix (Max, 2026-12-19): PPO, or WM (world model).")
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 sys.argv = [sys.argv[0]] + hydra_args
@@ -152,10 +154,13 @@ def main(env_cfg, agent_cfg: dict):
     env_cfg.seed = agent_cfg["seed"]
 
     log_root = os.path.abspath(os.path.join("logs", "skrl", agent_cfg["agent"]["experiment"]["directory"]))
-    run_name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + f"_{args_cli.name}"
+    # <FAMILY>-<local start date>_<HHMM>_<name> (the policy naming rule, 2026-12-19; evals/common/runs.py parses it)
+    run_name = f"{args_cli.family}-{datetime.now():%Y-%m-%d_%H%M}_{args_cli.name}"
     agent_cfg["agent"]["experiment"]["directory"] = log_root
     agent_cfg["agent"]["experiment"]["experiment_name"] = run_name
     log_dir = os.path.join(log_root, run_name)
+    if os.path.exists(log_dir):  # the stamp has minutes only: never write into another run's folder
+        raise SystemExit(f"[ERROR] {log_dir} exists (a run of this name started this minute); wait or rename")
     print(f"[INFO] Logging to {log_dir}")
     overridden = {key: cfg_value(env_cfg, key) for key in env_override_keys(hydra_args)}
     # the curriculum state saved at the checkpoints' steps: an evaluated checkpoint starts from its own step's

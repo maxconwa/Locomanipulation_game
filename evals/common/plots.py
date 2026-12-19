@@ -40,7 +40,8 @@ def reference(run_dirs: list[Path], backend: str, body: str, like: dict | None =
         if f.is_file():
             return json.load(open(f)), f
     found = [(json.load(open(f)), f)
-             for f in sorted(outputs.EVALS_ROOT.glob(f"*/{backend}/{body}/scorecard_ik_only.json"), reverse=True)]
+             for f in sorted(outputs.EVALS_ROOT.glob(f"*/{backend}/{body}/scorecard_ik_only.json"),
+                             key=lambda f: (runs.started(f.parents[2]), f.parents[2].name), reverse=True)]
     same = [(r, f) for r, f in found if like and (r.get("num_envs"), r.get("goals")) == (like.get("num_envs"), like.get("goals"))]
     return (same or found or [(None, None)])[0]
 

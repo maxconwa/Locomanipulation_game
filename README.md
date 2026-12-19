@@ -151,7 +151,8 @@ the arms' std bounds, initial std and entropy bonus carry over per action dimens
   arms, the crouch test, the paper's suite with its tables and figures (`evals/paper/`), and the deploy gate.
 - `paper_results/`: the training runs kept for the paper, each run's whole folder with a README (its `*.pt` files
   through git LFS).
-- `logs/`: everything the code writes (untracked). Runs go to `logs/skrl/locomanip_marl/<time>_<name>/`.
+- `logs/`: everything the code writes (untracked). Runs go to
+  `logs/skrl/locomanip_marl/<FAMILY>-<YYYY-MM-DD>_<HHMM>_<name>/` (`train.py --family PPO|WM`, default PPO).
 
 ## Setup
 
