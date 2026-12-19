@@ -414,7 +414,8 @@ class WorldModel(nn.Module):
                     bf16=False, drop_const=False, in_clip=0.0, xi_dropout=0.0, xi_noise=0.0, bool_loss="bce",
                     done_loss="bce", loss_cap=50.0, linear_skip=False, a_mean=None, golem_head=None, golem_flags=True,
                     golem_scale=50.0, exo_overwrite=True, dls_hint=False, exact_buffers=False, exact_rewards=False,
-                    lin_vel_stds=None, ang_vel_stds=None, reward_params=None, exact_arm_target=False, arm_target=None)
+                    lin_vel_stds=None, ang_vel_stds=None, reward_params=None, exact_arm_target=False, arm_target=None,
+                    exact_pretrain_motion="")
 
     def __init__(self, schema: Schema, **cfg):
         super().__init__()
@@ -455,6 +456,10 @@ class WorldModel(nn.Module):
             self.exact_cols = torch.cat([torch.arange(G[n].start, G[n].start + G[n].size) for n in names])
         self.exact_buf = None
         self.exact_rw = ExactRewards(schema, self.cfg["reward_params"]) if self.cfg["exact_rewards"] else None
+        self.exact_pretrain_rw = None
+        if self.cfg["exact_pretrain_motion"]:
+            from .pretrain_rewards import ExactPretrainRewards
+            self.exact_pretrain_rw = ExactPretrainRewards(schema, self.cfg["exact_pretrain_motion"])
         self.exact_arm = ExactArmTarget(schema, self.cfg["arm_target"]) if self.cfg["exact_arm_target"] else None
         if self.exact_arm is not None:
             gidx = [i for i, g in enumerate(schema.state_groups) if g.name in self.exact_arm.groups]
@@ -462,6 +467,8 @@ class WorldModel(nn.Module):
         self.r_keep = torch.ones(len(schema.reward_terms), dtype=torch.bool)
         if self.exact_rw is not None:
             self.r_keep[self.exact_rw.cols] = False
+        if self.exact_pretrain_rw is not None:
+            self.r_keep[self.exact_pretrain_rw.cols] = False
         if self.cfg["exact_buffers"]:
             from .exact_buffers import ExactBuffers
             self.exact_buf = ExactBuffers(schema)
@@ -732,6 +739,8 @@ class WorldModel(nn.Module):
         if self.exact_rw is not None and sched is not None:  # the task's formulas on the (exact) next state
             am = a if a_mean is None else a_mean
             r = r.index_copy(-1, self.exact_rw.cols_t.to(r.device), self.exact_rw(s, s_next, am, sched).to(r.dtype))
+        if self.exact_pretrain_rw is not None:  # XSoma-style analytic differentiable Stage-1 tracking rewards
+            r = r.index_copy(-1, self.exact_pretrain_rw.cols_t, self.exact_pretrain_rw(s, s_next).to(r.dtype))
         out = dict(s_next=s_next, ow_err=ow_err, y=y, logit=logit, r_n=r_n, r=r, done=done, o_n=o_n,
                    o=self.norm_o.denorm(o_n))
         if g_n is not None:

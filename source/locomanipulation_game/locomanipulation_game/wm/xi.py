@@ -57,10 +57,17 @@ def _static(env) -> OrderedDict:
             else wf["friction"].reshape(1, -1).expand(n, -1).cpu()
         out["wrist_friction/viscous_nms"] = wf["viscous"].reshape(n, -1).cpu() if wf["viscous"].shape[0] == n \
             else wf["viscous"].reshape(1, -1).expand(n, -1).cpu()
+    jf = getattr(env, "joint_friction", None)  # 2026-12-16 27-joint mode-1 measured passive friction DR
+    if isinstance(jf, dict) and torch.is_tensor(jf.get("friction")):
+        n = env.num_envs
+        out["joint_friction/coulomb_nm"] = jf["friction"].reshape(n, -1).cpu()
+        out["joint_friction/viscous_nms"] = jf["viscous"].reshape(n, -1).cpu()
     drive = getattr(env, "hip_roll_drive", None)
     if drive is not None:
         out["hip_roll/spring_k"] = drive.spring_k.cpu()
         out["hip_roll/spring_c"] = drive.spring_c.cpu()
+        if hasattr(drive, "rotor_inertia"):
+            out["hip_roll/rotor_inertia"] = drive.rotor_inertia.cpu()
     out = OrderedDict((k, v.float().to(dev)) for k, v in out.items())
     env._wm_static_xi = out
     return out

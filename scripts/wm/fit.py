@@ -36,8 +36,17 @@ if a.synthetic:
     if not os.path.exists(os.path.join(a.synthetic, "schema.json")):
         generate(a.synthetic)
     a.data_dir = a.synthetic
-a.model = {kv.split("=", 1)[0]: (lambda v: v if v.isalpha() and v not in ("True", "False") else eval(v))(kv.split("=", 1)[1])
-           for kv in a.model}
+import ast
+
+
+def _parse_val(v: str):
+    try:
+        return ast.literal_eval(v)
+    except (ValueError, SyntaxError):
+        return v
+
+
+a.model = {kv.split("=", 1)[0]: _parse_val(kv.split("=", 1)[1]) for kv in a.model}
 a.datasets = tuple(a.datasets)
 if a.datasets and not a.data_dir:
     a.data_dir = a.datasets[0].split(":")[0]

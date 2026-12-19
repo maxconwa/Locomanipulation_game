@@ -17,3 +17,5 @@ from .prepose import *  # noqa: F401, F403
 from .rewards import *  # noqa: F401, F403
 from .terminations import *  # noqa: F401, F403
 from .skill_goals import *  # noqa: F401, F403
+from .minimal_rewards import *  # noqa: F401, F403
+from .pretrain_mdp import *  # noqa: F401, F403

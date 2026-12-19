@@ -19,7 +19,10 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--task", default="LocoManip-Marl-Paper-v0")
 parser.add_argument("--num_envs", type=int, default=None)
 parser.add_argument("--seed", type=int, default=None)
-parser.add_argument("--checkpoint", default=None, help="skrl checkpoint to resume from.")
+parser.add_argument("--checkpoint", default=None, help="skrl checkpoint to resume from (restores curriculum state).")
+parser.add_argument("--pretrained", default=None,
+                    help="Stage-1 skrl checkpoint to warm-start Stage-2 actors & obs scalers (no curriculum state; "
+                         "also sets env.kl_anchor_checkpoint when not overridden).")
 parser.add_argument("--max_iterations", type=int, default=None, help="Policy updates (of agent.rollouts steps each).")
 parser.add_argument("--name", default="mappo_torch", help="Run directory suffix: <time>_<name>.")
 AppLauncher.add_app_launcher_args(parser)
@@ -183,6 +186,20 @@ def main(env_cfg, agent_cfg: dict):
     if args_cli.checkpoint:
         print(f"[INFO] Loading model checkpoint from: {args_cli.checkpoint}")
         runner.agent.load(os.path.abspath(args_cli.checkpoint))
+    elif args_cli.pretrained:
+        pre_path = os.path.abspath(args_cli.pretrained)
+        print(f"[INFO] Loading Stage-1 pretrained actors & obs scalers from: {pre_path}")
+        runner.agent.load(pre_path, policy_only=True)
+        if not env_cfg.kl_anchor_checkpoint:
+            env_cfg.kl_anchor_checkpoint = pre_path
+    if getattr(env_cfg, "kl_anchor_checkpoint", None) and getattr(env_cfg, "kl_anchor_weights", None):
+        runner.agent.setup_kl_anchor(
+            os.path.abspath(env_cfg.kl_anchor_checkpoint),
+            env_cfg.kl_anchor_weights,
+            decay_steps=env_cfg.kl_anchor_decay_steps,
+            crouch_scale=env_cfg.kl_anchor_crouch_scale,
+            env=env.unwrapped,
+        )
     bound_log_std(runner.agent, runner.log_std_bounds)
     restrict_entropy(runner.agent, agent_cfg.get("entropy_action_dims") or {})
 

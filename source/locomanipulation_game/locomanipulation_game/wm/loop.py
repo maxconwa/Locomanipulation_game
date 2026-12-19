@@ -36,15 +36,20 @@ import time
 import torch
 
 WT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))  # the worktree
-PY = "/home/max/miniconda3/envs/env_isaaclab/bin/python"
-ISAAC_ENV = ("source /home/max/miniconda3/etc/profile.d/conda.sh && conda activate env_isaaclab && "
+_CONDA_ROOT = next(
+    (p for p in ("/home/max/anaconda3", "/home/max/miniconda3") if os.path.isdir(os.path.join(p, "envs", "env_isaaclab"))),
+    "/home/max/miniconda3",
+)
+PY = os.path.join(_CONDA_ROOT, "envs", "env_isaaclab", "bin", "python")
+ISAAC_ENV = (f"source {_CONDA_ROOT}/etc/profile.d/conda.sh && conda activate env_isaaclab && "
              "export PYTHONPATH={wt}/source/locomanipulation_game:$PYTHONPATH && "
-             "export CL_ASSETS_DIR=/home/max/Locomanipulation_game/third_party/CL_Assets && cd {wt} && ")
+             "export CL_ASSETS_DIR={wt}/third_party/CL_Assets && cd {wt} && ")
 
 
 @dataclasses.dataclass
 class LoopCfg:
     out: str = ""
+    task: str = ""                # optional gym task id (e.g. LocoManip-Marl-Pretrain-v0)
     wm: str = ""                  # the starting world model (model.pt)
     init: str = ""                # the starting actors (a PPO checkpoint: agent_<n>.pt in a run dir)
     run_dir: str = ""             # the recipe's run dir (params/, curriculum state, goal pool)
@@ -87,7 +92,7 @@ class LoopCfg:
     anchor_weight: float = 0.0
     anchor: str = "kl"
     lr: float = 2e-4
-    cores: str = "0-11"
+    cores: str = "0-7,9-15"       # FatMan P-cores excluding CPU 8 (past kernel crashes)
     threads: int = 8
     device: str = "cuda"
 
@@ -294,8 +299,11 @@ class Loop:
 
     def cmd_collect(self, ckpt: str, out: str, envs: int, steps: int, seed: int, extra: tuple, deterministic=False):
         c = self.cfg
-        args = ["scripts/wm/collect.py", "--headless", "--checkpoint", ckpt, "--num_envs", envs, "--steps", steps,
-                "--seed", seed, "--out", out]
+        args = ["scripts/wm/collect.py", "--headless", "--num_envs", envs, "--steps", steps, "--seed", seed, "--out", out]
+        if ckpt:
+            args += ["--checkpoint", ckpt]
+        if c.task:
+            args += ["--task", c.task]
         if c.state_file:
             args += ["--curriculum_state", c.state_file]
         if c.goal_pool:

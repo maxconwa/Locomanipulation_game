@@ -671,6 +671,40 @@ SPEC: dict[str, str] = {
     'env.mean_actions.action': 's',  # not discovered in this cfg; the policy's last mean action (zeros without smoothness_on_mean_action)
     'env.mean_actions.prev_action': 's',  # not discovered in this cfg; the one before (zeros without smoothness_on_mean_action)
     'env.event_manager@startup/physics_material.material_buckets': 'deny: not per env: the 64 friction buckets (seen as per-env only when num_envs = 64)',  # not discovered in this cfg; num_buckets
+    # Stage-1 motion-imitation command term (LocoManip-Marl-Pretrain-v0, mdp/pretrain_mdp.py)
+    'env.command_manager._terms[motion_ref].clip_id': 's',
+    'env.command_manager._terms[motion_ref].frame_id': 's',
+    'env.command_manager._terms[motion_ref].bin_id': 'deny: reset-sampler bookkeeping only',
+    'env.command_manager._terms[motion_ref].mode_b': 's',
+    'env.command_manager._terms[motion_ref].hold_timer': 's',
+    'env.command_manager._terms[motion_ref].hold_goal_v': 's',
+    'env.command_manager._terms[motion_ref].origin_xy_offset': 's',
+    'env.command_manager._terms[motion_ref].ep_return': 'deny: reset-sampler episode return accumulator',
+    'env.command_manager._terms[motion_ref].command_counter': 'deny: CommandTerm counter',
+    'env.command_manager._terms[motion_ref].time_left': 'deny: unused timer (resets on episode end)',
+    'env.command_manager._terms[motion_ref].metrics[ref_joint_err_rad]': 'deny: diagnostic metric',
+    'env.command_manager._terms[base_velocity].motion_gait_phase': 's',
+    # 2026-12-16 SysID PR #2 per-env DR parameters
+    'env.joint_friction[friction]': 'xi',
+    'env.joint_friction[viscous]': 'xi',
+    'env.golem_monitor.robot.actuators[hip_roll].rotor_inertia': 'xi',
+    # Stage-1 & Stage-2 reward episode sums (logging only)
+    'env.reward_managers[legs]._episode_sums[ref_root_vel]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[legs]._episode_sums[ref_root_xy]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[legs]._episode_sums[ref_pelvis_pose]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[legs]._episode_sums[ref_leg_joints]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[legs]._episode_sums[ref_leg_bodies_pos]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[legs]._episode_sums[ref_leg_bodies_vel]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[legs]._episode_sums[ref_foot_contact]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[legs]._episode_sums[ref_foot_slip]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[legs]._episode_sums[golem_safety_legs]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[legs]._episode_sums[feet_slip_standing]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[legs]._episode_sums[alive]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[arms]._episode_sums[ee_pos_coarse]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[arms]._episode_sums[ee_pos_fine]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[arms]._episode_sums[ee_quat]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[arms]._episode_sums[ref_upper_joints]': 'deny: reward episode sum: logging only',
+    'env.reward_managers[arms]._episode_sums[golem_safety_arms]': 'deny: reward episode sum: logging only',
 }
 
 TRANSFORMS: dict[str, str] = {

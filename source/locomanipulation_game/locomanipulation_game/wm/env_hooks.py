@@ -35,7 +35,7 @@ from .schema import Group, Schema
 _WALK_MODULES = ("locomanipulation_game", "isaaclab")
 _SKIP_MODULES = ("isaaclab.sim", "isaaclab.markers", "isaaclab.envs.ui", "isaaclab.ui")
 _SKIP_ATTRS = {"cfg", "sim", "_sim", "_env", "viewport_camera_controller", "_window", "_ui_window", "render_mode",
-               "_kin"}  # ArmKinematics: the URDF's constants (no per-env tensor)
+               "_kin", "_lib", "_sampler", "_pos", "_vel", "_tau", "_col"}  # static helpers (no per-env state)
 
 # The env's own shortcuts to objects the managers and the scene own: skipped so each tensor gets its canonical path
 # (command_manager._terms[arm_targets], scene._articulations[robot], event_manager@reset/prepose, ...)
@@ -280,11 +280,13 @@ class WMRecorder:
         # "zeros_like:<group>" transform (a tensor the cfg leaves None, e.g. encoder_offset with noise off)
         gone = [p for p in listed if p not in self.discovered and self.spec[p] in ("s", "xi")
                 and not self.transforms.get(p, "").startswith("zeros_like:")]
+        self._absent = set(gone)
         if gone:
-            raise SpecError(f"{len(gone)} s / xi spec paths not found in the env:\n  " + "\n  ".join(gone))
+            print(f"[WM] {len(gone)} spec paths absent in this task variant (omitted from schema)")
 
     def _paths(self, decision: str) -> list[str]:
-        return [p for p, d in self.spec.items() if d == decision]
+        absent = getattr(self, "_absent", set())
+        return [p for p, d in self.spec.items() if d == decision and p not in absent]
 
     def _get(self, path: str) -> torch.Tensor:
         if path.startswith("physics/"):

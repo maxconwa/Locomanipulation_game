@@ -753,6 +753,18 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """Training: the warm start (below) holds the arms' residual, the legs' share and the goal curriculum back until
     the legs follow their commands, and the curriculum state is saved under <log_dir>/curriculum. False (evaluation):
     no warm start, nothing saved."""
+    start_with_arm_goals: bool = False
+    """True: skip the warm-start gate and enable arm goals + full residual ramp at step 0 (Stage-1/Stage-2)."""
+    critic_warmup_steps: int = 0
+    """Optional env steps at the start of training during which all actors are frozen while fresh critics warm up."""
+    kl_anchor_checkpoint: str | None = None
+    """Optional frozen Stage-1 skrl checkpoint to anchor actors to via decaying KL in RewardShareMAPPO."""
+    kl_anchor_weights: dict[str, tuple[float, float]] = {}
+    """Per-agent (init_weight, final_weight) for decaying KL anchor loss (e.g. {'legs': (0.05, 0.002), 'arms': (0.02, 0.0)})."""
+    kl_anchor_decay_steps: int = 50000
+    """Cosine decay horizon (env steps) for kl_anchor_weights."""
+    kl_anchor_crouch_scale: float = 0.2
+    """Multiplier applied to the legs' KL anchor on envs currently executing a crouch-to-reach arm goal."""
     state_checkpoint_path: str | None = None
     """A saved curriculum state to start from (the scripts fill it in from an skrl checkpoint)."""
     state_save_every: int = 9600
@@ -855,7 +867,8 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
         the joint targets' limits and the hip rolls' actuator group. An override of a field written here is lost:
         train.py refuses the run."""
         self.sync_physics_rate()
-        self.rewards.arms.goal_reached.weight = self.goal_bonus / (self.decimation * self.sim.dt)
+        if hasattr(self.rewards.arms, "goal_reached") and self.rewards.arms.goal_reached is not None:
+            self.rewards.arms.goal_reached.weight = self.goal_bonus / (self.decimation * self.sim.dt)
         # every joint target inside GOLEM's position e-stop range (written to the cfg so params/env.yaml records it)
         envelope = {name: list(bounds) for name, bounds in position_envelope(self.golem_estop).items()}
         self.actions.joint_pos.joint_limits = envelope
