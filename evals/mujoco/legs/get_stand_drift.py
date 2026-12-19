@@ -47,6 +47,7 @@ from multiprocessing import Pool
 import numpy as np
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
+from evals.common import outputs  # noqa: E402
 
 SETTLE_S = 3.0
 STAND_S = 10.0
@@ -305,8 +306,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--export", action="append", required=True, help="An export folder with legs.pt and arms.pt.")
     p.add_argument("--label", action="append", help="A name per --export (default: the folder's name).")
-    p.add_argument("--goals", default="/tmp/claude-1000/align/skill_goals.npz")
-    p.add_argument("--blank", default="/tmp/claude-1000/align/blank_script",
+    p.add_argument("--goals", default=outputs.SKILL_GOALS)
+    p.add_argument("--blank", default=outputs.BLANK_SCRIPT,
                    help="GOLEM's Blank replay folder (--arms blank, blank_targets).")
     p.add_argument("--seq", default="left_only")
     p.add_argument("--arms", default="skills,still")
@@ -328,6 +329,9 @@ def main():
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--out", required=True, help="Output base: <out>.json and <out>.md")
     a = p.parse_args()
+    outputs.need(a.goals, "GOLEM's skill goals (--goals)")
+    if any(m.startswith("blank") for m in a.arms.split(",")):
+        outputs.need(a.blank, "GOLEM's Blank-task arm script (--blank)")
     from evals.mujoco.arms.get_skill_replay import skill_runs
     labels = a.label or [os.path.basename(os.path.normpath(x)) for x in a.export]
     runs = skill_runs(a.goals, "upper_ik", a.seq)

@@ -11,6 +11,19 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 EVALS_ROOT = Path(os.environ.get("LMG_EVALS_DIR", str(REPO / "logs" / "evals")))
+# GOLEM's recorded skill goals (skill_goals.npz) and Blank-task arm script (blank_script/): git-ignored inputs of the
+# skills, stand-drift and golem-cell evals; copies of FatMan's logs/notes/align_tmp_2026-12/ (not under /tmp)
+ALIGN_DIR = REPO / "logs" / "notes" / "align_tmp_2026-12"
+SKILL_GOALS = str(ALIGN_DIR / "skill_goals.npz")
+BLANK_SCRIPT = str(ALIGN_DIR / "blank_script")
+
+
+def need(path: str | Path, what: str) -> str:
+    """path, or exit naming what is missing and where it comes from."""
+    if not Path(path).exists():
+        raise SystemExit(f"[evals] {what} not found: {path} (copy FatMan's ~/Locomanipulation_game/logs/notes/"
+                         f"align_tmp_2026-12/ to {ALIGN_DIR}, or pass the path)")
+    return str(path)
 
 
 def eval_dir(run_name: str, backend: str, body: str) -> Path:

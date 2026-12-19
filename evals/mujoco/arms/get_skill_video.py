@@ -37,7 +37,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 import numpy as np  # noqa: E402
 
-GOALS = "/tmp/claude-1000/align/skill_goals.npz"
+from evals.common import outputs  # noqa: E402
+
+GOALS = outputs.SKILL_GOALS  # GOLEM's skill_goals.npz (evals/common/outputs.py)
 TILE_W, TILE_H = 960, 540
 AXIS_RGBA = [np.array(c, np.float32) for c in ([0.95, 0.1, 0.1, 1.0], [0.1, 0.85, 0.1, 1.0], [0.15, 0.3, 1.0, 1.0])]
 IN_RGBA, OUT_RGBA = np.array([0.1, 0.9, 0.2, 0.25], np.float32), np.array([0.95, 0.15, 0.1, 0.25], np.float32)
@@ -63,6 +65,7 @@ def main():
     ap.add_argument("--max_goals", type=int, default=0, help="Only the first N goals (0: all).")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    outputs.need(a.goals, "GOLEM's skill goals (--goals)")
 
     import cv2
     import imageio

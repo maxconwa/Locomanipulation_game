@@ -31,9 +31,11 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO))
+from evals.common import outputs  # noqa: E402
 BAR = {"reactive": 0.91}
 """The bar: residual on, reactive above this, and no falls in the residual-on replays (reactive and holds)."""
-GOALS = "/tmp/claude-1000/align/skill_goals.npz"
+GOALS = outputs.SKILL_GOALS  # GOLEM's skill_goals.npz (evals/common/outputs.py)
 
 
 def step_of(path: Path) -> int:
@@ -147,6 +149,7 @@ def main():
     p.add_argument("--drive", default="off", choices=["on", "off"],
                    help="on: the replay with the robot's hip-roll drive model (its own files); off: rigid joints.")
     a = p.parse_args()
+    outputs.need(a.goals, "GOLEM's skill goals (--goals)")
     global TAG
     TAG = "".join("_" + re.sub(r"[^A-Za-z0-9.]+", "", x) for x in shlex.split(a.replay_args))
     if bool(a.checkpoint) == bool(a.run):
