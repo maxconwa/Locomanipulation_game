@@ -233,6 +233,10 @@ def main(env_cfg, agent_cfg: dict):
         ctrl.traj_v = arms_term._traj_v[i].double().cpu().numpy().copy()
         ctrl.integral = arms_term._integral[i].double().cpu().numpy().copy()
         ctrl.frozen, ctrl.settled_steps = bool(arms_term._frozen[i]), int(arms_term._settled_steps[i])
+        # the legs' target low-pass state (a low-passed export: leg_action_lowpass_hz): the env seeds it at the
+        # measured q on its resets and at step 0, the controller at its engage, so it is synced as the arms' state is
+        if hasattr(ctrl, "legs_lowpass") and getattr(legs_term, "_lowpass", None) is not None:
+            ctrl.legs_lowpass = legs_term._lowpass[i].double().cpu().numpy().copy()
 
     def solved(believed: np.ndarray, start: np.ndarray, iters: int) -> np.ndarray:
         """(15,): lmg_deploy's kinematics' coupled solve for the wrist poses believed (2, 7), iters iterations from the
