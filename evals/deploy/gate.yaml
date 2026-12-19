@@ -7,7 +7,9 @@ golem:                       # evals/deploy/golem: the export under lmg_deploy i
   fall_tilt_rad: 1.0         # a fall: the pelvis tilted past this, or below fall_height_m, after the band's release
   fall_height_m: 0.55
   max_lowcmd_writers: 1      # only golem_safety writes /lowcmd
-  arm_reach_m: 0.05          # arm goals (an export that takes them): both wrists within this at the goal's end
+  arm_reach_m: 0.05          # arm goals (an export that takes them: GOLEM's real skill goals through
+                             # /grasp_frame_target, golem/run.sh): REACHED, or both grasp frames within this over
+                             # the goal's last 0.5 s of feedback
   min_arm_reached: 1.0       # share of goals reached
 
 parity:                      # evals/deploy/parity.py (Isaac): lmg_deploy against the training env

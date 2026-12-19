@@ -1,13 +1,13 @@
-"""The deploy test's driver, in GOLEM's ros container (run.sh starts it): confirm the engage as the operator does,
-wait for the policy node's release of the sim's elastic band, then send THE command program (evals/common/program.py,
-its moves and stops from "standing free" on) on /cmd_vel at 50 Hz of sim time, and, if the export takes arm goals,
-the standing goals run.sh drew from its goal pool (<out>/arm_goals.npy: per goal each arm's grasp-frame pose in the
-stance frame, x y z qw qx qy qz) as /grasp_frame_target goals (custom_ros_messages/GraspFrameTarget: frame "stance",
-which keeps a goal's height over the ground as training does), one at a time, each with GOAL_EVERY_S of timeout and
-given GOAL_EVERY_S before the next. Per goal its outcome and the action's feedback (each grasp frame's distance and
-angle to its target) go to lmg_evals.npz. Every segment is marked in events.json (with its sim time); GOLEM's
-stack-test driver records /cmd_vel, /lowcmd's writers and SLAM's streams (drive.npz). Python 3.10 + rclpy, numpy,
-yaml (the ros image's).
+"""The deploy test's driver, in GOLEM's ros container (run.sh starts it): confirm the engage as the operator does, wait
+for the policy node's release of the sim's elastic band, then send THE command program (evals/common/program.py, its
+moves and stops from "standing free" on) on /cmd_vel at 50 Hz of sim time, and, if the export takes arm goals, GOLEM's
+real skill goals run.sh picked (<out>/arm_goals.npz: per goal each arm's grasp-frame pose in the pelvis frame, x y z
+qw qx qy qz, NaN for an arm not in it, and its recorded timeout) as /grasp_frame_target goals
+(custom_ros_messages/GraspFrameTarget, frame "pelvis" as golem_skills sends them; an arm not in a goal gets no target
+and holds), one at a time, the next sent once the last's result is in, as the skills wait. Per goal its outcome and
+the action's feedback (each grasp frame's distance and angle to its target) go to lmg_evals.npz. Every segment is
+marked in events.json (with its sim time); GOLEM's stack-test driver records /cmd_vel, /lowcmd's writers and SLAM's
+streams (drive.npz). Python 3.10 + rclpy, numpy, yaml (the ros image's).
 
     python3 drive.py --out /out
 """
@@ -31,7 +31,8 @@ from evals.common import program  # noqa: E402
 
 POLICY = "/home/code/core_ws/src/lmg_deploy/policies/h12"
 GRASP_ACTION = "/grasp_frame_target"   # lmg_deploy's grasp_server.py (marl_deploy_node), GraspFrameTarget.action
-GOAL_FRAME = "stance"                  # the controller's stance frame (grasp_server.STANCE_FRAME) in TF
+GOAL_FRAME = "pelvis"                  # the skills' goals' frame (skill_goals.npz pos_pelvis)
+RESULT_SLACK_S = 30.0                  # s of wall time past a goal's timeout to wait for its result
 PUBLISH_DT = 0.02   # s of sim time between /cmd_vel messages
 WALL_LIMIT = 900.0  # s: the program must finish within this wall time
 
@@ -95,14 +96,17 @@ def main() -> int:
             d.samples(time.time())
         cmd_pub.publish(Twist())
         d.mark("program_end")
-        goals_file = os.path.join(a.out, "arm_goals.npy")
+        goals_file = os.path.join(a.out, "arm_goals.npz")
         if os.path.isfile(goals_file):
             if not grasp.wait_for_server(timeout_sec=10.0):
                 d.mark("no_grasp_server", action=GRASP_ACTION)
             else:
-                for g, poses in enumerate(np.load(goals_file)):
+                goals = np.load(goals_file)
+                for g, (poses, timeout) in enumerate(zip(goals["poses"], goals["timeout"])):
                     goal = GraspFrameTarget.Goal()
                     for side, row in zip(("left", "right"), poses):
+                        if not np.isfinite(row).all():
+                            continue   # the arm not in this goal: no target, it holds
                         target = PoseStamped()
                         target.header.frame_id = GOAL_FRAME
                         pos = target.pose.position
@@ -111,10 +115,10 @@ def main() -> int:
                         o.w, o.x, o.y, o.z = (float(v) for v in row[3:7])
                         setattr(goal, side, target)
                     goal.plan = False
-                    goal.timeout.sec = int(program.GOAL_EVERY_S)
-                    goal.timeout.nanosec = int(round((program.GOAL_EVERY_S % 1.0) * 1e9))
+                    goal.timeout.sec = int(timeout)
+                    goal.timeout.nanosec = int(round((float(timeout) % 1.0) * 1e9))
                     sent = d._sim()
-                    d.mark("arm_goal", index=g)
+                    d.mark("arm_goal", index=g, skill_goal=str(goals["name"][g]), timeout=float(timeout))
 
                     def on_feedback(m, g=g):
                         f = m.feedback
@@ -123,14 +127,11 @@ def main() -> int:
                     handle = d.wait_future(grasp.send_goal_async(goal, feedback_callback=on_feedback), 10.0)
                     outcome, message = -1, "refused"
                     if handle is not None and handle.accepted:
-                        got = d.wait_future(handle.get_result_async(), program.GOAL_EVERY_S * 4 + 30.0)
+                        got = d.wait_future(handle.get_result_async(), float(timeout) + RESULT_SLACK_S)
                         outcome, message = (int(got.result.outcome), got.result.message) if got is not None \
                             else (-1, "no result")
                     results.append([g, sent, d._sim(), outcome])
                     d.mark("arm_goal_result", index=g, outcome=outcome, message=message[:200])
-                    left = program.GOAL_EVERY_S - (d._sim() - sent)   # each goal its GOAL_EVERY_S, as training paces
-                    if left > 0.0:
-                        d.spin_for(left)
             d.mark("arms_end")
             d.spin_for(2.0)
         d.spin_for(stack_test.SETTLE_S)

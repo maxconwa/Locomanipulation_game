@@ -62,25 +62,24 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
     echo "imu_calibration_file: ${IMU_CALIBRATION_FILE:-the one in GOLEM}"
 } > "$OUT/lmg_evals.yaml"
 
-# the standing arm goals the driver sends (an export that takes them), drawn as training draws them: a pool row per
-# arm, pairs whose solutions collide drawn again. The pool holds wrist poses in the stance frame; /grasp_frame_target
-# takes each arm's grasp frame (the URDF's <arm>_grasp_frame, fixed on the wrist_yaw_link with no rotation): so the
-# pinch point (ArmKinematics.pinch_points, the same URDF offset) with the wrist's orientation, still in the stance frame
+# the arm goals the driver sends (an export that takes them): GOLEM's real skill goals (skill_goals.npz, the goals
+# golem_skills sent in GOLEM's sim; evals.mujoco.arms.get_skill_replay reads them as skills_acceptance does): the
+# first ARM_GOALS (default 40) reached goals of the first left_only run, each arm's grasp-frame pose in the pelvis frame
+# as the skills sent it (NaN: the arm not in the goal; an orientation not logged assumed as the replay does), with its
+# recorded timeout. SKILL_GOALS: the npz (default skills_acceptance's)
 (cd "$REPO" && ${SCORE_PYTHON:-python3} -c "
-import sys
+import os, sys
 import numpy as np
-import torch
-from evals.common import program
-from evals.mujoco import common, runner
+from evals.mujoco import common
+from evals.mujoco.arms import get_skill_replay as SR, skills_acceptance as SA
 settings = common.load_deploy_cfg(sys.argv[1])
 if settings['arm_goals']:
-    pool, rng = runner.GoalPool(settings), np.random.default_rng(0)
-    wrists = np.stack([pool.draw(rng)[0] for _ in range(program.ARMS_ONLY_GOALS)])   # (goals, arm, 7)
-    grasp = wrists.copy()
-    for arm in range(2):
-        grasp[:, arm, :3] = pool._kin.pinch_points(torch.tensor(wrists[:, arm], dtype=pool._kin.dtype), arm).numpy()
-    np.save(sys.argv[2], grasp)
-" "$EXPORT" "$OUT/arm_goals.npy")
+    path = os.environ.get('SKILL_GOALS') or SA.GOALS
+    run = SR.skill_runs(path, 'upper_ik', 'left_only')[0]
+    goals = SR.skill_goals(path, run, 'upper_ik', np.zeros((2, 3)))[:int(os.environ.get('ARM_GOALS', '40'))]
+    np.savez(sys.argv[2], poses=np.stack([g['poses'] for g in goals]),
+             timeout=np.array([g['timeout_s'] for g in goals]), name=np.array([f'{run}/{g[\"name\"]}' for g in goals]))
+" "$EXPORT" "$OUT/arm_goals.npz")
 
 echo "[lmg_evals] DDS domain $ROS_DOMAIN_ID, output in $OUT"
 sim_test_build_ros
