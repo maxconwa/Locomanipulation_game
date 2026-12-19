@@ -342,14 +342,16 @@ def feet_swing_height_tracking_exp(
     command_name: str = "base_velocity",
     above_ground: bool = False,
     std: float = 0.03,
+    soft_landing_ramp: bool = True,
 ) -> torch.Tensor:
-    """sin^2(pi * s) * exp(-(foot_z - reference)^2 / std^2) per foot in its swing phase, summed over the feet; stance
+    """lift_share * exp(-(foot_z - reference)^2 / std^2) per foot in its swing phase, summed over the feet; stance
     feet give 0.
 
-    s is the swing's progress on the gait clock and the reference rest_height + lift_height * sin^2(pi * s), over the
-    ground under the pelvis with above_ground (terrain.py), else over z = 0. Using sin^2(pi * s) instead of sin(pi * s)
-    keeps the same apex height at s = 0.5 while giving dz/ds = 0 at lift-off (s = 0) and touchdown (s = 1), preventing
-    the reference from commanding a steep downward slam at footstrike.
+    s is the swing's progress on the gait clock and the reference rest_height + lift_height * lift_share, over the
+    ground under the pelvis with above_ground (terrain.py), else over z = 0. With soft_landing_ramp=True, lift_share
+    holds at sin(pi * s) through warm-start (strong early foot-lift gradient) and morphs smoothly via
+    env.action_accel_scale to sin^2(pi * s) after warm-start (same apex at s = 0.5, dz/ds = 0 at lift-off and
+    touchdown to soften footstrike).
     """
     asset = env.scene[asset_cfg.name]
     foot_z = asset.data.body_pos_w[:, asset_cfg.body_ids, 2]
@@ -358,7 +360,12 @@ def feet_swing_height_tracking_exp(
     phase = leg_phase(env, command_name)
     swing = phase >= STANCE_THRESHOLD
     progress = ((phase - STANCE_THRESHOLD) / (1.0 - STANCE_THRESHOLD)).clamp(0.0, 1.0)
-    lift_share = torch.square(torch.sin(torch.pi * progress))
+    s_sin = torch.sin(torch.pi * progress)
+    if soft_landing_ramp:
+        ramp = float(getattr(env, "action_accel_scale", 1.0))
+        lift_share = (1.0 - ramp) * s_sin + ramp * torch.square(s_sin)
+    else:
+        lift_share = torch.square(s_sin)
     reference = rest_height + lift_height * lift_share
     error_sq = torch.square(foot_z - reference)
     kernel = torch.exp(-error_sq / std**2)

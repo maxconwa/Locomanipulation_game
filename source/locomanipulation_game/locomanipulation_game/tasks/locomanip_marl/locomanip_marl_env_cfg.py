@@ -432,10 +432,10 @@ class LegsRewardsCfg:
     feet_pass = RewTerm(func=mdp.feet_pass_cycle, weight=1.0, params={
         "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_LINK_NAMES, preserve_order=True),
         "command_name": "base_velocity", "target": 0.05, "min_speed": 0.15})
-    # forward walk heel-toe sole pitch: toes up (-10 deg) in late swing, flat (0 deg) in mid-stance; flat for bwd/lat
+    # forward walk heel-toe sole pitch: toes up (-10 deg) on airborne late-swing feet, ramped after warm-start
     feet_heel_toe = RewTerm(func=mdp.feet_heel_toe_pitch_exp, weight=1.5, params={
         "asset_cfg": _FEET, "command_name": "base_velocity", "landing_pitch_rad": -0.175,
-        "std": 0.15, "min_fwd_speed": 0.10})
+        "std": 0.15, "min_fwd_speed": 0.10, "rest_height": 0.045, "min_lift_z": 0.015, "ramped": True})
     # --- posture: 1 inside each band, falling off outside it
     feet_distance = RewTerm(func=mdp.body_pair_offset_band, weight=0.5, params={
         "asset_cfg": _FEET, "axis": 1, "min_dist": FEET_DISTANCE_RANGE[0], "max_dist": FEET_DISTANCE_RANGE[1]})
@@ -859,7 +859,7 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """Physics substeps each env's joint targets reach the robot late, drawn at each reset; None: on time."""
     action_delay_warm_start_range: tuple[int, int] | None = ACTION_DELAY_WARM_START_RANGE
     """Physics-substep delay bounds during warm-start (ramped to action_delay_range via action_accel_scale); None: off."""
-    legs_symmetry_loss_scale: float = 1.0
+    legs_symmetry_loss_scale: float = 0.25
     """Weight of the left-right mirror equivariance loss on the legs actor (symmetry.py; 0: disabled)."""
     encoder_offset_rad: dict[str, float] | None = ENCODER_OFFSET_RAD
     """rad: each named joint's encoder offset, uniform +- per reset (joint name pattern -> range; joint_noise.py): the

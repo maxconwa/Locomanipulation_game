@@ -221,30 +221,38 @@ def feet_heel_toe_pitch_exp(
     landing_pitch_rad: float = -0.175,
     std: float = 0.15,
     min_fwd_speed: float = 0.10,
+    rest_height: float = 0.045,
+    min_lift_z: float = 0.015,
+    ramped: bool = True,
 ) -> torch.Tensor:
-    """In [0, 2] while walking (0 while standing): shapes foot sole pitch for heel-toe forward walking.
+    """In [0, 2] while walking (0 while standing or grounded): shapes airborne late-swing foot sole pitch for heel-toe
+    forward landing, ramped in after warm-start via env.action_accel_scale.
 
+    Gating on foot_z > rest_height + min_lift_z ensures a flat-footed shuffling or standing-still policy never
+    collects free reward during walking commands.
     Foot sole pitch = -asin(R_foot[2, 0]) where + is toe-down and - is toe-up (heel-first):
-    - Late swing (phase >= 0.80): targets landing_pitch_rad (-10 deg, toes up) when walking forward
+    - Late swing (phase >= 0.72) while airborne: targets landing_pitch_rad (-10 deg, toes up) when walking forward
       (vx_cmd >= min_fwd_speed), else 0 deg (flat) for backward/lateral stepping.
-    - Mid-stance (0.08 <= phase < 0.38): targets 0 deg (flat sole).
-    - Push-off / early swing: unconstrained so toe-off rolls naturally.
     """
     cmd = env.command_manager.get_command(command_name)
     moving = (~standing_command(env, cmd)).float()
-    q = env.scene[asset_cfg.name].data.body_quat_w[:, asset_cfg.body_ids]  # (N, 2, 4) wxyz
+    data = env.scene[asset_cfg.name].data
+    q = data.body_quat_w[:, asset_cfg.body_ids]  # (N, 2, 4) wxyz
     w, x, y, z = q.unbind(-1)
     r20 = (2.0 * (x * z - w * y)).clamp(-1.0, 1.0)
     sole_pitch = -torch.asin(r20)  # + toe down, - toe up (heel-first)
 
+    foot_z = data.body_pos_w[:, asset_cfg.body_ids, 2]
+    airborne = foot_z > (rest_height + min_lift_z)
     phase = leg_phase(env, command_name)
-    late_swing = phase >= 0.80
-    mid_stance = (phase >= 0.08) & (phase < 0.38)
+    late_swing = (phase >= 0.72) & airborne
     fwd = (cmd[:, 0] >= min_fwd_speed).unsqueeze(1)
-    target = torch.where(late_swing & fwd, landing_pitch_rad, 0.0)
-    active = (late_swing | mid_stance).float()
-    score = active * torch.exp(-torch.square((sole_pitch - target) / std))
-    return torch.sum(score, dim=1) * moving
+    target = torch.where(fwd, landing_pitch_rad, 0.0)
+    score = late_swing.float() * torch.exp(-torch.square((sole_pitch - target) / std))
+    out = torch.sum(score, dim=1) * moving
+    if ramped:
+        out = out * float(getattr(env, "action_accel_scale", 1.0))
+    return out
 
 
 def standing_torque_symmetry_l2(
