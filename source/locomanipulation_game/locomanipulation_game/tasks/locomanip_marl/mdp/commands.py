@@ -290,6 +290,9 @@ class ModalVelocityCommand(UniformVelocityCommand):
                 self.time_left[stop] = torch.empty(len(stop), device=self.device).uniform_(*cfg.stop_time_range)
                 self.stops_after_walk += len(stop)
         is_stand = self.is_standing_env[all_ids]
+        if cfg.stand_time_range is not None and is_stand.any():
+            st_ids = all_ids[is_stand]
+            self.time_left[st_ids] = torch.empty(len(st_ids), device=self.device).uniform_(*cfg.stand_time_range)
         self.mode[all_ids] = is_stand.long()
         self.after_walk[all_ids] = walked & is_stand
         self._pose_fresh[all_ids] = True
@@ -451,6 +454,8 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     """The norm over (vx, vy, wz) of the ending command above which it was a walk (the env's stand/walk gate)."""
     stop_time_range: tuple[float, float] = (5.0, 10.0)
     """s a stop after a walk is held."""
+    stand_time_range: tuple[float, float] | None = None
+    """Optional s range for all standing commands (overrides resampling_time_range on stands when set)."""
     min_cos_speed: float = 0.1
     """The commanded |v_xy| (m/s) from which a step counts for nav_cos_vel_xy and a segment is judged for the linear
     kernel, and the commanded |w_z| (rad/s) from which a segment is judged for the yaw kernel."""

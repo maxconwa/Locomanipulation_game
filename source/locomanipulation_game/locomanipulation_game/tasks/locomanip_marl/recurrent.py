@@ -241,6 +241,53 @@ class RecurrentMAPPO(MAPPO):
                                  f"{self.memories[uid].memory_size} (each env's rollout is one sequence)")
         if self.reward_share:
             self._init_reward_share()
+        self._kl_anchor_policies = {}
+        self._kl_anchor_obs_pre = {}
+        self._kl_anchor_weights = {}
+        self._kl_anchor_decay_steps = 50000
+        self._kl_anchor_crouch_scale = 0.2
+        self._kl_anchor_env = None
+
+    def setup_kl_anchor(
+        self,
+        checkpoint_path: str,
+        weights: dict[str, tuple[float, float]],
+        decay_steps: int = 50000,
+        crouch_scale: float = 0.2,
+        env=None,
+    ) -> None:
+        """Load frozen Stage-1 reference actors + obs scalers for decaying KL regularisation in Stage 2."""
+        import copy
+
+        modules = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
+        self._kl_anchor_decay_steps = max(1, int(decay_steps))
+        self._kl_anchor_crouch_scale = float(crouch_scale)
+        self._kl_anchor_env = env
+        for uid, (w0, w1) in (weights or {}).items():
+            if uid not in self.possible_agents or uid not in modules or (w0 <= 0.0 and w1 <= 0.0):
+                continue
+            ref_pol = copy.deepcopy(self.policies[uid]).to(self.device)
+            ref_pol.load_state_dict(modules[uid]["policy"])
+            ref_pol.eval()
+            for p in ref_pol.parameters():
+                p.requires_grad_(False)
+            ref_pre = copy.deepcopy(self._observation_preprocessor[uid])
+            if "observation_preprocessor" in modules[uid] and hasattr(ref_pre, "load_state_dict"):
+                ref_pre.load_state_dict(modules[uid]["observation_preprocessor"])
+            if hasattr(ref_pre, "eval"):
+                ref_pre.eval()
+            self._kl_anchor_policies[uid] = ref_pol
+            self._kl_anchor_obs_pre[uid] = ref_pre
+            self._kl_anchor_weights[uid] = (float(w0), float(w1))
+            if self.memories and uid in self.memories:
+                self.memories[uid].create_tensor(name="kl_crouch_mask", size=1, dtype=torch.float32)
+            print(f"[INFO] {uid}: decaying KL anchor loaded from {checkpoint_path} "
+                  f"({w0:g} -> {w1:g} over {self._kl_anchor_decay_steps} steps, crouch_scale={crouch_scale:g})")
+
+    def _kl_anchor_weight(self, uid: str, timestep: int) -> float:
+        w0, w1 = self._kl_anchor_weights[uid]
+        frac = min(1.0, max(0.0, float(timestep) / float(self._kl_anchor_decay_steps)))
+        return w1 + 0.5 * (w0 - w1) * (1.0 + math.cos(math.pi * frac))
 
     reward_share = False
     """RewardShareMAPPO: two-head critics and the reward share's targets (the module doc)."""
@@ -274,19 +321,18 @@ class RecurrentMAPPO(MAPPO):
             raise ValueError(f"{uid}: the reward share's two-head critics learn raw returns; list the agent in the"
                              f" agent yaml's no_value_preprocessor")
 
-    def load(self, path: str) -> None:
-        """skrl's load, except that an agent whose saved critic read another env state size (a checkpoint from before
-        the critics' state lost the actors' duplicate observations) keeps its fresh critic, state scaler and optimizer:
-        evaluation needs only the policies; a resumed run trains its critics anew."""
+    def load(self, path: str, policy_only: bool = False) -> None:
+        """skrl's load, except that when `policy_only=True` or an agent's saved critic read another env state size,
+        it keeps its fresh critic, state scaler and optimizer and loads only the policy + observation scaler."""
         modules = torch.load(path, map_location=self.device, weights_only=False)
         for uid in self.possible_agents:
             if uid not in modules:
                 continue
             saved = modules[uid].get("state_preprocessor") or {}
             size = self.state_spaces[uid].shape[0]
-            if "running_mean" in saved and saved["running_mean"].shape[0] != size:
-                print(f"[WARN] {uid}: the checkpoint's critic reads a state of {saved['running_mean'].shape[0]}, the"
-                      f" env's is {size}; loading the policy only (fresh critic, state scaler and optimizer)")
+            if policy_only or ("running_mean" in saved and saved["running_mean"].shape[0] != size):
+                reason = "policy_only=True" if policy_only else f"state {saved['running_mean'].shape[0]} != {size}"
+                print(f"[INFO] {uid}: loading policy & observation scaler only ({reason}; fresh critic & optimizer)")
                 for name in ("value", "state_preprocessor", "optimizer"):
                     modules[uid].pop(name, None)
             for name, data in modules[uid].items():
@@ -440,17 +486,26 @@ class RecurrentMAPPO(MAPPO):
         streams = reward_share_streams(
             own=own, track=track, share=share, next_values=next_values, truncated=truncated_any, bootstrap=bootstrap,
             gamma={uid: self.cfg.discount_factor[uid] for uid in agents}, other=self._share_other)
+        crouch_mask = None
+        if self._kl_anchor_policies and self._kl_anchor_env is not None:
+            arm_cmd = getattr(self._kl_anchor_env, "_arm_command", None)
+            if arm_cmd is not None and hasattr(arm_cmd, "needs_legs") and hasattr(arm_cmd, "arm_mode"):
+                crouch_mask = (arm_cmd.needs_legs & arm_cmd.arm_mode).float().unsqueeze(-1)
         for uid in agents:
             j = self._share_other[uid]
             values = self._current_values[uid]
             rnn = {name: s.transpose(0, 1) for name, s in zip(self._rnn_names[uid], self._rnn_states[uid])}
+            extra_samples = {}
+            if uid in self._kl_anchor_policies:
+                cm = crouch_mask if crouch_mask is not None else torch.zeros_like(terminated[uid], dtype=torch.float32)
+                extra_samples["kl_crouch_mask"] = cm
             self.memories[uid].add_samples(
                 observations=observations[uid], states=states[uid], actions=actions[uid],
                 rewards=streams[uid]["own"] + streams[uid]["cross"], terminated=terminated[uid],
                 truncated=truncated[uid], log_prob=self._current_log_prob[uid],
                 values=values[:, :1] + share[uid] * self._current_values[j][:, 1:2], values_heads=values,
                 share_own=streams[uid]["own"], share_track=streams[uid]["track"], share_cross=streams[uid]["cross"],
-                share_lambda=share[uid], **rnn,
+                share_lambda=share[uid], **extra_samples, **rnn,
             )
             self._rnn_states[uid] = self._rnn_next[uid]
             ids = (terminated[uid] | truncated[uid]).view(-1).nonzero(as_tuple=False)[:, 0]
@@ -510,6 +565,8 @@ class RecurrentMAPPO(MAPPO):
             memory.set_tensor_by_name("returns_heads", returns)
             memory.set_tensor_by_name("advantages", advantages)
             names = self._share_tensor_names + ["terminated", "truncated"]
+            if uid in self._kl_anchor_policies:
+                names = names + ["kl_crouch_mask"]
         else:
             with torch.no_grad(), torch.autocast(device_type=self._device_type, enabled=self.cfg.mixed_precision):
                 inputs = {
@@ -543,13 +600,21 @@ class RecurrentMAPPO(MAPPO):
         rnn_batches = memory.sample_all(names=self._rnn_names[uid], mini_batches=mini_batches, sequence_length=length)
 
         cumulative_policy_loss = cumulative_entropy_loss = cumulative_value_loss = cumulative_sym_loss = 0
+        cumulative_kl_anchor = 0.0
         cumulative_head_losses = torch.zeros(2, device=self.device)
         sym = self.symmetry_spec(uid) if (self.symmetry_spec and not frozen) else None
+        kl_w = self._kl_anchor_weight(uid, timestep) if (not frozen and uid in self._kl_anchor_policies) else 0.0
         for epoch in range(self.cfg.learning_epochs[uid]):
             kl_divergences = []
             for batch, rnn_batch in zip(batches, rnn_batches):
-                (sampled_observations, sampled_states, sampled_actions, sampled_log_prob, sampled_values,
-                 sampled_returns, sampled_advantages, sampled_terminated, sampled_truncated) = batch
+                if uid in self._kl_anchor_policies and self.reward_share:
+                    (sampled_observations, sampled_states, sampled_actions, sampled_log_prob, sampled_values,
+                     sampled_returns, sampled_advantages, sampled_terminated, sampled_truncated,
+                     sampled_crouch) = batch
+                else:
+                    (sampled_observations, sampled_states, sampled_actions, sampled_log_prob, sampled_values,
+                     sampled_returns, sampled_advantages, sampled_terminated, sampled_truncated) = batch
+                    sampled_crouch = None
                 with torch.autocast(device_type=self._device_type, enabled=self.cfg.mixed_precision):
                     inputs = {
                         "observations": self._observation_preprocessor[uid](sampled_observations, train=not epoch),
@@ -579,6 +644,39 @@ class RecurrentMAPPO(MAPPO):
                         ratio, 1.0 - self.cfg.ratio_clip[uid], 1.0 + self.cfg.ratio_clip[uid]
                     )
                     policy_loss = -torch.min(surrogate, surrogate_clipped).mean()
+                    kl_anchor_loss = 0.0
+                    if kl_w > 0.0:
+                        dist_cur = policy.distribution(role="policy")
+                        mu_cur, std_cur = dist_cur.loc, dist_cur.scale.clamp(min=1e-4)
+                        with torch.no_grad():
+                            ref_obs = self._kl_anchor_obs_pre[uid](sampled_observations, train=False)
+                            ref_pol = self._kl_anchor_policies[uid]
+                            _, ref_out = ref_pol.act({
+                                "observations": ref_obs,
+                                "rnn": [torch.zeros_like(s.transpose(0, 1)) for s in rnn_batch],
+                                "terminated": sampled_terminated,
+                                "truncated": sampled_truncated,
+                            }, role="policy")
+                            ref_dist = ref_pol.distribution(role="policy")
+                            mu_ref = ref_out["mean_actions"]
+                            std_ref = ref_dist.scale.clamp(min=1e-4)
+                        kl_per_step = (
+                            torch.log(std_ref / std_cur)
+                            + (std_cur.square() + (mu_cur - mu_ref).square()) / (2.0 * std_ref.square())
+                            - 0.5
+                        ).sum(dim=-1)
+                        if uid == "legs" and sampled_crouch is not None:
+                            gate = torch.where(
+                                sampled_crouch.view(-1) > 0.5,
+                                torch.full_like(kl_per_step, self._kl_anchor_crouch_scale),
+                                torch.ones_like(kl_per_step),
+                            )
+                            kl_mean = (kl_per_step * gate).mean()
+                        else:
+                            kl_mean = kl_per_step.mean()
+                        kl_anchor_loss = kl_w * kl_mean
+                        policy_loss = policy_loss + kl_anchor_loss
+                        cumulative_kl_anchor += kl_mean.item()
                     if sym is not None:
                         sym_spec, sym_weight = sym
                         sym_loss = compute_recurrent_symmetry_loss(
@@ -634,6 +732,9 @@ class RecurrentMAPPO(MAPPO):
         steps = self.cfg.learning_epochs[uid] * self.cfg.mini_batches[uid]
         self.track_data(f"Loss / Policy loss ({uid})", cumulative_policy_loss / steps)
         self.track_data(f"Loss / Value loss ({uid})", cumulative_value_loss / steps)
+        if uid in self._kl_anchor_policies:
+            self.track_data(f"Loss / KL anchor ({uid})", cumulative_kl_anchor / steps)
+            self.track_data(f"Loss / KL anchor weight ({uid})", kl_w)
         if self.reward_share:
             head = (cumulative_head_losses / steps).tolist()
             self.track_data(f"Loss / Value loss own head ({uid})", head[0])

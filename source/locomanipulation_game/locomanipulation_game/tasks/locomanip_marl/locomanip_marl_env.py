@@ -136,7 +136,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
         )
 
         self._arm_command = self.command_manager.get_term(ARM_COMMAND)
-        self._arm_command.goals_enabled = not self.cfg.training
+        self._arm_command.goals_enabled = (not self.cfg.training) or self.cfg.start_with_arm_goals
+        if self.cfg.start_with_arm_goals:
+            self._arm_command.goals_enabled_at = -max(self._arm_command.cfg.arm_goal_ramp_steps, 0)
+            self._accel_started_at = -max(self.cfg.action_accel_ramp_steps, 0)
         if not self.cfg.training:  # the whole goal set outside training, unless a saved state says otherwise
             self._arm_command.widening.scale = 1.0
         elif getattr(self.cfg, "log_dir", None):  # its runtime overrides (GoalWidenCfg)
@@ -422,9 +425,10 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self.mean_actions.set(means)
 
     def policy_frozen(self, agent: str) -> bool:
-        """The learner leaves this agent's actor as it is for now: while training, the agents in
-        cfg.warm_start_frozen_policies until the warm start ends (the gate, its deadline, or a resumed state past
-        it)."""
+        """The learner leaves this agent's actor as it is for now: during critic_warmup_steps (all agents),
+        or while training for agents in cfg.warm_start_frozen_policies until the warm start ends."""
+        if self.cfg.training and self.cfg.critic_warmup_steps > 0 and self.common_step_counter < self.cfg.critic_warmup_steps:
+            return True
         return (self.cfg.training and agent in self.cfg.warm_start_frozen_policies
                 and not self._arm_command.goals_enabled)
 

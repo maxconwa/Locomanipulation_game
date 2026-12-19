@@ -31,7 +31,12 @@ def standing_command(env: ManagerBasedRLEnv, cmd: torch.Tensor) -> torch.Tensor:
 
 def leg_phase(env: ManagerBasedRLEnv, command_name: str = "base_velocity") -> torch.Tensor:
     """Each leg's phase in [0, 1), (num_envs, 2): the legs half a stride apart while a walk is commanded, both 0
-    while standing."""
+    while standing. When Stage-1 motion pretraining attaches contact-aligned phases (`motion_gait_phase`), returns
+    them directly so actor observations stay 100% deploy-identical without stride-phase ambiguity."""
+    cmd_term = env.command_manager.get_term(command_name)
+    override = getattr(cmd_term, "motion_gait_phase", None)
+    if override is not None:
+        return override
     standing = standing_command(env, env.command_manager.get_command(command_name))
     period = env.cfg.gait_period
     t = env.episode_length_buf * env.step_dt

@@ -55,7 +55,8 @@ from locomanipulation_game.wm.collect import (CheckpointPolicy, ChunkWriter, Ran
                                               configure_cfg, curriculum_report, hold_curriculum_state)
 from locomanipulation_game.wm.env_hooks import WMRecorder  # noqa: E402
 
-CACHE = "/home/max/wm_data/cache"
+CACHE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "logs", "wm_cache"))
+os.makedirs(CACHE, exist_ok=True)
 checkpoint = run_dir = None
 if args_cli.checkpoint:
     from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, replay_run

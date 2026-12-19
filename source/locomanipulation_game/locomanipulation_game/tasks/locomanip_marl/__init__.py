@@ -16,7 +16,10 @@ for _id, _cfg, _agent_cfg in (
         ("LocoManip-ArmsOnly-v0", "arms_only_env_cfg:ArmsOnlyEnvCfg", "skrl_mappo_cfg.yaml"),
         ("LocoManip-Marl-Skills-v0", "skills_env_cfg:SkillsEnvCfg", "skrl_mappo_cfg.yaml"),
         ("LocoManip-Marl-Skills2-v0", "skills2_env_cfg:Skills2EnvCfg", "skrl_mappo_cfg.yaml"),
-        ("LocoManip-WholeBody-v0", "whole_body_env_cfg:WholeBodyEnvCfg", "skrl_mappo_wholebody_cfg.yaml")):
+        ("LocoManip-WholeBody-v0", "whole_body_env_cfg:WholeBodyEnvCfg", "skrl_mappo_wholebody_cfg.yaml"),
+        ("LocoManip-Marl-Pretrain-v0", "pretrain_env_cfg:PretrainEnvCfg", "skrl_mappo_cfg.yaml"),
+        ("LocoManip-Marl-Tracker-v0", "pretrain_env_cfg:TrackerEnvCfg", "skrl_mappo_cfg.yaml"),
+        ("LocoManip-Marl-Minimal-v0", "minimal_env_cfg:MinimalEnvCfg", "skrl_mappo_cfg.yaml")):
     gym.register(
         id=_id,
         entry_point=f"{__name__}.locomanip_marl_env:LocoManipMarlEnv",
