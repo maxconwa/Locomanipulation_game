@@ -86,7 +86,7 @@ def check_parity(a, g, d: Path, export: Path):
     log = d / "parity.log"
     code = run([a.isaac_python, "-m", "evals.deploy.parity", "--checkpoint", a.checkpoint, "--export", export,
                 "--deploy_pkg", Path(a.golem) / "core_ws/src/lmg_deploy", "--tolerance", g["parity"]["tolerance"],
-                "--out", out], log)
+                "--solve_fail_share", g["parity"]["solve_fail_share"], "--out", out], log)
     pj = out / "parity.json"
     if not pj.is_file():
         return NOT_RUN, f"parity did not finish (exit {code}): {tail(log)}", {}

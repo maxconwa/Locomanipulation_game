@@ -14,6 +14,10 @@ golem:                       # evals/deploy/golem: the export under lmg_deploy i
 
 parity:                      # evals/deploy/parity.py (Isaac): lmg_deploy against the training env
   tolerance: 2.0e-3          # every comparison's worst difference (its own default)
+  # kin/arm_solve fails when more than this share of its compared steps are over tolerance. The training env solves
+  # in float32: repeated runs put 0.5-1.6 % of steps over (worst about 0.005 rad, the env's own float32 error), while
+  # a port bug shows on most steps.
+  solve_fail_share: 0.04
 
 stress:                      # evals/deploy/stress_mujoco.py
   # conditions whose cells must not fall at all (standard grid); hang_contact*: the real engage, on the gantry with the
