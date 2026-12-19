@@ -13,6 +13,7 @@
 # driver (drive.py). GPU needed (the sim's cameras and lidar render with EGL); about 5 minutes.
 #
 # Env: GOLEM (default ~/GOLEM), ROS_DOMAIN_ID (default 196), SIM_IMAGE, ROS_IMAGE (GOLEM's defaults),
+#   GOLEM_SPAWN_BACKOFF (m, default 2.0), ARM_GOALS (default 40), SKILL_GOALS (skill_goals.npz),
 #   IMU_CALIBRATION_FILE: mounted over lmg_deploy's config/imu_calibration.yaml (default: GOLEM's own, as checked out),
 #   SCORE_PYTHON: the python that draws the arm goals and scores (mujoco, torch, numpy, scipy, yaml; default python3).
 # Exit: 0 when the drive and the scoring pass; 1 when a check fails or a step does; 2 bad arguments; 3 build failure.
@@ -29,7 +30,9 @@ if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
     exit 2
 fi
 export OUT=$OUT_ARG
-SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_LIDAR=)
+# the spawn backed into open floor (GOLEM's walking tests' 2 m; GOLEM_SPAWN_BACKOFF overrides): at the counter, the
+# program's forward move walked the grippers into the kitchen (score.py checks the room along its path)
+SIM_ENV=(-e GOLEM_SIM_ODOM=0 -e GOLEM_LIDAR= -e "GOLEM_SPAWN_BACKOFF=${GOLEM_SPAWN_BACKOFF:-2.0}")
 source "$GOLEM/tests/sim/common.sh"
 sim_test_setup h12 sim lmg_evals lmg-evals program 196
 sim_test_log_load

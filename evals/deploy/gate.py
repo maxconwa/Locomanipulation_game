@@ -162,6 +162,9 @@ def check_golem(a, g, d: Path, export: Path):
     if not sj.is_file():
         return NOT_RUN, f"the GOLEM run did not reach its scoring (exit {code}): {tail(log)}", {}
     s = json.load(open(sj))
+    if s.get("invalid"):   # the harness, not the policy (score.py): no room, or the robot touched the scene in a move
+        return NOT_RUN, "the GOLEM run is INVALID (harness): " + "; ".join(s["invalid"])[:600], {
+            "invalid": s["invalid"], "checks": s["checks"], "moves": s.get("moves")}
     failed = [c for c in s["checks"] if not c["pass"]]
     return (PASS if s["passed"] else FAIL), ("; ".join(f"{c['check']}: {c['detail']}" for c in failed)[:600]
                                             if failed else "every check passed"), {"checks": s["checks"],

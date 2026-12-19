@@ -13,6 +13,12 @@ estop diagnostic lines in launch.log. Faults: a "fault" node state. Arm goals (/
 is reached when the action ended it REACHED, or when both grasp frames were within arm_reach_m of their targets over
 its feedback's last 0.5 s; a goal refused or never answered is not. Writes <out>/score.json and score.md; exit 0 when
 every check passes.
+
+The harness's own validity (score.json "invalid", the report INVALID; the gate counts the run NOT RUN, not the
+policy's FAIL): the program's commanded path, integrated from the pelvis's pose at the program's start, must keep
+ROOM_M from the scene's nearest obstacle (GOLEM's scene.npz clearance map; run.sh backs the spawn into open floor);
+and a move during which a robot geom touches the scene (contacts.json: robot-environment contacts, the floor not
+counted) is INVALID, with the contact's time, and left out of "every move followed".
 """
 
 from __future__ import annotations
@@ -37,6 +43,9 @@ LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint"
 SKIP_S = 1.0
 REACHED = 1          # GraspFrameTarget.Result.REACHED
 LAST_S = 0.5         # s: the feedback window at a goal's end the reach is judged on
+ROOM_M = 0.75        # m from the nearest obstacle along the program's path (GOLEM test_sim_stack's GOAL_CLEARANCE: the
+                     # footprint's half diagonal + a 0.4 m margin)
+PLAN_DT = 0.05       # s: the commanded path's integration step
 
 
 def yaw_of(q):
@@ -73,6 +82,45 @@ def leg_qpos_addrs(model_path):
             return None
         out.append(int(m.jnt_qposadr[hits[0]]))
     return np.array(out)
+
+
+def contacts(out_dir: str) -> tuple[list, list]:
+    """contacts.json's spans ([first t, last t, steps], sim time) and its first listed contacts ([t, robot geom, scene
+    geom, distance]); both empty without the file."""
+    path = os.path.join(out_dir, "contacts.json")
+    if not os.path.isfile(path):
+        return [], []
+    c = json.load(open(path))
+    return c.get("spans", []), c.get("first", [])
+
+
+def planned_room(out_dir: str, segs: list, t_end: float, t: np.ndarray, pelvis: np.ndarray,
+                 quat: np.ndarray) -> list[float]:
+    """Per program segment the least room (m to the nearest obstacle, scene.npz's clearance) along its commanded path,
+    the command integrated in the body frame from the pelvis's pose at the program's start; NaN off the map (or no
+    map)."""
+    path = os.path.join(out_dir, "scene.npz")
+    if not os.path.isfile(path):
+        return [math.nan] * len(segs)
+    scene = np.load(path)
+    clearance, origin, res = scene["clearance"], scene["origin"], float(scene["res"])
+    t0 = segs[0]["sim"]
+    x, y = float(np.interp(t0, t, pelvis[:, 0])), float(np.interp(t0, t, pelvis[:, 1]))
+    yaw = float(np.interp(t0, t, np.unwrap(yaw_of(quat))))
+    out = []
+    for i, e in enumerate(segs):
+        dur = (segs[i + 1]["sim"] if i + 1 < len(segs) else t_end) - e["sim"]
+        vx, vy, wz = e.get("vx", 0.0), e.get("vy", 0.0), e.get("wz", 0.0)
+        room = []
+        for _ in range(max(int(math.ceil(dur / PLAN_DT)), 1)):
+            row, col = int(math.floor((y - origin[1]) / res)), int(math.floor((x - origin[0]) / res))
+            inside = 0 <= row < clearance.shape[0] and 0 <= col < clearance.shape[1]
+            room.append(float(clearance[row, col]) if inside else math.nan)
+            x += (vx * math.cos(yaw) - vy * math.sin(yaw)) * PLAN_DT
+            y += (vx * math.sin(yaw) + vy * math.cos(yaw)) * PLAN_DT
+            yaw += wz * PLAN_DT
+        out.append(float(np.nanmin(room)) if np.isfinite(room).any() else math.nan)
+    return out
 
 
 def score(out_dir: str, gate: dict) -> dict:
@@ -113,7 +161,8 @@ def score(out_dir: str, gate: dict) -> dict:
     # the program, at 100 Hz from its first segment to its end (or the fall)
     segs = [e for e in events if e["name"].startswith("segment:")]
     end_ev = next((e for e in events if e["name"] == "program_end"), None)
-    result = {"checks": checks, "moves": []}
+    result = {"checks": checks, "moves": [], "invalid": []}
+    spans, listed = contacts(out_dir)
     if segs:
         t0, t1 = segs[0]["sim"], (end_ev["sim"] if end_ev else float(t[-1]))
         if fell_t is not None:
@@ -137,13 +186,24 @@ def score(out_dir: str, gate: dict) -> dict:
         q = (np.stack([np.interp(grid, t, sim["qpos"][:, a]) for a in addrs], 1) if addrs is not None else None)
         rp = np.stack([np.interp(grid, t, rp_of(quat)[:, i]) for i in range(2)], 1)
         step_mask = S.stepping(q) if q is not None else np.ones(len(grid), bool)
-        moves = {}
+        moves, windows = {}, {}
         for i, e in enumerate(segs):
             if e.get("kind") != "move":
                 continue
             in_seg = seg_id == i
             start = grid[in_seg][0] if in_seg.any() else None
             moves[e["name"][len("segment:"):]] = in_seg & (grid >= (start or 0) + SKIP_S)
+            windows[e["name"][len("segment:"):]] = (e["sim"], segs[i + 1]["sim"] if i + 1 < len(segs) else t1)
+        # the harness: room along the commanded path, and the moves the scene touched
+        room = planned_room(out_dir, segs, t1, t, pelvis, quat)
+        least = float(np.nanmin(room)) if np.isfinite(room).any() else math.nan
+        result["room_m"] = least
+        if not np.isfinite(least):
+            result["invalid"].append("no scene map (scene.npz) over the program's path: its room is unknown")
+        elif least < ROOM_M:
+            where = segs[int(np.nanargmin(room))]["name"][len("segment:"):]
+            result["invalid"].append(f"the program's path comes within {least:.2f} m of an obstacle (at {where}; "
+                                     f"needs {ROOM_M} m): not open floor")
         stride = int(round(0.70 / S.DT))
         res = lm.score([cmd], [vel], [np.ones(len(grid), bool)], stride, subsets={k: [v] for k, v in moves.items()})
         result["overall"] = res["tracking_vs_lagged"]
@@ -154,11 +214,24 @@ def score(out_dir: str, gate: dict) -> dict:
             cos, sense = tr.get("cos_v_mean", float("nan")), tr.get("turn_sign_agree", float("nan"))
             ok = (not linear or (np.isfinite(cos) and cos >= g["min_cos_v"])) and \
                  (not turn or (np.isfinite(sense) and sense >= g["min_turn_sense"]))
+            w0, w1 = windows[name]
+            hit = [sp for sp in spans if sp[0] < w1 and sp[1] >= w0]
+            contact = None
+            if hit:
+                first_t = max(hit[0][0], w0)
+                who = next((c[1:3] for c in listed if w0 <= c[0] < w1), None)
+                contact = {"t": first_t, "into_move_s": first_t - w0, "geoms": who}
             result["moves"].append({"move": name, "cmd": [seg.get("vx", 0), seg.get("vy", 0), seg.get("wz", 0)],
                                     "seconds": float(m.sum() * S.DT), "cos_v": cos, "turn_sense": sense,
                                     "lin_err": tr.get("lin_err_mean"), "ang_err": tr.get("ang_err_mean"),
                                     "stepping_share": float(step_mask[m].mean()) if m.any() else float("nan"),
+                                    "contact": contact, "invalid": contact is not None,
                                     "pass": bool(ok and m.any())})
+            if contact is not None:
+                result["invalid"].append(
+                    f"{name}: the robot touched the scene {contact['into_move_s']:.2f} s into the move (sim t "
+                    f"{contact['t']:.2f} s" + (f", {contact['geoms'][0]} on {contact['geoms'][1]}" if contact["geoms"]
+                                               else "") + ")")
         # what arrived on /cmd_vel against what the driver meant (another publisher, e.g. Nav2's velocity_smoother,
         # would make the scores the driver's artifact)
         dn = os.path.join(out_dir, "drive.npz")
@@ -173,8 +246,10 @@ def score(out_dir: str, gate: dict) -> dict:
                   f"{int(off.sum())} of {len(got)} messages off the program; publishers"
                   f" {info.get('cmd_vel_publishers')}")
         missing = [mv for mv in moves if not moves[mv].any()]
-        check("every move followed (cos v, turn sense)", all(mv["pass"] for mv in result["moves"]) and not missing,
-              ", ".join(f"{mv['move']} cos {mv['cos_v']:.2f} sense {mv['turn_sense']:.2f}" for mv in result["moves"])
+        valid = [mv for mv in result["moves"] if not mv["invalid"]]
+        check("every move followed (cos v, turn sense)", all(mv["pass"] for mv in valid) and not missing,
+              ", ".join(f"{mv['move']} cos {mv['cos_v']:.2f} sense {mv['turn_sense']:.2f}"
+                        + (" INVALID (contact)" if mv["invalid"] else "") for mv in result["moves"])
               + (f"; never reached: {missing}" if missing else ""))
         if q is not None:
             result["feet"] = lm.foot_stats([q], [rp], [step_mask & (np.abs(cmd).sum(1) > 0)])
@@ -201,12 +276,19 @@ def score(out_dir: str, gate: dict) -> dict:
         share = float(np.mean(reached))
         check("arm goals reached", share >= g["min_arm_reached"],
               f"{sum(reached)} of {len(reached)} ({'; '.join(details)})")
-    result["passed"] = all(c["pass"] for c in checks)
+    result["valid"] = not result["invalid"]
+    result["passed"] = result["valid"] and all(c["pass"] for c in checks)
     return result
 
 
 def markdown(result: dict, out_dir: str) -> str:
-    lines = [f"# GOLEM deploy run: {'PASS' if result['passed'] else 'FAIL'}", "", f"Run: `{out_dir}`", ""]
+    verdict = "PASS" if result["passed"] else "FAIL" if result.get("valid", True) else "INVALID (harness)"
+    lines = [f"# GOLEM deploy run: {verdict}", "", f"Run: `{out_dir}`", ""]
+    if result.get("invalid"):
+        lines += ["The harness made this run invalid (not a judgement of the policy):", ""]
+        lines += [f"- {r}" for r in result["invalid"]] + [""]
+    if result.get("room_m") is not None:
+        lines += [f"Least room along the program's commanded path: {result['room_m']:.2f} m (needs {ROOM_M} m).", ""]
     meta = os.path.join(out_dir, "lmg_evals.yaml")
     if os.path.isfile(meta):
         lines += ["```", open(meta).read().strip(), "```", ""]
@@ -217,9 +299,10 @@ def markdown(result: dict, out_dir: str) -> str:
                   "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
         f = lambda v: "—" if v is None or not np.isfinite(v) else f"{v:.3f}"  # noqa: E731
         for m in result["moves"]:
+            ok = "INVALID" if m.get("invalid") else "yes" if m["pass"] else "**no**"
             lines.append(f"| {m['move']} | {', '.join(f'{c:+.2f}' for c in m['cmd'])} | {m['seconds']:.1f} |"
                          f" {f(m['cos_v'])} | {f(m['turn_sense'])} | {f(m['lin_err'])} | {f(m['ang_err'])} |"
-                         f" {f(m['stepping_share'])} | {'yes' if m['pass'] else '**no**'} |")
+                         f" {f(m['stepping_share'])} | {ok} |")
     if result.get("feet"):
         ft = result["feet"]
         lines += ["", f"Feet while commanded and stepping: clearance {ft['clearance_median_cm']:.1f} cm (sport mode"
