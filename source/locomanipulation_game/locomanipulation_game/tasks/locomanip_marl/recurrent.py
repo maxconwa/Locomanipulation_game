@@ -36,7 +36,17 @@ from skrl.multi_agents.torch.mappo.mappo import compute_gae
 from skrl.resources.schedulers.torch import KLAdaptiveLR
 from skrl.utils.runner.torch import Runner
 
-from .symmetry import compute_recurrent_symmetry_loss
+try:
+    from .symmetry import compute_recurrent_symmetry_loss
+except ImportError:  # loaded from its file, outside the package (evals/common's CPU tests): symmetry.py beside it
+    import importlib.util as _importlib_util
+    import os as _os
+
+    _spec = _importlib_util.spec_from_file_location(
+        "locomanip_symmetry", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "symmetry.py"))
+    _symmetry = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_symmetry)
+    compute_recurrent_symmetry_loss = _symmetry.compute_recurrent_symmetry_loss
 
 __all__ = ["LSTMGaussianPolicy", "MarlRunner", "MultiHeadValue", "RecurrentMAPPO", "RewardShareMAPPO",
            "per_action_dims", "reward_share_streams", "reward_share_targets"]

@@ -183,7 +183,7 @@ def test_cfg_has_new_gait_and_ramp_settings():
                 pass
     assert assigns["ACTION_DELAY_WARM_START_RANGE"] == (0, 2)
     assert assigns["ACTION_DELAY_RANGE"] == (4, 14)
-    for token in ("feet_heel_toe", "feet_impact_vel", "standing_torque_symmetry", "ramp_lowpass=True",
+    for token in ("feet_heel_toe", "feet_impact_vel", "standing_torque_symmetry",
                   "legs_symmetry_loss_scale: float = 0.25", '"min_lift_z": 0.015', '"ramped": True'):
         assert token in src, f"missing {token!r} in locomanip_marl_env_cfg.py"
     print("  [PASS] locomanip_marl_env_cfg.py declares all gait, symmetry, and warm-start ramp fields")

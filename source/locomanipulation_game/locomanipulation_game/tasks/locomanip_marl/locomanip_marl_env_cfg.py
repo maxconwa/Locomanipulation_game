@@ -106,17 +106,17 @@ AGENT_ACTION_TERMS = {"legs": [LEGS_ACTION], "arms": [ARMS_ACTION]}
 
 SIM_DT = 0.002            # physics 500 Hz
 DECIMATION = 5            # policy 100 Hz
-# Each env's joint targets reach the robot this many physics substeps late (0-20 ms), drawn at every reset
 # Physics substeps (2 ms each) of action delay drawn per reset: 8-28 ms (mean 18 ms), bracketing the real robot's
 # 14-16 ms hip actuation lag + ~4 ms ROS/DDS/safety stack (2026-12-16 SysID & 2026-12-17 real engage).
 # During warm-start, delay holds at ACTION_DELAY_WARM_START_RANGE (0-4 ms) and ramps linearly to ACTION_DELAY_RANGE
 # after the warm-start gate passes so step-0 walking exploration is never stalled by 30+ ms loop lag.
 ACTION_DELAY_RANGE = (4, 14)
 ACTION_DELAY_WARM_START_RANGE = (0, 2)
-# Hz: one-pole low-pass on leg joint targets before bounds (alpha = 1 - exp(-2 pi f control_dt) = 0.467 at 100 Hz;
-# passes 1.4 Hz gait at 99% gain / 6.4 deg lag, cuts 22 Hz buzz by 7.0 dB, matches GOLEM lmg_deploy controller.py).
-# Ramped from alpha=1.0 (unfiltered) during warm-start to 10 Hz after warm-start (BoundedJointPositionAction.ramp_lowpass).
-LEG_ACTION_LOWPASS_HZ = 10.0
+# Hz: one-pole low-pass on the leg joint targets before the bounds (BoundedJointPositionAction; exported as
+# leg_action_lowpass_hz, which GOLEM's lmg_deploy controller.py applies). 0: off, the targets unfiltered. Off since
+# 2026-12-19 (Max): the 10 Hz filter of PR #6 is known bad. The jitter screen and the 0218 bag put the buzz in the leg
+# joint-velocity observations (mostly the ankles), not in the targets; the smoothness terms and damped gains stay.
+LEG_ACTION_LOWPASS_HZ = 0.0
 # Sport mode's leg-joint motion by gait phase and velocity (scripts/fit_sport_gait.py, the legs' sport_gait term)
 SPORT_GAIT_REFERENCE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data",
                                                      "sport_gait_reference.npz"))
@@ -264,7 +264,6 @@ class MarlActionsCfg:
         target_margin=-GOLEM_TARGET_CLIP,
         torque_headroom=TORQUE_HEADROOM,
         target_lowpass_hz=LEG_ACTION_LOWPASS_HZ,
-        ramp_lowpass=True,
     )
     arm_pos = mdp.IKPostureArmActionCfg(
         asset_name="robot",
@@ -468,8 +467,8 @@ class LegsRewardsCfg:
     energy = RewTerm(func=mdp.joint_power_l1, weight=-1.0e-3, params={"asset_cfg": _LEGS})  # mechanical power (W)
     # --- smoothness, on the raw actions (anti-buzz tuning from 2026-12-17 0217_paperv2_engage 21-25 Hz limit cycle)
     # Keep step-0 movement taxes (action_rate, ankle_action_rate, warm-start action_accel=0) light so early walking
-    # exploration does not collapse into standing still; the 10 Hz leg target low-pass + damped gains + standing-only
-    # penalties suppress 21-25 Hz buzz, and stronger action_accel (-0.25) ramps in once walking clears warm-start.
+    # exploration does not collapse into standing still; the damped gains + standing-only penalties suppress
+    # 21-25 Hz buzz, and stronger action_accel (-0.25) ramps in once walking clears warm-start.
     action_rate = RewTerm(func=mdp.action_term_rate_l2, weight=-0.1, params={"action_name": LEGS_ACTION})
     # the second difference, 0 through warm start then ramped linearly to -0.25 once the robot walks
     action_accel = RewTerm(func=mdp.action_term_accel_l2, weight=-0.25, params={"action_name": LEGS_ACTION})

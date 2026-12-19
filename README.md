@@ -44,7 +44,11 @@ package.
   pelvis lowered: the legs stand for the one and are free to crouch for the other. Standing for a goal within the
   standing reach, the pelvis is paid for the stance height (2 cm kernel) and level pitch (0.05 rad), and charged for
   roll and unmirrored legs; the ankle rolls are kept off their e-stop. Their smoothness terms (action rate,
-  acceleration, ankle rate) are charged on the policy's mean action, not the sampled one.
+  acceleration, ankle rate) are charged on the policy's mean action, not the sampled one. Their joint targets are not
+  low-passed. Touchdowns faster than 0.2 m/s downward are charged (`feet_impact_vel`) and so are foot contact forces over
+  900 N; on forward walks an airborne late-swing foot is paid for its toes up 10 deg (`feet_heel_toe`); standing, the
+  two legs' torques are charged for not mirroring each other (`standing_torque_symmetry`); and the legs' actor is
+  trained toward left-right mirror equivariance (a symmetry loss, weight 0.25, `symmetry.py`).
   On walks of pure translation (|wz| commanded <= 0.05 rad/s) a kernel of 0.1 rad pays the heading held on the
   integral of the low-passed commanded yaw rate since the command's start (`heading_hold`), so straight walks don't
   drift in yaw.
@@ -56,8 +60,9 @@ package.
 - **Warm start.** Training starts with the arms following their goals on the base controller alone (no residual,
   the goal curriculum at its first level) until the legs follow their commands (linear error <= 0.15
   m/s, angular error <= 0.20 rad/s, direction cosine >= 0.8, turn sense >= 0.9 on training's own commands); then the
-  arms' residual, the legs' share of the arms' reward and the legs' action-acceleration penalty ramp in over 20k
-  steps and the goal curriculum starts. No deadline: the gate alone.
+  arms' residual, the legs' share of the arms' reward, the legs' action-acceleration penalty, the touchdown and
+  heel-toe terms, the contact-force cap (1400 N -> 900 N) and the action delay (0-4 ms -> 8-28 ms) ramp in over 20k
+  steps, the swing-height reference morphs from sin to sin^2 of the swing's progress, and the goal curriculum starts. No deadline: the gate alone.
   The upper-body actor is not updated through the warm start (its residual has no gain yet; its critic is trained
   throughout) and trains from the gate on.
   The arms move from the first step so that the actors' observation scalers see the wrist goals and the arm
@@ -66,7 +71,7 @@ package.
   `<run>/warm_start_gate.yaml` changes the thresholds without a restart; TensorBoard shows the metrics under
   `Metrics/sport/`.
 - **Simulation.** 4096 envs on flat ground, 500 Hz physics, 100 Hz policies, an explicit PD at the built-in
-  controller's gains, 0-20 ms of action delay, episodes of 90-300 s. The hip rolls are series-elastic (GOLEM sim's
+  controller's gains, 8-28 ms of action delay, episodes of 90-300 s. The hip rolls are series-elastic (GOLEM sim's
   drive: spring 1500-2600 N m/rad, damper 5-20 N m s/rad per env, 20% rigid). Randomized: friction, torso mass, the
   arm links' masses (x0.8-1.35), motor gains and strength, encoder offsets, the IMU's bias, lag and noise; a third of the episodes start from the robot's pre-pose,
   standing or hung from a gantry. GOLEM's e-stops are checked and charged.
