@@ -12,6 +12,7 @@ their centres are closer than their radii plus twice the buffer.
 from __future__ import annotations
 
 import math
+import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -190,6 +191,69 @@ def _solve_15dof_both_step(
     return torch.maximum(torch.minimum(q + dq.clamp(-max_step, max_step), high), low)
 
 
+GRAPH_MAX_ROWS = 512  # solves of more rows (the per-step solve over all arm-mode envs) stay eager: little to gain
+_GRAPH_POOL = None
+
+
+def _graph_pool():
+    """One memory pool for every _GraphedSolve: their replays never overlap (one stream, one at a time)."""
+    global _GRAPH_POOL
+    if _GRAPH_POOL is None:
+        _GRAPH_POOL = torch.cuda.graph_pool_handle()
+    return _GRAPH_POOL
+
+
+class _GraphedSolve:
+    """ArmKinematics.solve's 15-DoF both-arm fast path (its `iters` compiled steps) captured once per row count as a
+    CUDA graph on static buffers; a call copies its rows in, replays, and returns a copy. One launch instead of
+    iters x (the compiled step's kernels + two batched solves): a goal draw's 20-iteration solve went from about 9 ms
+    to 2.6 ms (2026-12-20). The same kernels on the same row count: bit-identical to the eager path. (Padding to a
+    fixed row count would not be: the batched kernels' algorithms change with the batch size, about 1e-4 rad after
+    20 iterations.)"""
+
+    def __init__(self, kin, bucket, iters, W, w_q, eye, eye6, max_step, torso_center_gain):
+        dev, dt = kin.device, kin.dtype
+        self.kin, self.iters = kin, iters
+        self.q = torch.zeros((bucket, 15), device=dev, dtype=dt)
+        self.goal = torch.zeros((bucket, 2, 7), device=dev, dtype=dt)
+        self.goal[..., 3] = 1.0
+        self.low = torch.zeros(15, device=dev, dtype=dt)
+        self.high = torch.zeros(15, device=dev, dtype=dt)
+        self.W, self.w_q, self.eye, self.eye6 = W.clone(), w_q.clone(), eye.clone(), eye6.clone()
+        self.max_step, self.gain = max_step, torso_center_gain
+        self.graph = None
+
+    def _body(self):
+        k = self.kin
+        step = k._get_15dof_both_step()
+        Rg = matrix_from_quat(self.goal[..., 3:])
+        q = self.q
+        for _ in range(self.iters):
+            q = step(q, self.goal, Rg, self.low, self.high, self.W, self.w_q, self.eye, self.eye6, self.max_step,
+                     self.gain, k.torso_p, k.torso_rot, k.torso_K, k.torso_KK, k.torso_axis, k.rots, k.K, k.KK,
+                     k.offsets, k.axes, k._eye3)
+        self.out = q
+
+    def __call__(self, q0, goal, low, high):
+        n = q0.shape[0]
+        self.q[:n] = q0
+        self.goal[:n] = goal
+        self.low.copy_(low)
+        self.high.copy_(high)
+        if self.graph is None:
+            side = torch.cuda.Stream(device=self.q.device)
+            side.wait_stream(torch.cuda.current_stream(self.q.device))
+            with torch.cuda.stream(side):
+                for _ in range(3):  # compile and warm up outside the capture
+                    self._body()
+            torch.cuda.current_stream(self.q.device).wait_stream(side)
+            self.graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.graph, pool=_graph_pool()):
+                self._body()
+        self.graph.replay()
+        return self.out[:n].clone()
+
+
 class ArmKinematics:
     """Both arms of the URDF's robot from the pelvis: fk, jacobian, solve, collides (module doc)."""
 
@@ -319,6 +383,9 @@ class ArmKinematics:
         self._eye12 = torch.eye(12, device=device, dtype=dtype)
         self._compiled_15dof_step = None
         self._compile_attempted = False
+        # CUDA graphs of the fast path's iteration loop, per (row bucket, iters, constants): _GraphedSolve
+        self.cuda_graphs = str(device).startswith("cuda") and os.environ.get("LMG_IK_CUDA_GRAPHS", "1") != "0"
+        self._graphs: dict = {}
 
     def link_names(self) -> list[str]:
         """links() order: pelvis, torso, then each arm's 7 links."""
@@ -446,6 +513,14 @@ class ArmKinematics:
             # Fast path for the hot training/eval case: both arms active with torso centering.
             # Batches both arms' 6x6 nullspace solves into one (N, 2, 6, 6) solve and compiles with Inductor on CUDA.
             if active_arms == (0, 1) and torso_center_gain > 0.0:
+                if (self.cuda_graphs and q.is_cuda and n <= GRAPH_MAX_ROWS and low.shape == (15,)
+                        and high.shape == (15,) and not torch.cuda.is_current_stream_capturing()):
+                    key = (n, iters, damping, rot_weight, max_step, torso_weight, torso_center_gain)
+                    graphed = self._graphs.get(key)
+                    if graphed is None:
+                        graphed = self._graphs[key] = _GraphedSolve(self, key[0], iters, W_cat, w_q, eye, eye6,
+                                                                    max_step, torso_center_gain)
+                    return graphed(q, goal, low, high)
                 step_fn = self._get_15dof_both_step()
                 for _ in range(iters):
                     q = step_fn(

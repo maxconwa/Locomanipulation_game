@@ -260,6 +260,33 @@ def test_arm_kinematics_solve_fast_matches_eager():
     torch.testing.assert_close(out_fast, q, atol=1e-11, rtol=1e-11)
 
 
+def test_arm_kinematics_cuda_graph_matches_eager():
+    """The CUDA-graphed 15-DoF solve (ArmKinematics._GraphedSolve) is bit-identical to the eager compiled path on the
+    same rows, float32 as training runs it. Skipped without CUDA."""
+    if not torch.cuda.is_available():
+        print("skip test_arm_kinematics_cuda_graph_matches_eager (no CUDA)")
+        return
+    ak = sys.modules.get("arm_kinematics_test") or _load("arm_kinematics_test", TASK / "mdp/arm_kinematics.py")
+    urdf = REPO / "third_party/CL_Assets/ros_assets/h1_2_magpie.urdf"
+    sph = REPO / "third_party/CL_Assets/curobo_assets/h1_2_magpie_curobo.yml"
+    if not urdf.is_file():
+        golem = Path(os.environ.get("GOLEM", str(Path.home() / "GOLEM"))) / "CL_Assets"
+        urdf, sph = golem / "ros_assets/h1_2_magpie.urdf", golem / "curobo_assets/h1_2_magpie_curobo.yml"
+    kin = ak.ArmKinematics(urdf, sph, device="cuda", dtype=torch.float32)
+    g = torch.Generator(device="cuda").manual_seed(7)
+    low, high = torch.full((15,), -1.5, device="cuda"), torch.full((15,), 1.5, device="cuda")
+    for n, iters in ((3, 20), (24, 20), (60, 3)):
+        q0 = torch.randn((n, 15), generator=g, device="cuda") * 0.25
+        goal = torch.zeros((n, 2, 7), device="cuda")
+        goal[..., 0], goal[:, 0, 1], goal[:, 1, 1], goal[..., 2], goal[..., 3] = 0.25, 0.2, -0.2, 0.1, 1.0
+        kw = dict(iters=iters, damping=0.05, rot_weight=0.5, torso_weight=0.1, torso_center_gain=0.3)
+        kin.cuda_graphs = False
+        eager = kin.solve(goal, q0, low, high, **kw)
+        kin.cuda_graphs = True
+        for _ in range(2):  # the capture call and a replay
+            assert torch.equal(kin.solve(goal, q0, low, high, **kw), eager), (n, iters)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
