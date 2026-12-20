@@ -14,6 +14,7 @@ from isaaclab.utils import configclass
 
 from locomanipulation_game.assets.h1_2 import COLLISION_LINK_NAMES, H1_2_MAGPIE_CFG
 
+from .sensors import FreshContactSensor, FreshImu
 from .terrain import KeptMeshTerrainImporter
 
 SELF_CONTACT_LINK_NAMES = COLLISION_LINK_NAMES[:-1]
@@ -81,7 +82,8 @@ class TerrainSceneCfg(InteractiveSceneCfg):
     )
     robot: ArticulationCfg = H1_2_MAGPIE_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
     # All bodies: the reward terms need feet, knees, pelvis and torso.
-    contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=CONTACT_HISTORY)
+    contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=CONTACT_HISTORY,
+                                      class_type=FreshContactSensor)  # no GPU sync per data read (sensors.py)
     light = AssetBaseCfg(
         prim_path="/World/light",
         spawn=sim_utils.DomeLightCfg(intensity=750.0, color=(0.75, 0.75, 0.75)),
@@ -92,6 +94,7 @@ class TerrainSceneCfg(InteractiveSceneCfg):
     imu = ImuCfg(
         prim_path="{ENV_REGEX_NS}/Robot/imu_link",
         debug_vis=True,
+        class_type=FreshImu,  # no GPU sync per data read (sensors.py)
     )
 
     def __post_init__(self):
@@ -103,4 +106,5 @@ class TerrainSceneCfg(InteractiveSceneCfg):
                 prim_path="{ENV_REGEX_NS}/Robot/" + link,
                 filter_prim_paths_expr=["{ENV_REGEX_NS}/Robot/" + other for other in COLLISION_LINK_NAMES[i + 1:]], #slice avoids double counting contacts
                 history_length=CONTACT_HISTORY,
+                class_type=FreshContactSensor,
             ))
