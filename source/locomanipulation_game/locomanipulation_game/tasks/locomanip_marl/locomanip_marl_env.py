@@ -46,6 +46,7 @@ from .hip_roll_drive import HIP_ROLL_GROUP, reported_joint_state
 from .imu_filter import GyroLowpass
 from .mdp.warm_start_ramp import drive_rigid_prob, ramped_delay_range
 from .joint_noise import per_joint
+from .com_cache import cache_coms
 from .lowstate_imu import LowstateImu
 from .smoothness import MeanActions
 from .symmetry import LegsMirrorSpec
@@ -199,6 +200,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
                 self.cfg.smoothness_on_mean_action, self.num_envs, self.cfg.clip_actions, self.device)
             print(f"[INFO] Action smoothness terms on the policy's mean action: {self.cfg.smoothness_on_mean_action}")
         print(f"[INFO] Torso IMU (/lowstate): {self.cfg.lowstate_imu}; gyro low-pass {self.cfg.gyro_lowpass_hz:g} Hz")
+        # the startup events (the only COM writers) have run: COM reads from a cached copy (com_cache.py)
+        cache_coms(self)
 
     """
     DirectMARLEnv hooks.
