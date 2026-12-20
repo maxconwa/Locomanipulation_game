@@ -431,10 +431,18 @@ class LegsRewardsCfg:
     feet_pass = RewTerm(func=mdp.feet_pass_cycle, weight=1.0, params={
         "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_LINK_NAMES, preserve_order=True),
         "command_name": "base_velocity", "target": 0.05, "min_speed": 0.15})
-    # forward walk heel-toe sole pitch: toes up (-10 deg) on airborne late-swing feet, ramped after warm-start
-    feet_heel_toe = RewTerm(func=mdp.feet_heel_toe_pitch_exp, weight=1.5, params={
-        "asset_cfg": _FEET, "command_name": "base_velocity", "landing_pitch_rad": -0.175,
+    # forward walk heel-toe sole pitch: toes up (-15 deg) on airborne late-swing feet, ramped after warm-start. Was
+    # 1.5 / -10 deg (PaperV2): the robot lands flatter than the sim (bag 0219: 2.1 deg toe-up at touchdown, heel-first
+    # 83 %, vs MuJoCo 5.0 deg, 96-98 %), so the sim asks for a margin the robot loses
+    feet_heel_toe = RewTerm(func=mdp.feet_heel_toe_pitch_exp, weight=3.0, params={
+        "asset_cfg": _FEET, "command_name": "base_velocity", "landing_pitch_rad": -0.26,
         "std": 0.15, "min_fwd_speed": 0.10, "rest_height": 0.045, "min_lift_z": 0.015, "ramped": True})
+    # forward walk, the sole pitch on the last airborne step before each touchdown toward -8 deg (heel first): the
+    # landing itself, which feet_heel_toe's late swing misses if the foot flattens before contact. A per-touchdown
+    # event (about 2.8 a second), so its weight is per event: at most about 0.4 a second
+    feet_touchdown_pitch = RewTerm(func=mdp.feet_touchdown_pitch_exp, weight=15.0, params={
+        "asset_cfg": _FEET, "sensor_cfg": _FEET_CONTACT_ORDERED, "command_name": "base_velocity",
+        "landing_pitch_rad": -0.14, "std": 0.10, "min_fwd_speed": 0.10, "ramped": True})
     # --- posture: 1 inside each band, falling off outside it
     feet_distance = RewTerm(func=mdp.body_pair_offset_band, weight=0.5, params={
         "asset_cfg": _FEET, "axis": 1, "min_dist": FEET_DISTANCE_RANGE[0], "max_dist": FEET_DISTANCE_RANGE[1]})
@@ -489,8 +497,10 @@ class LegsRewardsCfg:
     feet_contact_forces = RewTerm(func=mdp.feet_contact_forces, weight=-0.02,
                                   params={"sensor_cfg": _FEET_CONTACT, "max_force": 900.0,
                                           "max_force_warm_start": 1400.0, "window": 3})
-    # touchdown downward foot velocity above 0.20 m/s, ramped in after warm-start to soften real-robot stomps
-    feet_impact_vel = RewTerm(func=mdp.feet_impact_vel_l2, weight=-15.0,
+    # touchdown downward foot velocity above 0.20 m/s, ramped in after warm-start to soften real-robot stomps. Was -15
+    # (PaperV2): MuJoCo's touchdowns are at 0.51 m/s median (99 % above 0.20), so the term fires on nearly every one
+    # but is weak; the robot's touchdown IMU acc-z p90 is 2x the sim's (bag 0219: 11.7 vs 6.0 m/s^2)
+    feet_impact_vel = RewTerm(func=mdp.feet_impact_vel_l2, weight=-40.0,
                               params={"asset_cfg": _FEET, "sensor_cfg": _FEET_CONTACT_ORDERED, "max_speed": 0.20})
     self_collision = RewTerm(func=mdp.self_contacts_involving, weight=-1.0,
                              params={**_SELF_CONTACT_PARAMS, "own_links": LEGS_OWN_LINKS})
@@ -507,14 +517,21 @@ class LegsRewardsCfg:
     golem_velocity = _golem(LOWER_JOINT_NAMES, "velocity", -10.0, GOLEM_RATE_MARGIN)
     golem_torque = _golem(LOWER_JOINT_NAMES, "torque", -10.0, GOLEM_RATE_MARGIN)
     # --- the stance the arms work from
-    # the ankle rolls off their e-stop (+-0.26 rad): from 0.12 rad inside it, 1 at it, each
-    ankle_roll_margin = RewTerm(func=mdp.joint_near_limit_sq, weight=-5.0, params={
-        "asset_cfg": SceneEntityCfg("robot", joint_names=[".*_ankle_roll_joint"]), "limit": 0.2618, "margin": 0.12})
+    # the ankle rolls off their e-stop (+-0.26 rad): from 0.20 rad inside it (0.06 rad), 1 at it, each. Was -5 from
+    # 0.14 rad (PaperV2), which MuJoCo's walking p99 (0.104 rad) never reached; the robot's left ankle roll came 0.012
+    # rad from its e-stop (bag 0219), MuJoCo never past 0.12
+    ankle_roll_margin = RewTerm(func=mdp.joint_near_limit_sq, weight=-20.0, params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=[".*_ankle_roll_joint"]), "limit": 0.2618, "margin": 0.20})
     # standing, goals within the standing reach: the pelvis at the stance height the goals are drawn for (GOLEM's
     # replay: 2.5 cm low free-standing, which puts prep out of reach and swings the torso)
     stance_height = RewTerm(func=mdp.stance_height_exp, weight=2.0, params={
         "height": STANCE_PELVIS_HEIGHT, "std": 0.02, "arm_command_name": ARM_COMMAND,
         "command_name": "base_velocity"})
+    # walking: the pelvis at the same stance height, so the gait doesn't crouch (bag 0219: 35 mm lower walking, MuJoCo
+    # 27 mm, knees 0.77 -> 1.0 rad); stance_height's arm gate (0 while the goal needs a crouch); ramped
+    walk_height = RewTerm(func=mdp.walk_height_exp, weight=2.0, params={
+        "height": STANCE_PELVIS_HEIGHT, "std": 0.025, "arm_command_name": ARM_COMMAND,
+        "command_name": "base_velocity", "ramped": True})
     # standing: the legs mirrored and the pelvis level in roll (GOLEM's sim: knees 0.87 / 0.76, roll -4.3 deg)
     stance_symmetry = RewTerm(func=mdp.stance_symmetry_l2, weight=-5.0, params={
         "left_cfg": _side("left"), "right_cfg": _side("right"), "mirror": _MIRROR, "roll_weight": 4.0,
@@ -599,14 +616,15 @@ class ArmsRewardsCfg:
     near_goal_action_rate = RewTerm(func=mdp.arm_near_goal_action_rate_l2, weight=-0.5, params={
         **_NEAR, "action_name": ARMS_ACTION})
     # ... and the residual itself: on the goal the base controller alone is the more accurate
-    near_goal_residual = RewTerm(func=mdp.arm_near_goal_residual_l2, weight=-1.0, params={
+    # (-2: was -1 in PaperV2; skills acceptance had the residual at 95.4 % against 97.5 % with it zeroed)
+    near_goal_residual = RewTerm(func=mdp.arm_near_goal_residual_l2, weight=-2.0, params={
         **_NEAR, "action_name": ARMS_ACTION})
     near_goal_torso = RewTerm(func=mdp.torso_near_goal_velocity_l2, weight=-1.0, params={
         **_NEAR, "asset_cfg": SceneEntityCfg("robot", joint_names=["torso_joint"])})
     # ... charged more the longer the goal has been held: goal_age / 1 s, up to 4x (at 1 s the same as
     # near_goal_residual, which stays; Skills200k's real-skills replay: at the recorded holds the residual reached 56%
     # against the base controller's 64%, the wrists drifting out of the tolerance through the hold)
-    near_goal_residual_aged = RewTerm(func=mdp.arm_near_goal_residual_aged, weight=-1.0, params={
+    near_goal_residual_aged = RewTerm(func=mdp.arm_near_goal_residual_aged, weight=-2.0, params={
         **_NEAR, "action_name": ARMS_ACTION, "ramp_s": 1.0, "max_scale": 4.0})
 
 

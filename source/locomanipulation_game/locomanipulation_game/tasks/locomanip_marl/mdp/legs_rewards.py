@@ -214,6 +214,61 @@ class feet_impact_vel_l2(ManagerTermBase):
         return penalty
 
 
+def _sole_pitch(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """(N, feet) sole pitch (rad), -asin(R_foot[2, 0]): + toe down, - toe up (heel-first)."""
+    q = env.scene[asset_cfg.name].data.body_quat_w[:, asset_cfg.body_ids]  # wxyz
+    w, x, y, z = q.unbind(-1)
+    return -torch.asin((2.0 * (x * z - w * y)).clamp(-1.0, 1.0))
+
+
+class feet_touchdown_pitch_exp(ManagerTermBase):
+    """In [0, feet] per step: at each touchdown (first contact step after airborne, feet_impact_vel_l2's detection) while
+    walking forward (vx_cmd >= min_fwd_speed), exp(-((pitch - landing_pitch_rad) / std)^2) on the foot's sole pitch on
+    the LAST AIRBORNE step (by the step that registers contact the foot may already have flattened). feet_heel_toe
+    scores late swing; this scores the landing itself, which the robot's bag measures (bag 0219: heel-first 83 % of
+    touchdowns, 2.1 deg toe-up vs MuJoCo's 96-98 %, 5.0 deg). Ramped in after warm-start."""
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        scfg = cfg.params["sensor_cfg"]
+        n_feet = (len(scfg.body_ids) if isinstance(scfg.body_ids, (list, tuple))
+                  else len(env.scene.sensors[scfg.name].body_names))
+        self._prev_contact = torch.ones((env.num_envs, n_feet), dtype=torch.bool, device=env.device)
+        self._prev_pitch = torch.zeros((env.num_envs, n_feet), device=env.device)
+
+    def reset(self, env_ids=None):
+        ids = slice(None) if env_ids is None else env_ids
+        self._prev_contact[ids] = True
+        self._prev_pitch[ids] = 0.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRLEnv,
+        asset_cfg: SceneEntityCfg,
+        sensor_cfg: SceneEntityCfg,
+        command_name: str = "base_velocity",
+        landing_pitch_rad: float = -0.14,
+        std: float = 0.10,
+        min_fwd_speed: float = 0.10,
+        contact_threshold: float = 10.0,
+        ramped: bool = True,
+    ) -> torch.Tensor:
+        sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
+        fz = sensor.data.net_forces_w_history[:, :, sensor_cfg.body_ids, 2].max(dim=1)[0]
+        in_contact = fz > contact_threshold
+        touchdown = in_contact & ~self._prev_contact
+        pitch = _sole_pitch(env, asset_cfg)
+        score = torch.exp(-torch.square((self._prev_pitch - landing_pitch_rad) / std)) * touchdown.float()
+        self._prev_contact[:] = in_contact
+        self._prev_pitch[:] = pitch
+        cmd = env.command_manager.get_command(command_name)
+        fwd = (cmd[:, 0] >= min_fwd_speed) & ~standing_command(env, cmd)
+        out = score.sum(dim=1) * fwd.float()
+        if ramped:
+            out = out * float(getattr(env, "action_accel_scale", 1.0))
+        return out
+
+
 def feet_heel_toe_pitch_exp(
     env: ManagerBasedRLEnv,
     asset_cfg: SceneEntityCfg,

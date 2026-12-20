@@ -52,6 +52,7 @@ if TYPE_CHECKING:
 __all__ = [
     "arm_near_goal_residual_aged",
     "stance_pitch_exp",
+    "walk_height_exp",
     "SkillTargetsCommand",
     "SkillTargetsCommandCfg",
     "arm_settle_exp",
@@ -790,6 +791,23 @@ def stance_height_exp(env: ManagerBasedRLEnv, height: float, std: float, arm_com
     free = ~(arm.needs_legs & arm.arm_mode)
     still = standing_command(env, env.command_manager.get_command(command_name))
     return torch.exp(-((h - height) / std).square()) * (free & still).float()
+
+
+def walk_height_exp(env: ManagerBasedRLEnv, height: float, std: float, arm_command_name: str,
+                    command_name: str = "base_velocity", ramped: bool = True) -> torch.Tensor:
+    """stance_height_exp's complement: exp(-((h - height) / std)^2) on the pelvis's height h over the ground while a
+    moving command is active and the arm goal needs no crouch (needs_legs; arm goals stay active while walking), so the
+    gait holds the standing height instead of crouching (bag 0219: the pelvis 35 mm lower walking, MuJoCo 27 mm, knees
+    0.77 -> 1.0 rad). 0 otherwise; ramped in after warm-start with env.action_accel_scale."""
+    data = env.scene["robot"].data
+    h = data.root_pos_w[:, 2] - ground_height(env)
+    arm = env.command_manager.get_term(arm_command_name)
+    free = ~(arm.needs_legs & arm.arm_mode)
+    moving = ~standing_command(env, env.command_manager.get_command(command_name))
+    out = torch.exp(-((h - height) / std).square()) * (free & moving).float()
+    if ramped:
+        out = out * float(getattr(env, "action_accel_scale", 1.0))
+    return out
 
 
 def stance_pitch_exp(env: ManagerBasedRLEnv, std: float, arm_command_name: str,
