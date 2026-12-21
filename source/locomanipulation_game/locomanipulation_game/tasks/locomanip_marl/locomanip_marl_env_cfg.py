@@ -112,6 +112,10 @@ DECIMATION = 5            # policy 100 Hz
 # after the warm-start gate passes so step-0 walking exploration is never stalled by 30+ ms loop lag.
 ACTION_DELAY_RANGE = (4, 14)
 ACTION_DELAY_WARM_START_RANGE = (0, 2)
+# The same in ms (sync_physics_rate converts them for the physics step: at 500 Hz the substep ranges above)
+ACTION_DELAY_RANGE_MS = (8.0, 28.0)
+ACTION_DELAY_WARM_START_RANGE_MS = (0.0, 4.0)
+CONTACT_FORCE_WINDOW_S = 0.006  # feet_contact_forces' averaging window (3 substeps at 500 Hz)
 # Hz: one-pole low-pass on the leg joint targets before the bounds (BoundedJointPositionAction; exported as
 # leg_action_lowpass_hz, which GOLEM's lmg_deploy controller.py applies). 0: off, the targets unfiltered. Off since
 # 2026-12-19 (Max): the 10 Hz filter of PR #6 is known bad. The jitter screen and the 0218 bag put the buzz in the leg
@@ -942,6 +946,15 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
         self.scene.contact_forces.update_period = self.sim.dt
         self.scene.contact_forces.history_length = self.decimation  # the last policy step's substeps, no older
         self.scene.imu.update_period = self.sim.dt
+        # the action delays and the contact-force window from their times, in this physics step's substeps (at 500 Hz:
+        # (4, 14), (0, 2) and 3, as ever)
+        if self.action_delay_range is not None:
+            self.action_delay_range = tuple(int(round(1e-3 * ms / self.sim.dt)) for ms in ACTION_DELAY_RANGE_MS)
+        if self.action_delay_warm_start_range is not None:
+            self.action_delay_warm_start_range = tuple(
+                int(round(1e-3 * ms / self.sim.dt)) for ms in ACTION_DELAY_WARM_START_RANGE_MS)
+        self.rewards.legs.feet_contact_forces.params["window"] = max(
+            1, min(self.decimation, int(round(CONTACT_FORCE_WINDOW_S / self.sim.dt))))
         # the self-contact sensors once per policy step: they are slow; a contact shorter than that can be missed
         for name in SELF_CONTACT_SENSOR_NAMES:
             sensor = getattr(self.scene, name)

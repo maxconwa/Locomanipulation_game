@@ -34,6 +34,13 @@ HIP_ROLL_JOINTS = ["left_hip_roll_joint", "right_hip_roll_joint"]
 HIP_ROLL_GROUP = "hip_roll"
 """The actuator group's name in the robot's actuators."""
 SUBSTEPS = 10
+SUBSTEP_DT = 0.0002  # s: the rotor's integration step (10 per 2 ms physics step)
+
+
+def rotor_substeps(physics_dt: float) -> int:
+    """Rotor steps per physics step: SUBSTEPS at 500 Hz, more at a coarser physics step, so the stiff gear spring is
+    always integrated at about SUBSTEP_DT."""
+    return max(SUBSTEPS, int(round(physics_dt / SUBSTEP_DT)))
 """Rotor integration steps per physics step (the spring never enters PhysX's integrator)."""
 SPRING_EFFORT_LIMIT_SIM = 1.0e4
 """N m: PhysX's clamp on the hip rolls' applied torque, wide so the spring torque reaches the link unclamped; the
@@ -113,7 +120,7 @@ class SeriesElasticActuator(IdealPDActuator):
         self.placed = torch.zeros(self._num_envs, dtype=torch.bool, device=dev)
         n_rigid = int(self.rigid.sum())
         print(f"[INFO] Hip-roll series drive: J {j_desc}, k U{tuple(cfg.stiffness_range)}, "
-              f"c U{tuple(cfg.damping_range)}, {SUBSTEPS} rotor steps per {cfg.physics_dt:g} s; "
+              f"c U{tuple(cfg.damping_range)}, {rotor_substeps(cfg.physics_dt)} rotor steps per {cfg.physics_dt:g} s; "
               f"{n_rigid}/{self._num_envs} envs rigid")
 
     def reset(self, env_ids: Sequence[int]):
@@ -151,11 +158,12 @@ class SeriesElasticActuator(IdealPDActuator):
             self.place(unplaced, joint_pos[unplaced], joint_vel[unplaced])
         q_cmd, dq_cmd = control_action.joint_positions, control_action.joint_velocities
         tau_ff = control_action.joint_efforts
-        h = self.cfg.physics_dt / SUBSTEPS
+        n = rotor_substeps(self.cfg.physics_dt)
+        h = self.cfg.physics_dt / n
         self.rotor_pos, self.rotor_vel, self.computed_effort, eff_out = _integrate_rotors(
             self.rotor_pos, self.rotor_vel, q_cmd, dq_cmd, tau_ff, joint_pos, joint_vel,
             self.stiffness, self.damping, self.effort_limit, self.spring_k, self.spring_c,
-            self._inv_rotor_inertia, self.rigid, h, SUBSTEPS,
+            self._inv_rotor_inertia, self.rigid, h, n,
         )
         self.applied_effort = self.computed_effort
         control_action.joint_efforts = eff_out
