@@ -116,6 +116,12 @@ ACTION_DELAY_WARM_START_RANGE = (0, 2)
 ACTION_DELAY_RANGE_MS = (8.0, 28.0)
 ACTION_DELAY_WARM_START_RANGE_MS = (0.0, 4.0)
 CONTACT_FORCE_WINDOW_S = 0.006  # feet_contact_forces' averaging window (3 substeps at 500 Hz)
+# The explicit PD (IdealPDActuator: kp, kd torque computed once per physics step and held over it) damps a joint
+# without sign flips while kd dt / I <= 1. The lightest joint, the wrist roll (I = 0.0064 kg m^2 with its armature,
+# kd 1.0), passes up to dt = 6.4 ms: 0.31 at 500 Hz, 0.79 at 200 Hz, but 1.57 at 100 Hz, where its velocity would
+# chatter (every other joint stays below 0.6). At a coarser physics step the wrist rolls run on PhysX's implicit
+# drive, with the same gains and limits, so the arms keep the dynamics they have at 500 Hz.
+EXPLICIT_PD_MAX_DT = {".*_wrist_roll_joint": 0.0064}
 # Hz: one-pole low-pass on the leg joint targets before the bounds (BoundedJointPositionAction; exported as
 # leg_action_lowpass_hz, which GOLEM's lmg_deploy controller.py applies). 0: off, the targets unfiltered. Off since
 # 2026-12-19 (Max): the 10 Hz filter of PR #6 is known bad. The jitter screen and the 0218 bag put the buzz in the leg
@@ -739,6 +745,35 @@ class MarlCurriculumCfg:
     velocity_kernels = CurrTerm(func=mdp.velocity_kernels, params={"command_name": "base_velocity"})
 
 
+def with_implicit_fast_joints(actuators: dict, physics_dt: float, group: str = "arms") -> dict:
+    """actuators with the group's joints whose explicit PD would sign-flip at physics_dt (EXPLICIT_PD_MAX_DT) moved to
+    an implicit group (`<group>_implicit`) with their gains, limits and armatures; unchanged at 500 and 200 Hz."""
+    import os
+    import re
+    from isaaclab.actuators import ImplicitActuatorCfg
+    if os.environ.get("LMG_IMPLICIT_FAST_JOINTS", "1") == "0":
+        return actuators
+    explicit = actuators[group]
+    moved = [j for j in explicit.joint_names_expr
+             if any(re.fullmatch(e, j) and physics_dt > dt for e, dt in EXPLICIT_PD_MAX_DT.items())]
+    if not moved:
+        return actuators
+
+    def pick(value, joints):
+        if not isinstance(value, dict):
+            return value
+        return {j: next(v for e, v in value.items() if re.fullmatch(e, j)) for j in joints}
+
+    keep = [j for j in explicit.joint_names_expr if j not in moved]
+    out = dict(actuators)
+    out[group] = explicit.replace(joint_names_expr=keep, armature=pick(explicit.armature, keep))
+    out[f"{group}_implicit"] = ImplicitActuatorCfg(
+        joint_names_expr=moved, effort_limit_sim=pick(explicit.effort_limit_sim, moved),
+        velocity_limit_sim=pick(explicit.velocity_limit_sim, moved), stiffness=pick(explicit.stiffness, moved),
+        damping=pick(explicit.damping, moved), armature=pick(explicit.armature, moved))
+    return out
+
+
 @configclass
 class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     decimation = DECIMATION
@@ -929,6 +964,7 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
             robot.actuators = with_hip_roll_drive(robot.actuators, self.hip_roll_drive, self.sim.dt)
         else:  # a variant that enables it, overridden off, gets the legs' group back
             robot.actuators = without_hip_roll_drive(robot.actuators)
+        robot.actuators = with_implicit_fast_joints(robot.actuators, self.sim.dt)
         # 27-joint measured mode-1 passive friction (events.joint_friction): measured values, or none
         if not self.joint_coulomb_nm and not self.joint_viscous_nms:
             self.events.joint_friction = None
