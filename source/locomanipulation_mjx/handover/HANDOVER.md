@@ -22,7 +22,21 @@ Isaac's policy, nominal plant (no randomization, no sensor noise), sampled actio
 | mean actions: cos | 0.956 | 0.870 (older, 40 envs) | - | 0.882 |
 
 Port: 1024 envs, 3 seeds (*2 seeds; that column also has the hip-roll fix). Spread between seeds at most 0.006 in cos. Fully randomized: Isaac 0.862, port 0.707 (older, 40 envs, before the fixes).
-By `scripts/probe_policy.py --off all --on sampling --one_plant [--stale_hips | --soles points --inner 4]`.
+By `scripts/probe_policy.py --off all --on sampling --one_plant --warmup 1200 --steps 1000 [--stale_hips | --soles points --inner 4]`.
+
+**Correction, 2026-12-22 (niraj).** The port's numbers above include the start-up (the probe never cleared the metric's samples after the warm-up; Isaac's
+recordings do), so they overstate the gap. probe_policy.py clears them now. Same machine, options and window, 1024 envs, 3 seeds; "arm fixes" = the XLA
+barrier, full matrix precision, no armature on the free pelvis:
+
+| | Isaac | all three foot/hip fixes | plus the arm fixes |
+|---|---|---|---|
+| sampled actions: cos | 0.946 | 0.897 | 0.910 |
+| linear / turning error | 0.107 / 0.141 | 0.125 / 0.162 | 0.120 / 0.155 |
+| mean actions: cos | 0.956 | 0.914 | 0.927 |
+| one script on recordings of both (1024 envs, 1000 steps after 1200): cos | 0.954 | 0.920 | 0.933 |
+| wrists' mean error, cm (same recordings) | 10.6 | 13.7 | 11.0 |
+
+PASS_MARKS.md's gate is still not met: the cos gap closes by 27 %, not half.
 
 - **The tracking gap is real, and part of it is measurement.** One script on both recordings (`diagnostics/tracking_split.py`): cos 0.857 port, 0.912 Isaac. Every
   command type is worse; standing robots drift 5.7 against 3.3 cm/s. Mean speed response is equal (about 0.72); the scatter is larger. Its split by time since

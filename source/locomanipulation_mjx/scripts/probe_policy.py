@@ -101,6 +101,15 @@ for seed in a.seeds:
     s = jax.tree.map(lambda x: x.astype(jp.float32), ppo.from_torch(learner.init(jax.random.PRNGKey(0)), modules))
     memory = learner.memory()
 
+    last = {}
+    if a.dump:  # the wrists' errors per robot, which the log only holds the mean of
+        errors = env.goals.errors if fresh else errors
+
+        def kept(*args):
+            last["pos"], last["rot"] = errors(*args)
+            return last["pos"], last["rot"]
+        env.goals.errors = kept
+
     def step(S, s, memory, obs, key):
         act, new = learner.act(s, obs, memory, None if "sampling" in off else key)
         S, out = env._step(S, act["action"], act["mean"])
@@ -113,12 +122,19 @@ for seed in a.seeds:
             roll, pitch = roll_pitch(quat)
             log = {**log, "robot": dict(height=d.qpos[:, 2], roll=roll, pitch=pitch, cmd=S["velocity"]["env"]["command"][:, :3], q=d.qpos[:, 7:],
                                         vel_b=quat_apply_inverse(quat, links.vel[:, p])[:, :2], yaw_rate=quat_apply_inverse(quat, links.omega[:, p])[:, 2],
-                                        fell=out["terminated"])}
+                                        fell=out["terminated"], dq=d.qvel[:, 6:], residual=S["env"]["arm"]["residual"], pos=last["pos"], rot=last["rot"],
+                                        arm_mode=S["goals"]["env"]["arm_mode"], rest=S["goals"]["env"]["rest"], age=S["goals"]["env"]["age"], held=S["goals"]["env"]["held"],
+                                        legs=S["goals"]["env"]["needs_legs"])}
         return S, jax.tree.map(lambda x: x * ~(out["terminated"] | out["timeout"])[:, None], new), out["obs"], log
     if fresh:
         compiled = env.jit(step, donate=(0,))
     logs = []
+    early = None
     for i in range(a.warmup + a.steps):
+        if i == a.warmup:  # the tracking metrics start here too, as in Isaac's recordings
+            ring = S["velocity"]["all"]["ring"]
+            early = {k: float(v) for k, v in env.velocity.metrics(S["velocity"], 1).items()}, {k: int(r["filled"]) for k, r in ring.items()}
+            S["velocity"]["all"]["ring"] = jax.tree.map(jp.zeros_like, ring)
         S, memory, obs, log = compiled(S, s, memory, obs, jax.random.PRNGKey(10**6 * (seed + 1) + i))
         if i == 0:
             t1 = time.time()
@@ -129,9 +145,11 @@ for seed in a.seeds:
         np.savez_compressed(f"{a.dump}_{seed}.npz", joints=env.L.joints, **{k: np.stack([x["robot"][k] for x in logs]) for k in logs[0]["robot"]},
                             **{f"terms_{b}": np.mean([x["terms"][b] for x in logs], 0) for b in ("legs", "arms")}, **{f"names_{b}": env.rewards[b].names for b in ("legs", "arms")})
     m, names = {k: float(v) for k, v in env.velocity.metrics(S["velocity"], 300).items()}, env.rewards["legs"].names
+    n = {k: int(r["filled"]) for k, r in S["velocity"]["all"]["ring"].items()}
+    whole = {k: (early[0][k] * early[1][g] + m[k] * n[g]) / max(early[1][g] + n[g], 1) if early[1][g] else m[k] for k, g in (("cos", "lin"), ("lin_err", "all"))} if early else m
     rows.append([m["cos"], m["lin_err"], m["ang_err"], m["speed_ratio"], m["turn_sense"], 100 * np.mean([x["fell"] for x in logs]), 100 * np.mean([x["pos_error"] for x in logs]),
                  *(np.mean([x["terms"]["legs"][names.index(k)] for x in logs]) for k in SHOW)])
-    print(f"  seed {seed}: cos {m['cos']:.3f} lin_err {m['lin_err']:.3f} ({time.time() - t0:.0f} s, {t1 - t0:.0f} to the first step)", flush=True)
+    print(f"  seed {seed}: cos {m['cos']:.3f} lin_err {m['lin_err']:.3f}, warm-up included {whole['cos']:.3f} {whole['lin_err']:.3f} ({time.time() - t0:.0f} s, {t1 - t0:.0f} to the first step)", flush=True)
 r = np.array(rows)
 print(f"[PROBE] off={sorted(off) if off != set(PARTS) else 'all'} hz={a.hz} delay={cfg['action_delay_range']} it={a.iterations} {a.friction} {a.cone} {a.impratio:g} inner={a.inner} soles={a.soles} stale_hips={a.stale_hips} envs={a.envs} seeds={len(a.seeds)}: "
       + ", ".join(f"{k} {v:.3f}+-{sd:.3f}" for k, v, sd in zip(("cos", "lin_err", "ang_err", "speed_ratio", "turn", "falls%", "wrist_cm", *SHOW), r.mean(0), r.std(0))), flush=True)
