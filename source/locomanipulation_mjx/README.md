@@ -9,6 +9,8 @@ reference; this package reads its values and Isaac-free modules rather than copy
   a few mm.
   SuperMimic (LMG 4090, mjlab) trains on this file too: tell them when it changes. They keep the MJCF's feet and wrist-yaw
   colliders and leave out pairs within two joints; here only parent and child are left out, as in PhysX.
+- `ppo.py`, `scripts/train.py`: the learner, and training: `python source/locomanipulation_mjx/scripts/train.py --name <name>
+  --pool <run>/arm_goal_pool.pt`. The run folder and checkpoints are in main's format, for the MuJoCo evals and the export.
 - `env.py`, `contacts.py`: the whole step, compiled over all envs; the contact forces. `bench/env_speed.py` times it.
   `tests/gpu_contacts.py` (run by hand, on the GPU) checks the forces against C MuJoCo's; the pelvis on the ground isn't
   covered yet.
@@ -20,7 +22,7 @@ reference; this package reads its values and Isaac-free modules rather than copy
 - `velocity.py`, `actuation.py`: the legs' velocity command with its curriculum; targets, delay, motors, hip-roll drive.
 - `rewards.py`: the 84 reward terms (46 legs, 38 arms), with their parameters from the config snapshot.
 - `tests/`: `python -m pytest source/locomanipulation_mjx/tests`, on the CPU, no simulator needed. `test_rewards.py` runs
-  main's own reward functions beside the port's; it needs torch 2.7 and an Isaac Lab checkout (`ISAACLAB_PATH`), else it skips.
+  main's own reward functions beside the port's; it needs torch 2.7 (`test_ppo.py` also skrl 2.1) and an Isaac Lab checkout (`ISAACLAB_PATH`), else it skips.
 
 To renew the colliders, with Isaac Sim's pxr but without starting it:
 

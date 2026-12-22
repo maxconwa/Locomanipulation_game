@@ -19,6 +19,7 @@ from .velocity import VelocityCommand, where
 
 FEET = ["left_ankle_roll_link", "right_ankle_roll_link"]
 AGENTS = ("legs", "arms")
+FORCE_BINS = np.r_[0.0, np.arange(1.0, 3002.0, 25.0), 1e9]  # N, for the log's percentiles
 OTHER = {"legs": "arms", "arms": "legs"}
 
 
@@ -245,10 +246,12 @@ class Env:
             terms[b] = v.mean(0)
         lam = self._lambdas(e["share"], ramp)
         reward = {b: own[b] + lam[b] * track[OTHER[b]] for b in AGENTS}
+        size = jp.linalg.norm(state.foot_force, axis=-1).max(1)  # per foot, the step's peak
         log = {"terms": terms, "fell": fell.mean(), "timeout": timeout.mean(), "broken": broken.sum(), "episode_s": (t * done).sum() * self.step_dt / jp.maximum(done.sum(), 1),
                "ended": done.sum(), "trip": {b: new_trips[b].mean() for b in AGENTS}, "reward": {b: reward[b].mean() for b in AGENTS},
                "pos_error": state.pos_error.mean(), "rot_error": state.rot_error.mean(), "contacts": d._impl.nacon.reshape(-1)[0] / n,
-               "rows_max": d._impl.nefc.max(), "foot_force_max": jp.linalg.norm(state.foot_force, axis=-1).max()}
+               "rows_max": d._impl.nefc.max(), "foot_force_max": size.max(),
+               "foot_force_counts": jp.histogram(size, bins=FORCE_BINS)[0], "command_speed": jp.linalg.norm(state.command[:, :2], axis=1).mean()}
         # -- resets
         fresh = self._episode(k_reset, (ramp, accel))
         qpos, qvel = fresh.pop("qpos"), fresh.pop("qvel")
