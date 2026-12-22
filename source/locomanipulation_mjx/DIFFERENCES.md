@@ -5,7 +5,8 @@ For the comparison with the Isaac-trained policies. Measured numbers are marked;
 | What | Isaac | Here | Size |
 |---|---|---|---|
 | A new episode's first arm goal | age 0.01 s at its first observation | age 0 | 1 step |
-| Envs that need an arm goal | all served at once | at most `slots` (96) a step, new episodes first | estimate below; to be measured in the env step |
+| Envs that need an arm goal | all served at once | at most `slots` (96) a step, new episodes first | measured with random actions: none waited in 200 steps at 20 falls a step (58 at most); a learning policy is still to be measured |
+| Leaving the terrain | a time-out near its edge | the floor has no edge | rare in Isaac |
 | Ground friction | a static and a dynamic coefficient per collider | one, the dynamic (the lower of the two) | feet hold a little less |
 | Friction between two links | the coefficients multiplied | the larger one | self-contacts only |
 | Gripper hinges | stiff drives (100 N m/rad) | locked | - |

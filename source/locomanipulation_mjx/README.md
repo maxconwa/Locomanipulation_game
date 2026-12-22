@@ -9,6 +9,9 @@ reference; this package reads its values and Isaac-free modules rather than copy
   a few mm.
   SuperMimic (LMG 4090, mjlab) trains on this file too: tell them when it changes. They keep the MJCF's feet and wrist-yaw
   colliders and leave out pairs within two joints; here only parent and child are left out, as in PhysX.
+- `env.py`, `contacts.py`: the whole step, compiled over all envs; the contact forces. `bench/env_speed.py` times it.
+  `tests/gpu_contacts.py` (run by hand, on the GPU) checks the forces against C MuJoCo's; the pelvis on the ground isn't
+  covered yet.
 - `bodies.py`, `randomize.py`, `resets.py`: the links' poses and velocities in Isaac's conventions; the per-env masses,
   payloads and friction; the starts, the gantry and the hands' pushes.
 - `observations.py`, `sensors.py`, `safety.py`: the observation groups, the IMU and encoder models, falls and e-stops.
