@@ -143,7 +143,7 @@ def test_segments_are_short_reached_and_in_the_box():
     goal, q = goal.astype(jp.float64), q.astype(jp.float64)
     arms = np.random.default_rng(0).random((m, 2)) < 0.6
     low, high = port.bounds(1.0)
-    new, sol, found = (np.asarray(x) for x in port.segments(jax.random.PRNGKey(3), goal, drop, q, arms, low, high))
+    new, sol, found = (np.asarray(x) for x in jax.jit(port.segments)(jax.random.PRNGKey(3), goal, drop, q, arms, low, high))
     assert found[arms.any(1)].mean() > 0.5
     goal, new, sol, drop, arms = np.asarray(goal)[found], new[found], sol[found], np.asarray(drop)[found], arms[found]
     pinch = lambda g: g[..., :3] + np.asarray(G.mv(G.matrix_from_quat(jp.asarray(g[..., 3:])), port.arms.grasp_offset))  # noqa: E731
