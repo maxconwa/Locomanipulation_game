@@ -10,7 +10,7 @@ import numpy as np
 from .actuation import torque_bounds
 from .arm_goals import rotation_angle
 from .kinematics import Arms, mv, quat_from_matrix, wrist_link_com
-from .maths import axis_angle, quat_conj, quat_mul
+from .maths import axis_angle, quat_conj, quat_mul, solve_spd
 from .velocity import where
 
 
@@ -66,7 +66,7 @@ class ArmAction:
         J = (self.arms.jacobian_at(q, self.com) * w[:, None]).reshape(-1, 12, 15)
         Jq, JT = J * jp.ones(15, q.dtype).at[0].set(c["torso_integral_weight"]), jp.swapaxes(J, 1, 2)
         A = Jq @ JT + c["integral_damping"] ** 2 * jp.eye(12, dtype=q.dtype)
-        step = mv(jp.swapaxes(Jq, 1, 2), jp.linalg.solve(A, err.reshape(-1, 12, 1))[..., 0])
+        step = mv(jp.swapaxes(Jq, 1, 2), solve_spd(A, err.reshape(-1, 12)))
         integral = self.leak["integral"] * s["integral"] + c["integral_gain"] * step * arrived[:, None]
         integral = jp.clip(integral, -c["integral_clamp"], c["integral_clamp"])
         limit = c["integral_clamp"] * ramp  # the torso's within the range it may use now (torso_range_scale)

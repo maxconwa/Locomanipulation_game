@@ -5,6 +5,7 @@ import jax
 import jax.numpy as jp
 import numpy as np
 
+from .maths import solve_spd
 from .shared import CL_ASSETS, task
 
 
@@ -98,7 +99,7 @@ class Arms:
         J = J2.reshape(n, 12, 15)
         Jw = J * jp.ones(15, q.dtype).at[0].set(torso_weight)
         T = lambda x: jp.swapaxes(x, -1, -2)  # noqa: E731
-        dq = mv(T(Jw), jp.linalg.solve(Jw @ T(J) + damping**2 * jp.eye(12, dtype=q.dtype), err[..., None])[..., 0])
+        dq = mv(T(Jw), solve_spd(Jw @ T(J) + damping**2 * jp.eye(12, dtype=q.dtype), err))
         # move the torso toward 0 where the arms' free joints can undo it at the wrists
         d0 = jp.clip(-center * q[:, 0], -max_step, max_step)
         after = q + jp.clip(dq, -max_step, max_step)
@@ -107,7 +108,7 @@ class Arms:
         free = (a > lo + 1e-3) & (a < hi - 1e-3)
         Ja = jp.stack([J2[:, 0, :, 1:8], J2[:, 1, :, 8:15]], 1) * free[:, :, None]
         v = J2[..., 0] * d0[:, None, None]
-        dqa = -mv(T(Ja), jp.linalg.solve(Ja @ T(Ja) + 1e-6 * jp.eye(6, dtype=q.dtype), v[..., None])[..., 0])
+        dqa = -mv(T(Ja), solve_spd(Ja @ T(Ja) + 1e-6 * jp.eye(6, dtype=q.dtype), v))
         left, size = jp.linalg.norm(v + mv(Ja, dqa), axis=-1), jp.linalg.norm(v, axis=-1)
         rel = jp.where(size > 1e-6, left / jp.maximum(size, 1e-6), 0.0)
         room = jp.where(dqa >= 0, jp.maximum(hi - a, 0.0), jp.maximum(a - lo, 0.0))

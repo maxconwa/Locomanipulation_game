@@ -58,3 +58,34 @@ def axis_angle(q):
 def relative(pos, quat, p, q):
     """The pose (p, q) in the frame (pos, quat)."""
     return quat_apply_inverse(quat, p - pos), quat_mul(quat_conj(quat), q)
+
+
+def solve_spd(A, b):
+    """x of A x = b for symmetric positive definite A (..., n, n), b (..., n), by an unrolled Cholesky: XLA fuses it,
+    where jnp.linalg.solve calls the GPU's LU, slow for thousands of small systems. n is small (6, 12)."""
+    n, floor = A.shape[-1], jp.finfo(A.dtype).tiny ** 0.5
+    L = [[None] * n for _ in range(n)]
+    inv = [None] * n
+    for j in range(n):
+        s = A[..., j, j]
+        for k in range(j):
+            s = s - L[j][k] * L[j][k]
+        inv[j] = 1.0 / jp.sqrt(jp.maximum(s, floor))
+        for i in range(j + 1, n):
+            t = A[..., i, j]
+            for k in range(j):
+                t = t - L[i][k] * L[j][k]
+            L[i][j] = t * inv[j]
+    y = [None] * n
+    for i in range(n):
+        t = b[..., i]
+        for k in range(i):
+            t = t - L[i][k] * y[k]
+        y[i] = t * inv[i]
+    x = [None] * n
+    for i in reversed(range(n)):
+        t = y[i]
+        for k in range(i + 1, n):
+            t = t - L[k][i] * x[k]
+        x[i] = t * inv[i]
+    return jp.stack(x, -1)
