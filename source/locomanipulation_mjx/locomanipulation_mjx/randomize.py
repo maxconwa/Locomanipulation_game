@@ -48,6 +48,9 @@ def startup(cfg: dict, m: mujoco.MjModel, n: int, seed: int, coefficient: str = 
     friction = np.repeat(m.geom_friction[None], n, 0)
     robot = np.flatnonzero((m.geom_bodyid > 0) & (m.geom_contype > 0))
     friction[:, robot, 0] = {"static": static, "dynamic": np.minimum(static, dynamic)}[coefficient][rng.integers(0, p["num_buckets"], (n, len(robot)))]
+    for g in robot:  # model.points_under_soles: a foot's points share its collider's draw
+        if m.geom(g).name.startswith("sole_"):
+            friction[:, g] = friction[:, m.geom(f"col_{m.body(m.geom_bodyid[g]).name}").id]
     # the measured joint friction, Coulomb and viscous scaled apart
     p, loss, damping = e["joint_friction"]["params"], np.zeros((n, m.nv)), np.zeros((n, m.nv))
     for name, coulomb in p["coulomb_nm"].items():

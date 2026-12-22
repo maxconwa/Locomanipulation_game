@@ -64,7 +64,26 @@ def self_contacts(m: mujoco.MjModel, d: mujoco.MjData) -> dict[tuple[str, str], 
     return out
 
 
-def training_spec(cfg: dict, colliders: str = "isaac") -> mujoco.MjSpec:
+SOLE = [(0.1316, 0.038, -0.045), (0.1316, -0.038, -0.045), (-0.0759, 0.038, -0.045), (-0.0759, -0.038, -0.045),
+        (0.1708, 0.022, -0.0443), (0.1708, -0.022, -0.0443)]  # the foot collider's lowest corners and its toe, ankle_roll frame
+
+
+def points_under_soles(s: mujoco.MjSpec, radius: float = 0.005):
+    """The floor meets six small spheres on each sole, not the foot's mesh: MuJoCo Warp's plane-mesh contact keeps only the
+    vertices within 1 mm of the deepest, so a sole tilted 0.3 deg loses its far edge. The mesh still meets the other links."""
+    for g in s.geoms:
+        if g.type == mujoco.mjtGeom.mjGEOM_PLANE:
+            g.contype = g.conaffinity = 5
+        elif g.contype:
+            foot = g.parent.name.endswith("ankle_roll_link")
+            g.contype, g.conaffinity = (2, 2) if foot else (1, 3)
+    for side in ("left", "right"):
+        for i, (x, y, z) in enumerate(SOLE):
+            s.body(f"{side}_ankle_roll_link").add_geom(name=f"sole_{side}_{i}", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[radius, 0, 0],
+                                                       pos=[x, y, z + radius], contype=4, conaffinity=0, mass=0.0, group=3, priority=1)
+
+
+def training_spec(cfg: dict, colliders: str = "isaac", soles: str = "mesh") -> mujoco.MjSpec:
     """spec() as the training plant: the free pelvis and 27 joints (the gripper hinges locked open, as Isaac's stiff drives
     hold them), measured stops, nominal armatures, one torque motor per joint, a floor, implicit joint damping."""
     from .actuation import nominal
@@ -92,6 +111,8 @@ def training_spec(cfg: dict, colliders: str = "isaac") -> mujoco.MjSpec:
             g.priority = 1  # the robot's friction, not the floor's (Isaac multiplies by the floor's 1.0)
     if not any(g.type == mujoco.mjtGeom.mjGEOM_PLANE for g in s.geoms):
         s.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05])
+    if soles == "points":
+        points_under_soles(s)
     s.option.timestep = cfg["sim"]["dt"]
     s.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     return s

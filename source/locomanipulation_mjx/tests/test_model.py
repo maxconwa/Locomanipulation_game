@@ -5,7 +5,7 @@ import mujoco
 import numpy as np
 import pytest
 
-from locomanipulation_mjx import model
+from locomanipulation_mjx import config, model
 from locomanipulation_mjx.shared import GAME
 
 STANCE = {"hip_pitch": -0.375, "knee": 0.697, "ankle_pitch": -0.322}  # assets/h1_2.py _INIT_STATE
@@ -68,3 +68,25 @@ def test_stance_is_free_of_self_contact():
 def test_isaac_set_sees_contacts_the_mjcf_misses(joints, link):
     seen = lambda c: any(link in pair for pair in model.self_contacts(*posed(c, **joints)))  # noqa: E731
     assert seen("isaac") and not seen("mjcf")
+
+
+def test_points_under_the_soles():
+    """Of the feet only they meet the floor, at the height the mesh would; the mesh still meets every other link."""
+    cfg = config.load(100)
+    m = model.training_spec(cfg, soles="points").compile()
+    d = mujoco.MjData(m)
+    foot = [g for g in range(m.ngeom) if m.geom_contype[g] and m.body(m.geom_bodyid[g]).name.endswith("ankle_roll_link")]
+    floor = next(g for g in range(m.ngeom) if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_PLANE)
+    meets = lambda a, b: bool((m.geom_contype[a] & m.geom_conaffinity[b]) | (m.geom_contype[b] & m.geom_conaffinity[a]))  # noqa: E731
+    robot = [g for g in range(m.ngeom) if m.geom_contype[g] and g != floor]
+    for g in robot:
+        sole, mesh = m.geom(g).name.startswith("sole_"), g in foot and not m.geom(g).name.startswith("sole_")
+        assert meets(g, floor) == (not mesh)
+        assert all(meets(g, h) == (not sole and not m.geom(h).name.startswith("sole_")) for h in robot if h != g)
+    mujoco.mj_forward(m, d)
+    for side in ("left", "right"):
+        mesh = next(g for g in foot if m.geom(g).name == f"col_{side}_ankle_roll_link")
+        k = m.geom_dataid[mesh]
+        v = m.mesh_vert[m.mesh_vertadr[k]:m.mesh_vertadr[k] + m.mesh_vertnum[k]] @ d.geom_xmat[mesh].reshape(3, 3).T + d.geom_xpos[mesh]
+        low = [d.geom_xpos[g][2] - m.geom_size[g][0] for g in foot if m.geom(g).name.startswith(f"sole_{side}")]
+        assert abs(min(low) - v[:, 2].min()) < 2e-4
