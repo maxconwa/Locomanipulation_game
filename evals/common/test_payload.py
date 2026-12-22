@@ -1,6 +1,8 @@
 """CPU checks (no simulator) of the hand payload (mdp/payload.py add_hand_payload) after the arm links' mass scale: the
 payload adds to the scaled mass PhysX holds, env.hand_payload is the drawn payload, the centre of mass moves toward
-the grasp point by the payload's share and the inertia scales with the mass.
+the grasp point by the payload's share and the inertia scales with the mass; env.payload_com_shift_b is that move,
+and jacobian_at_offset takes it back out of a centre-of-mass Jacobian (the arms' base controller's load-free
+kinematics, mdp/actions.py IKPostureArmAction._urdf_com_jacobian).
 
     python -m pytest evals/common/test_payload.py -q        (or: python evals/common/test_payload.py)
 
@@ -144,6 +146,49 @@ def test_subset_of_envs():
     rest = torch.ones(N, dtype=torch.bool)
     rest[ids] = False
     assert torch.equal(env.hand_payload[rest], first[rest])
+
+
+def test_com_shift_records_the_move():
+    torch.manual_seed(4)
+    env, view, _, _, c0, _ = _env(torch.ones(N, len(WRISTS)))
+    _add(env)
+    assert env.payload_com_shift_b.shape == (N, BODIES, 3)
+    assert torch.allclose(c0[..., :3] + env.payload_com_shift_b, view.coms[..., :3], atol=1e-7)
+    others = [b for b in range(BODIES) if b not in WRISTS]
+    assert torch.equal(env.payload_com_shift_b[:, others], torch.zeros(N, len(others), 3))
+    loaded = env.hand_payload > 0
+    moved = env.payload_com_shift_b[:, WRISTS].norm(dim=-1)
+    assert (moved[loaded] > 0).all() and (moved[~loaded] == 0).all()  # exact: an empty hand is bit-identical
+    # a second draw on some envs adds its move to theirs
+    ids = torch.tensor([2, 7])
+    _add(env, ids)
+    assert torch.allclose(c0[..., :3] + env.payload_com_shift_b, view.coms[..., :3], atol=1e-6)
+
+
+def _jacobian(points: torch.Tensor, axes: torch.Tensor, origins: torch.Tensor) -> torch.Tensor:
+    """(N, 6, J): the Jacobian of point x (N, 3) of the last link of a chain of revolute joints, axes and origins
+    (N, J, 3): linear a x (x - o), angular a."""
+    lin = torch.cross(axes, points.unsqueeze(1) - origins, dim=-1)
+    return torch.cat([lin, axes], dim=-1).transpose(1, 2)
+
+
+def test_jacobian_at_offset_moves_the_point():
+    torch.manual_seed(5)
+    n, joints = 32, 7
+    axes = torch.nn.functional.normalize(torch.randn(n, joints, 3, dtype=torch.float64), dim=-1)
+    origins = torch.randn(n, joints, 3, dtype=torch.float64)
+    urdf_com = torch.randn(n, 3, dtype=torch.float64)
+    moved = urdf_com + 0.05 * torch.randn(n, 3, dtype=torch.float64)  # a payload's pull
+    j_moved, j_urdf = _jacobian(moved, axes, origins), _jacobian(urdf_com, axes, origins)
+    assert (j_moved - j_urdf).abs().max() > 1e-3
+    assert torch.allclose(P.jacobian_at_offset(j_moved, urdf_com - moved), j_urdf, atol=1e-12)
+
+
+def test_jacobian_at_zero_offset_is_bit_identical():
+    torch.manual_seed(6)
+    jac = torch.randn(16, 6, 15)
+    assert torch.equal(P.jacobian_at_offset(jac, torch.zeros(16, 3)), jac)
+    assert torch.equal(P.jacobian_at_offset(jac, -torch.zeros(16, 3)), jac)
 
 
 if __name__ == "__main__":

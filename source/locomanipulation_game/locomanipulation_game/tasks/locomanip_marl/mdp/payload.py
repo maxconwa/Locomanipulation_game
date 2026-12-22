@@ -12,6 +12,14 @@ if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
 
 
+def jacobian_at_offset(jac: torch.Tensor, r: torch.Tensor) -> torch.Tensor:
+    """jac (N, 6, cols): a body's Jacobian, [linear; angular] rows, whose linear rows give the velocity of a point c;
+    r (N, 3): the offset from c to another point p of the body, in jac's frame. Returns the Jacobian of p, whose linear
+    rows are v_c + w x r (the angular rows unchanged)."""
+    lin = jac[:, :3] + torch.cross(jac[:, 3:], r.unsqueeze(2).expand_as(jac[:, 3:]), dim=1)
+    return torch.cat([lin, jac[:, 3:]], dim=1)
+
+
 def add_hand_payload(env: ManagerBasedEnv, env_ids: torch.Tensor | None, asset_cfg: SceneEntityCfg,
                      mass_range: tuple[float, float], zero_prob: float, offset: tuple[float, float, float]):
     """Startup event: per env and body of asset_cfg (each arm's wrist_yaw_link, which carries its gripper), a payload
@@ -21,7 +29,10 @@ def add_hand_payload(env: ManagerBasedEnv, env_ids: torch.Tensor | None, asset_c
     offset knows the URDF's masses only: its integral and the residual carry the payload.
 
     It adds to the body's mass as PhysX holds it: a mass randomization of these bodies (mdp.randomize_rigid_body_mass,
-    which sets default x scale) must come before it. env.hand_payload (num_envs, bodies) records the drawn payloads."""
+    which sets default x scale) must come before it. env.hand_payload (num_envs, bodies) records the drawn payloads, and
+    env.payload_com_shift_b (num_envs, the asset's bodies, 3) how far each body's centre of mass moved (its own frame):
+    the arms' base controller takes it back out of PhysX's Jacobians, which follow the centre of mass, so that its
+    kinematics stay the URDF's, as the deploy's (mdp.actions.IKPostureArmAction)."""
     asset = env.scene[asset_cfg.name]
     view = asset.root_physx_view
     ids = torch.arange(env.scene.num_envs) if env_ids is None else env_ids.cpu()
@@ -29,12 +40,18 @@ def add_hand_payload(env: ManagerBasedEnv, env_ids: torch.Tensor | None, asset_c
     point = torch.tensor(offset, dtype=masses.dtype)
     if getattr(env, "hand_payload", None) is None:
         env.hand_payload = torch.zeros(env.scene.num_envs, len(asset_cfg.body_ids), device=env.device)
+    if getattr(env, "payload_com_shift_b", None) is None:
+        env.payload_com_shift_b = torch.zeros(env.scene.num_envs, coms.shape[1], 3, device=env.device)
     for k, body in enumerate(asset_cfg.body_ids):
         add = torch.empty(len(ids)).uniform_(*mass_range) * (torch.rand(len(ids)) >= zero_prob).float()
         env.hand_payload[ids.to(env.device), k] = add.to(env.device)
         m0 = masses[ids, body]
         m1 = m0 + add
-        coms[ids, body, :3] = (m0.unsqueeze(1) * coms[ids, body, :3] + add.unsqueeze(1) * point) / m1.unsqueeze(1)
+        com0 = coms[ids, body, :3].clone()
+        coms[ids, body, :3] = (m0.unsqueeze(1) * com0 + add.unsqueeze(1) * point) / m1.unsqueeze(1)
+        # exactly 0 for an empty hand, whose centre of mass the line above only rounds
+        shift = torch.where(add.unsqueeze(1) > 0.0, coms[ids, body, :3] - com0, torch.zeros_like(com0))
+        env.payload_com_shift_b[ids.to(env.device), body] += shift.to(env.device)
         inertias[ids, body] *= (m1 / m0).unsqueeze(1)
         masses[ids, body] = m1
     view.set_masses(masses, ids)

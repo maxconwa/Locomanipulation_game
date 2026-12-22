@@ -19,10 +19,11 @@ from typing import TYPE_CHECKING
 
 from isaaclab.envs.mdp.actions import JointPositionAction, JointPositionActionCfg
 from isaaclab.utils import configclass
-from isaaclab.utils.math import (compute_pose_error, matrix_from_quat, quat_error_magnitude, quat_inv,
+from isaaclab.utils.math import (compute_pose_error, matrix_from_quat, quat_apply, quat_error_magnitude, quat_inv,
                                  subtract_frame_transforms)
 
 from ..hip_roll_drive import motor_effort_limits
+from .payload import jacobian_at_offset
 from .warm_start_ramp import ramped_lowpass_alpha
 
 if TYPE_CHECKING:
@@ -179,7 +180,9 @@ class IKPostureArmAction(_BoundedTargets):
     - the pose-error integral: each step the trajectory has arrived at the posture (_arrived), the damped-least-squares
       step that would close the measured wrists' pose error (the 6-D error in the pelvis frame, [position, rot_weight
       x axis-angle], the wrist Jacobian's rows weighted alike) times integral_gain is added to it; it leaks toward 0
-      (integral_leak_s) and is clamped to +-integral_clamp rad per joint;
+      (integral_leak_s) and is clamped to +-integral_clamp rad per joint. The Jacobian is PhysX's with its linear rows
+      moved back to the URDF's wrist centre of mass (_urdf_com_jacobian): a hand payload moves the body's, and the
+      controller's kinematics never see the load (lmg_deploy's upper_jacobian is the URDF's);
     - the residual: the policy's action integrated, each step leaking toward 0 (time constant residual_leak_s), gaining
       residual_integrate_gain x the action and clamped to +-residual_clamp action units; the policy observes it;
     - the target: the sum of the four, the residual times scale x residual_gain (and, with residual_ramp, the arm
@@ -258,6 +261,19 @@ class IKPostureArmAction(_BoundedTargets):
         self._apply_bounds(torch.zeros_like(self._applied))
         return True
 
+    def _urdf_com_jacobian(self, jac: torch.Tensor, arm: int) -> torch.Tensor:
+        """jac (N, 6, cols): the arm's wrist Jacobian from PhysX, world frame, whose linear rows give the velocity of
+        the body's centre of mass as PhysX holds it, which a hand payload (mdp.payload.add_hand_payload) moved toward
+        the pinch point. Returns it with the linear rows at the URDF's centre of mass (v + w x r, r from the moved
+        centre to the URDF's), so the base controller's kinematics are load-free, as lmg_deploy's; jac itself without
+        a payload event (env.payload_com_shift_b)."""
+        shift = getattr(self._env, "payload_com_shift_b", None)
+        if shift is None:
+            return jac
+        body = self._body_ids[arm]
+        r = quat_apply(self._asset.data.body_quat_w[:, body], -shift[:, body])  # world: moved centre -> URDF's
+        return jacobian_at_offset(jac, r)
+
     def _wrist_and_jacobian(self, arm: int, jacobians: torch.Tensor, to_root: torch.Tensor, root_pos: torch.Tensor,
                             root_quat: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """One arm's wrist position (N, 3) and quaternion (N, 4) in the root frame, and its Jacobian (N, 6, arm
@@ -265,7 +281,7 @@ class IKPostureArmAction(_BoundedTargets):
         robot, body = self._asset, self._body_ids[arm]
         ee_pos, ee_quat = subtract_frame_transforms(
             root_pos, root_quat, robot.data.body_pos_w[:, body], robot.data.body_quat_w[:, body])
-        jac = jacobians[:, self._jac_body_ids[arm]][:, :, self._jac_cols[arm]]  # world frame
+        jac = self._urdf_com_jacobian(jacobians[:, self._jac_body_ids[arm]][:, :, self._jac_cols[arm]], arm)  # world
         return ee_pos, ee_quat, torch.cat([torch.bmm(to_root, jac[:, :3]), torch.bmm(to_root, jac[:, 3:])], dim=1)
 
     def _gravity_offset(self, term, q: torch.Tensor) -> torch.Tensor:
@@ -349,7 +365,7 @@ class IKPostureArmAction(_BoundedTargets):
             for arm, body in enumerate(self._body_ids):
                 ee_pos, ee_quat = subtract_frame_transforms(
                     root_pos, root_quat, robot.data.body_pos_w[:, body], robot.data.body_quat_w[:, body])
-                jac = jacobians[:, self._jac_body_ids[arm]][:, :, self._upper_jac_cols]
+                jac = self._urdf_com_jacobian(jacobians[:, self._jac_body_ids[arm]][:, :, self._upper_jac_cols], arm)
                 jac_b = torch.cat([torch.bmm(to_root, jac[:, :3]), torch.bmm(to_root, jac[:, 3:])], dim=1)
                 jacs.append(jac_b)
                 pos_err, rot_err = compute_pose_error(ee_pos, ee_quat, command[:, arm, :3], command[:, arm, 3:],
