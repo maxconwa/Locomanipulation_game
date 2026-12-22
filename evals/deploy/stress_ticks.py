@@ -12,6 +12,9 @@ observation, no network step, no command filter or gait-clock step. The motors h
 overrun also leaves the policy's clock n ticks behind. Conditions:
   r<rate>        overruns at random times, <rate> a second on average, n = 1
   r<rate>burst   n = 2 or 3
+  hz50, hz33     every tick overruns, by 1 or 2 ticks: a tick that takes 10-16 or 16-21 ms every time. The policy steps at 50 or 33 Hz
+                 and its gait clock runs at half or a third of real time
+  spells         hz50 for half a second at random times, once a second on average
   jitter         no overrun; every tick's observation 2-5 ms old and its command 2-5 ms late
   jitter_r<rate> both
 The same seed gives every export the same moves, goals and overruns. Reported: falls, e-stops (EstopMargins: position,
@@ -36,11 +39,13 @@ from evals.deploy import stress_mujoco as M  # noqa: E402
 RATES = (0.1, 1.0, 5.0, 10.0)
 CONDITIONS = {"none": (0.0, False, False), **{f"r{r:g}": (r, False, False) for r in RATES},
               **{f"r{r:g}burst": (r, True, False) for r in RATES},
+              "spells": ("spells", False, False), "hz50": ("every", False, False), "hz33": ("every", True, False),
               "jitter": (0.0, False, True), "jitter_r1": (1.0, False, True), "jitter_r5": (5.0, False, True)}
 MOVES = ("back", "forward", "left", "right", "turn_left", "turn_right")
 DIRECTION = {"back": (-0.22, 0, 0), "forward": (0.22, 0, 0), "left": (0, 0.22, 0), "right": (0, -0.22, 0),
              "turn_left": (0, 0, 0.3), "turn_right": (0, 0, -0.3)}
 LENGTH, TURN = (0.2, 0.4), (0.15, 0.45)  # m, rad
+SPELL_S = 0.5
 START_S, STOP_S, ROUNDS, LATE_MS, JITTER_MS = 3.0, 2.5, 2, (0.0, 3.0), (2.0, 5.0)
 JOINTS = ("ankle_roll", "hip_yaw", "hip_roll")
 
@@ -89,8 +94,15 @@ def program(rng: np.random.Generator, dt: float) -> tuple[np.ndarray, list[str]]
     return np.concatenate(cmd), name
 
 
-def overruns(rng: np.random.Generator, T: int, dt: float, rate: float, burst: bool) -> np.ndarray:
+def overruns(rng: np.random.Generator, T: int, dt: float, rate: float | str, burst: bool) -> np.ndarray:
     """(T,) ticks each tick overruns if it is executed."""
+    if rate == "every":
+        return np.full(T, 2 if burst else 1)
+    if rate == "spells":
+        n, out = int(round(SPELL_S / dt)), np.zeros(T, int)
+        for k in np.flatnonzero(rng.random(T) < dt):  # one a second on average
+            out[k:k + n] = 1
+        return out
     u, n = rng.random(T), rng.integers(2, 4, T) if burst else np.ones(T, int)
     return np.where(u < rate * dt, n, 0)
 

@@ -53,10 +53,25 @@ def test_overrun_holds_the_command_and_the_clock():
     assert abs(s.d.time - t - 0.03) < 1e-9 and s.steps == k + 1
 
 
+def test_every_tick_late_halves_the_policy_clock():
+    s = _sim()
+    if s is None:
+        return
+    with M.torch.no_grad():
+        o = s.observations()
+        for _ in range(50):
+            o = s.tick(o, 1, 0.001)
+    assert s.steps == 50 and abs(s.d.time - 1.0) < 1e-6
+
+
 def test_overruns_and_program():
     o = T.overruns(np.random.default_rng(0), 200_000, 0.01, 5.0, False)
     assert abs(o.sum() / 2000 - 5.0) < 0.3 and set(np.unique(o)) == {0, 1}
     assert set(np.unique(T.overruns(np.random.default_rng(0), 200_000, 0.01, 5.0, True))) == {0, 2, 3}
+    assert (T.overruns(np.random.default_rng(0), 100, 0.01, "every", False) == 1).all()
+    assert (T.overruns(np.random.default_rng(0), 100, 0.01, "every", True) == 2).all()
+    sp = T.overruns(np.random.default_rng(0), 200_000, 0.01, "spells", False)
+    assert 0.3 < sp.mean() < 0.45  # 1 - exp(-0.5): spells may overlap
     cmd, name = T.program(np.random.default_rng(0), 0.01)
     assert len(cmd) == len(name) and {n for n in name if not n.startswith("st")} == set(T.MOVES)
 
