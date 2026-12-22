@@ -110,9 +110,9 @@ def main():
     ap.add_argument("--graph", default="WARP_STAGED", choices=["WARP", "WARP_STAGED", "WARP_STAGED_EX"])
     ap.add_argument("--colliders", default="isaac", choices=model.COLLIDERS)
     ap.add_argument("--noise", type=float, default=0.3, help="std of the random actions")
-    ap.add_argument("--ncon", type=int, default=24, help="contact slots per env")
-    ap.add_argument("--nccd", type=int, default=12, help="convex-collision slots per env")
-    ap.add_argument("--njmax", type=int, default=200)
+    ap.add_argument("--ncon", type=int, default=32, help="contact slots per env")
+    ap.add_argument("--nccd", type=int, default=32, help="convex-collision slots per env")
+    ap.add_argument("--njmax", type=int, default=400, help="constraint rows per env; peaks of 281 were measured")
     ap.add_argument("--physics-only", action="store_true")
     a = ap.parse_args()
     N, sub = a.envs, a.hz // 100
