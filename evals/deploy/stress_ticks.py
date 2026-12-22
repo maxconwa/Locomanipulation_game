@@ -15,6 +15,8 @@ overrun also leaves the policy's clock n ticks behind. Conditions:
   hz50, hz33     every tick overruns, by 1 or 2 ticks: a tick that takes 10-16 or 16-21 ms every time. The policy steps at 50 or 33 Hz
                  and its gait clock runs at half or a third of real time
   spells         hz50 for half a second at random times, once a second on average
+  spells<t>ms    the same for <t> ms at a time
+  loss<p>        overruns of 1 tick at random, so that p % of all ticks are lost
   jitter         no overrun; every tick's observation 2-5 ms old and its command 2-5 ms late
   jitter_r<rate> both
 The same seed gives every export the same moves, goals and overruns. Reported: falls, e-stops (EstopMargins: position,
@@ -37,8 +39,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from evals.deploy import stress_mujoco as M  # noqa: E402
 
 RATES = (0.1, 1.0, 5.0, 10.0)
+LOSSES = (2, 10, 20, 30, 40)  # %
+SPELLS_MS = (100, 200)
 CONDITIONS = {"none": (0.0, False, False), **{f"r{r:g}": (r, False, False) for r in RATES},
               **{f"r{r:g}burst": (r, True, False) for r in RATES},
+              **{f"loss{f}": (100.0 * f / (100 - f), False, False) for f in LOSSES},
+              **{f"spells{t}ms": (f"spells{t}", False, False) for t in SPELLS_MS},
               "spells": ("spells", False, False), "hz50": ("every", False, False), "hz33": ("every", True, False),
               "jitter": (0.0, False, True), "jitter_r1": (1.0, False, True), "jitter_r5": (5.0, False, True)}
 MOVES = ("back", "forward", "left", "right", "turn_left", "turn_right")
@@ -81,10 +87,10 @@ class TickSim(M.StressMujoco):
         return out
 
 
-def program(rng: np.random.Generator, dt: float) -> tuple[np.ndarray, list[str]]:
+def program(rng: np.random.Generator, dt: float, rounds: int = ROUNDS) -> tuple[np.ndarray, list[str]]:
     """(T, 3) commands and each step's move ("stop" after one)."""
     cmd, name = [np.zeros((int(START_S / dt), 3))], ["start"] * int(START_S / dt)
-    for _ in range(ROUNDS):
+    for _ in range(rounds):
         for m in rng.permutation(MOVES):
             v = np.array(DIRECTION[m], float)
             n = int(round((rng.uniform(*TURN) / 0.3 if "turn" in m else rng.uniform(*LENGTH) / 0.22) / dt))
@@ -98,8 +104,9 @@ def overruns(rng: np.random.Generator, T: int, dt: float, rate: float | str, bur
     """(T,) ticks each tick overruns if it is executed."""
     if rate == "every":
         return np.full(T, 2 if burst else 1)
-    if rate == "spells":
-        n, out = int(round(SPELL_S / dt)), np.zeros(T, int)
+    if isinstance(rate, str):  # "spells", "spells<ms>"
+        spell = 1e-3 * float(rate[6:]) if rate[6:] else SPELL_S
+        n, out = int(round(spell / dt)), np.zeros(T, int)
         for k in np.flatnonzero(rng.random(T) < dt):  # one a second on average
             out[k:k + n] = 1
         return out
@@ -108,7 +115,7 @@ def overruns(rng: np.random.Generator, T: int, dt: float, rate: float | str, bur
 
 
 def job(spec) -> dict:
-    export, cond, e, seed = spec
+    export, cond, e, seed, rounds = spec
     M.torch.set_num_threads(1)
     from evals.mujoco import runner as R
     deploy = M.load_deploy_cfg(export)
@@ -119,7 +126,7 @@ def job(spec) -> dict:
     pool = R.GoalPool(deploy)
     sim.set_arm_goal(*pool.draw(np.random.default_rng(seed + 1000 + e), where=[(m & 1) != 0 for m in pool.masks]))
     dt = sim.policy_dt
-    cmd, name = program(np.random.default_rng(seed + 2000 + e), dt)
+    cmd, name = program(np.random.default_rng(seed + 2000 + e), dt, rounds)
     over = overruns(np.random.default_rng(seed + 3000 + e), len(cmd), dt, rate, burst)
     late = np.random.default_rng(seed + 4000 + e)
     estop = M.EstopMargins()
@@ -170,8 +177,9 @@ def main() -> int:
     p.add_argument("--episodes", type=int, default=8)
     p.add_argument("--workers", type=int, default=3)
     p.add_argument("--seed", type=int, default=300)
+    p.add_argument("--rounds", type=int, default=ROUNDS, help="Times each move is made.")
     a = p.parse_args()
-    specs = [(os.path.abspath(a.export), c, e, a.seed) for c in a.conditions.split(",") for e in range(a.episodes)]
+    specs = [(os.path.abspath(a.export), c, e, a.seed, a.rounds) for c in a.conditions.split(",") for e in range(a.episodes)]
     with Pool(a.workers) as pool:
         rows = list(pool.imap_unordered(job, specs))
     out = {"export": os.path.abspath(a.export), "seed": a.seed, "summary": summarise(rows), "rows": rows}
