@@ -322,7 +322,9 @@ class Env:
 
     def _reported(self, d, drive):
         """The joints as the encoders read them, before their offsets: the rotors on the hip rolls."""
-        return d.qpos[:, 7:].at[:, self.hips].set(drive["pos"]), d.qvel[:, 6:].at[:, self.hips].set(drive["vel"])
+        q, dq, h = d.qpos[:, 7:], d.qvel[:, 6:], self.hips
+        pos, vel = self.drive.reported(drive, q[:, h], dq[:, h])
+        return q.at[:, h].set(pos), dq.at[:, h].set(vel)
 
     def _sample(self, imu, dq_filter, d, rotor, rate, key):
         links = self.fk(d.qpos, d.qvel, self.com)
@@ -353,12 +355,13 @@ class Env:
         """The last physics step's IMU sample and the three observation groups."""
         d, e, n, L = s["data"], s["env"], self.n, self.L
         k = jax.random.split(jax.random.fold_in(s["key"], 1), 5)
-        imu, dq_filter = self._sample(e["imu"], e["dq_filter"], d, e["rotor"], s.get("rate", jp.zeros(n)), k[0])
+        rotor = {**e["rotor"], "rigid": e["rigid"]}
+        imu, dq_filter = self._sample(e["imu"], e["dq_filter"], d, rotor, s.get("rate", jp.zeros(n)), k[0])
         s = {**s, "env": {**e, "imu": imu, "dq_filter": dq_filter}, "rate": s.get("rate", jp.zeros(n))}
         ramp, _ = self._ramps(s["warm"])
         zero, none = jp.zeros((n, 27)), jp.zeros((n, 1, 2, 3))
         state = self._state(d, e, s["velocity"], s["goals"], zero, zero, none, jp.zeros((n, len(L.pairs))), e["t"], 0.0, zero, zero, zero[:, :12], zero[:, :12])
-        q, dq = self._reported(d, e["rotor"])
+        q, dq = self._reported(d, rotor)
         p, quat, g = state.root_pos, state.root_quat, s["goals"]["env"]
         o = observations.Readings(
             gyro=imu["gyro"]["y"], gravity=self.imu.gravity(imu, jax.random.normal(k[1], (n, 2))), joint_pos=q + e["encoder"],

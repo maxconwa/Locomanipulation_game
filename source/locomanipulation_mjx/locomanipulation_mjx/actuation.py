@@ -101,6 +101,12 @@ class HipRollDrive:
         s = {**s, "pos": jp.where(rigid, q, th), "vel": jp.where(rigid, dq, thd)}
         return s, jp.where(rigid, link, motor), jp.where(rigid, link, total / self.steps)
 
+    @staticmethod
+    def reported(s, q, dq):
+        """What the hip rolls' encoders read with the links at (q, dq) now: the rotor, or the link itself where rigid."""
+        rigid = s["rigid"][:, None]
+        return jp.where(rigid, q, s["pos"]), jp.where(rigid, dq, s["vel"])
+
 
 def lowpass_gain(tau: float, dt: float) -> float:
     return 1.0 - math.exp(-dt / tau) if tau > 0 else 1.0

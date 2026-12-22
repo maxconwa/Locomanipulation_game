@@ -84,3 +84,17 @@ def test_hip_roll_drive_matches_main(dt):
             T(s["damper"]), 1.0 / T(s["inertia"]), T(s["rigid"]), dt / port.steps, port.steps)
         for a, b in ((s["pos"], th), (s["vel"], thd), (motor, want_motor), (link, want_link)):
             assert np.abs(np.asarray(a) - b.numpy()).max() < 1e-8 * max(1.0, np.abs(b.numpy()).max())
+
+
+def test_reported_hip_rolls_match_main():
+    """What the encoders read after the physics step: the rotor on a sprung hip roll, the link's state now on a rigid one."""
+    rng, n = np.random.default_rng(5), 64
+    main = isaac_stub.load("hip_roll_drive").SeriesElasticActuator
+    x = {k: rng.normal(size=(n, 2)).astype(np.float32) for k in ("pos", "vel", "q", "dq")}
+    rigid = rng.random(n) < 0.5
+    fake = NS(placed=torch.ones(n, dtype=torch.bool), rigid=torch.tensor(rigid), rotor_pos=torch.tensor(x["pos"]),
+                                 rotor_vel=torch.tensor(x["vel"]))
+    want = main.reported(fake, torch.tensor(x["q"]), torch.tensor(x["dq"]))
+    got = A.HipRollDrive.reported({"pos": x["pos"], "vel": x["vel"], "rigid": rigid}, x["q"], x["dq"])
+    for a, b in zip(got, want):
+        np.testing.assert_array_equal(np.asarray(a), b.numpy())
