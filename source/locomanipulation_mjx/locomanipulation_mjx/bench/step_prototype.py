@@ -7,7 +7,6 @@ The terms stand in for the task's; this measures cost, it is not the task.
 import argparse
 import re
 import time
-from pathlib import Path
 
 import jax
 import jax.numpy as jp
@@ -16,16 +15,18 @@ import numpy as np
 import warp
 from mujoco import mjx
 
-REPO = Path(__file__).resolve().parents[4]
-MJCF = REPO / "third_party/CL_Assets/mujoco_assets/scene_h1_2_magpie.xml"
+from locomanipulation_mjx import model
+
 GAINS = [("hip", 200, 7, 200), ("knee", 300, 8.5, 300), ("ankle_pitch", 60, 2.6, 60), ("ankle_roll", 40, 1.5, 40),
          ("torso", 300, 10, 200), ("shoulder_(pitch|roll)", 160, 4.5, 40), ("shoulder_yaw|elbow", 80, 2, 18),
          ("wrist", 20, 1, 19)]
 STANCE = {"hip_pitch": -0.375, "knee": 0.697, "ankle_pitch": -0.322}
 
 
-def build(hz, iters, ls):
-    s = mujoco.MjSpec.from_file(str(MJCF))
+def build(hz, iters, ls, colliders):
+    s = model.spec(colliders)
+    if not any(g.type == mujoco.mjtGeom.mjGEOM_PLANE for g in s.geoms):
+        s.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05])
     for seq in (s.actuators, s.sensors, s.equalities):
         for x in list(seq):
             s.delete(x)
@@ -107,10 +108,15 @@ def main():
     ap.add_argument("--steps", type=int, default=300)
     ap.add_argument("--iters", type=int, default=20)
     ap.add_argument("--graph", default="WARP_STAGED", choices=["WARP", "WARP_STAGED", "WARP_STAGED_EX"])
+    ap.add_argument("--colliders", default="isaac", choices=model.COLLIDERS)
+    ap.add_argument("--noise", type=float, default=0.3, help="std of the random actions")
+    ap.add_argument("--ncon", type=int, default=24, help="contact slots per env")
+    ap.add_argument("--nccd", type=int, default=12, help="convex-collision slots per env")
+    ap.add_argument("--njmax", type=int, default=200)
     ap.add_argument("--physics-only", action="store_true")
     a = ap.parse_args()
     N, sub = a.envs, a.hz // 100
-    m, names = build(a.hz, a.iters, 30)
+    m, names = build(a.hz, a.iters, 30, a.colliders)
     nj = len(names)
     # WARP (MJX's default) captures and keeps one CUDA graph per set of buffer addresses JAX passes, each with its own
     # collision buffers: 4096 envs ran out of 16 GB within a few steps. The staged modes capture once.
@@ -120,7 +126,7 @@ def main():
     cols = [i for i, n in enumerate(names) if re.search("torso|shoulder|elbow|wrist", n)]
     chains = [arm_chain(m, s) for s in ("left", "right")]
     cols_a = jp.array(cols)
-    one = mjx.make_data(m, impl="warp", naconmax=24 * N, naccdmax=12 * N, njmax=200)
+    one = mjx.make_data(m, impl="warp", naconmax=a.ncon * N, naccdmax=a.nccd * N, njmax=a.njmax)
 
     def init(key):
         q = jp.tile(q0, (N, 1)).at[:, 7:].add(0.03 * jax.random.normal(key, (N, nj)))
@@ -183,7 +189,7 @@ def main():
 
     step = jax.jit(step, donate_argnums=0)
     s = jax.jit(init)(jax.random.PRNGKey(0))
-    acts = 0.3 * jax.random.normal(jax.random.PRNGKey(1), (16, N, nj))
+    acts = a.noise * jax.random.normal(jax.random.PRNGKey(1), (16, N, nj))
     t = time.perf_counter()
     s, out = step(s, acts[0])
     jax.block_until_ready(out)
@@ -200,6 +206,9 @@ def main():
         if i % 50 == 0:
             dn += float(out[2].mean())
     ts = np.array(ts) * 1e3
+    d = s["d"]
+    bad = int((~jp.isfinite(d.qpos).all(-1)).sum())
+    print(f"colliders={a.colliders} noise={a.noise}: non-finite envs {bad}, max |qvel| {float(jp.abs(d.qvel).max()):.0f}")
     print(f"N={N} {a.hz} Hz draws={a.draws} iters={a.iters} graph={a.graph} physics_only={a.physics_only}: median {np.median(ts):.1f} ms, "
           f"mean {ts.mean():.1f}, p95 {np.percentile(ts, 95):.1f} ms per policy step; done/step {dn / (a.steps / 50):.4f}, "
           f"obs {out[0].shape}, finite {bool(jp.isfinite(out[0]).all())}, pelvis z {float(jp.median(s['d'].qpos[:, 2])):.2f}")
