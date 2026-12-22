@@ -31,12 +31,15 @@ def ramp_between(warm, target, ramp):
 
 class Env:
     def __init__(self, pool: dict, n: int = 4096, seed: int = 42, hz: int = 100, colliders: str = "isaac", slots: int = 96,
-                 iterations: int = 20, ls_iterations: int = 30, ncon: int = 32, nccd: int = 32, njmax: int = 400, cfg: dict | None = None):
+                 iterations: int = 20, ls_iterations: int = 30, ncon: int = 32, nccd: int = 32, njmax: int = 400, cfg: dict | None = None,
+                 friction: str = "static", cone: str = "elliptic", impratio: float = 20.0):
         self.cfg = cfg = cfg or config.load(hz)
         self.n, self.dec, self.dt = n, cfg["decimation"], cfg["sim"]["dt"]
         self.step_dt = self.dt * self.dec
         self.m = m = model.training_spec(cfg, colliders).compile()
         m.opt.iterations, m.opt.ls_iterations = iterations, ls_iterations
+        # as evals/mujoco/sim.py: with the pyramidal cone and impratio 1 a planted foot creeps
+        m.opt.cone, m.opt.impratio = {"elliptic": mujoco.mjtCone.mjCONE_ELLIPTIC, "pyramidal": mujoco.mjtCone.mjCONE_PYRAMIDAL}[cone], impratio
         joints = [m.joint(j).name for j in range(1, m.njnt)]
         motors, stops = actuation.nominal(cfg, joints), shared.asset("h1_2_limits").load_stops()
         hard = np.array([stops[j] for j in joints])
@@ -75,7 +78,7 @@ class Env:
         self.contacts = contacts.Contacts(m, [model.mjcf_name(x) for x in links], [(model.mjcf_name(a), model.mjcf_name(b)) for a, b in L.pairs], FEET)
         self.motors, self.depth = randomize.MotorScales(cfg, L, motors["implicit"]), actuation.history_depth(cfg)
         # each env's own masses, payload and friction, drawn once
-        fields, self.drawn = randomize.startup(cfg, m, n, seed)
+        fields, self.drawn = randomize.startup(cfg, m, n, seed, friction)
         f32 = lambda x: jp.asarray(x, jp.float32)  # noqa: E731
         modes = warp.JaxCallableGraphMode  # one captured CUDA graph; the CPU has none
         base = mjx.put_model(m, impl="warp", graph_mode=modes.WARP_STAGED_EX if jax.default_backend() == "gpu" else modes.NONE)

@@ -1,9 +1,12 @@
-"""MuJoCo Warp's contact forces, as contacts.py reads them, against C MuJoCo's on the same states. On the GPU, so not part
-of the default tests: python source/locomanipulation_mjx/tests/gpu_contacts.py"""
+"""MuJoCo Warp's contact forces, as contacts.py reads them, against C MuJoCo's on the same states. Not part of the
+default tests: python source/locomanipulation_mjx/tests/gpu_contacts.py [elliptic]"""
+import sys
+
 import jax
 import jax.numpy as jp
 import mujoco
 import numpy as np
+import warp
 from mujoco import mjx
 
 from locomanipulation_mjx import config, contacts, model
@@ -12,6 +15,7 @@ from locomanipulation_mjx.env import FEET
 cfg, N = config.load(100), 64
 m = model.training_spec(cfg).compile()
 m.opt.iterations, m.opt.ls_iterations = 50, 50
+m.opt.cone, m.opt.impratio = mujoco.mjtCone.mjCONE_ELLIPTIC if "elliptic" in sys.argv else mujoco.mjtCone.mjCONE_PYRAMIDAL, 20.0 if "elliptic" in sys.argv else 1.0
 links = [model.mjcf_name(x) for x in cfg["rewards"]["legs"]["self_collision"]["params"]["filter_link_names"]]
 pairs = [(a, b) for i, a in enumerate(links) for b in links[i + 1:]]
 read, rng, d = contacts.Contacts(m, links, pairs, FEET), np.random.default_rng(0), mujoco.MjData(m)
@@ -42,7 +46,7 @@ for e in range(N):
             i, j = (links.index(x) for x in names)
             want[2][e, pairs.index((links[min(i, j)], links[max(i, j)]))] += world * (1 if i <= j else -1)
 want[2] = np.linalg.norm(want[2], axis=-1)
-mx = mjx.put_model(m, impl="warp")
+mx = mjx.put_model(m, impl="warp", graph_mode=None if jax.default_backend() == "gpu" else warp.JaxCallableGraphMode.NONE)
 blank = mjx.make_data(m, impl="warp", naconmax=40 * N, naccdmax=40 * N, njmax=400)
 data = jax.vmap(lambda q, v: blank.replace(qpos=q, qvel=v))(jp.asarray(qpos, jp.float32), jp.asarray(qvel, jp.float32))
 data = jax.jit(jax.vmap(mjx.step, in_axes=(None, 0)))(mx, data)

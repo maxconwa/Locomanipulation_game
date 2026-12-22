@@ -32,9 +32,12 @@ ap.add_argument("--envs", type=int, default=4096)
 ap.add_argument("--steps", type=int, default=None, help="env steps; default: the recipe's 200,016")
 ap.add_argument("--checkpoint_every", type=int, default=None)
 ap.add_argument("--minutes", type=float, default=None, help="stop after this long, with a checkpoint")
+ap.add_argument("--until", default=None, help="stop at this local time, 2026-12-22T05:40, with a checkpoint")
+ap.add_argument("--note", default="", help="what a reader of the run must know; goes into its README.md")
 ap.add_argument("--family", default="PPO")
 ap.add_argument("--logs", type=Path, default=REPO / "logs/skrl/locomanip_marl")
 a = ap.parse_args()
+started, until = time.time(), datetime.fromisoformat(a.until).timestamp() if a.until else float("inf")
 
 cfg = config.load(100)
 agent, rollout = cfg["agent"]["agent"], cfg["agent"]["agent"]["rollouts"]
@@ -55,6 +58,17 @@ git = lambda *c: subprocess.run(["git", "-C", str(REPO), *c], capture_output=Tru
 (run / "params/backend.txt").write_text(f"locomanipulation_mjx (MuJoCo Warp + JAX)\ncommit {git('rev-parse', 'HEAD')}{' with local changes' if git('status', '--porcelain') else ''}\n")
 
 env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg)
+with open(run / "params/backend.txt", "a") as f:
+    o = env.m.opt
+    f.write(f"physics {1 / o.timestep:.0f} Hz, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
+            f" impratio {o.impratio:g}, arm goal slots {env.goals.slots}\n")
+
+
+def readme(result=""):
+    (run / "README.md").write_text(f"# {run.name}\n\nTrained on MuJoCo Warp + JAX (`source/locomanipulation_mjx`), not yet tested in PhysX.\n\n{a.note}\n\n{result}")
+
+
+readme()
 key = jax.random.PRNGKey(a.seed)
 S, out = env.init(jax.random.fold_in(key, 1))
 obs, lam = out["obs"], out["lambda_next"]
@@ -104,8 +118,10 @@ def iteration(S, s, memory, obs, lam, key, roll):
     first = memory
     for t, k in enumerate(jax.random.split(key, rollout)):
         S, memory, obs, lam, roll = act_and_step(S, s, memory, obs, lam, k, roll, t)
+    jax.block_until_ready(roll["log"]["fell"])
+    simulated = time.time()
     s, log = learn(s, roll, first, obs, lam, ~S["warm"]["enabled"])
-    return S, s, memory, obs, lam, log, roll
+    return S, s, memory, obs, lam, log, roll, simulated
 
 
 def percentile(counts, q):
@@ -127,15 +143,18 @@ writer, stop = SummaryWriter(str(run)), []
 signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 signal.signal(signal.SIGINT, lambda *_: stop.append(1))
 print(f"[TRAIN] {run}\n[TRAIN] {steps} steps x {a.envs} envs, observations {sizes}", flush=True)
-began, saved, enabled = time.time(), 0, False
+began, saved, enabled, times, memory_mb, compiled = time.time(), 0, False, [], 0, 0.0
 for it in range(-(-steps // rollout)):
     t = time.time()
-    S, s, memory, obs, lam, log, roll = iteration(S, s, memory, obs, lam, jax.random.fold_in(key, 100 + it), roll)
+    S, s, memory, obs, lam, log, roll, simulated = iteration(S, s, memory, obs, lam, jax.random.fold_in(key, 100 + it), roll)
     log = jax.device_get(log)
     ms, at = 1e3 * (time.time() - t) / rollout, (it + 1) * rollout
+    parts = {"simulate": 1e3 * (simulated - t) / rollout, "learn": 1e3 * (time.time() - simulated) / rollout}
     if it == 0:
-        print(f"[TRAIN] compiled in {time.time() - t:.0f} s", flush=True)
+        compiled = time.time() - started
+        print(f"[TRAIN] ready after {compiled:.0f} s: start, compilation and the first iteration", flush=True)
         began = time.time()
+    times.append((parts["simulate"], parts["learn"]))
     put = lambda k, v: writer.add_scalar(k, float(v), at)  # noqa: E731
     force = {f"p{q}": percentile(log["counts"], q / 100) for q in (50, 95, 99)}
     for i, b in enumerate(AGENTS):
@@ -158,6 +177,13 @@ for it in range(-(-steps // rollout)):
         for k, v in log[group].items():
             put(f"{ {'sport': 'Metrics/sport', 'stage': 'Curriculum/stage', 'peaks': 'Peaks'}[group]}/{k}", v)
     put("Stats/ms_per_env_step", ms)
+    put("Stats/ms_simulate", parts["simulate"])
+    put("Stats/ms_learn", parts["learn"])
+    put("Stats/env_steps_per_s", 1e3 * a.envs / ms)
+    if it % 100 == 1:
+        used = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout.split()
+        memory_mb = max(memory_mb, int(used[0]) if used else 0)
+        put("Stats/gpu_memory_mb", memory_mb)
     if not log["finite"]:
         save(at, S)
         raise SystemExit(f"[TRAIN] non-finite at step {at}")
@@ -173,9 +199,16 @@ for it in range(-(-steps // rollout)):
     if at - saved >= every:
         save(at, S)
         saved = at
-    if stop or (a.minutes and time.time() - began > 60 * a.minutes):
+    if stop or time.time() > until or (a.minutes and time.time() - began > 60 * a.minutes):
         break
 if saved != at:
     save(at, S)
 writer.close()
-print(f"[TRAIN] done at step {at}: {(time.time() - began) / 60:.1f} min, {1e3 * (time.time() - began) / max(at - rollout, 1):.1f} ms per env step over all", flush=True)
+wall, x = time.time() - started, np.array(times[2:] or times)
+result = (f"| | |\n|---|---|\n| env steps per env | {at} of {steps} |\n| envs | {a.envs} |\n| wall time, all of it | {wall / 3600:.2f} h |\n"
+          f"| of it before the second iteration (start, compilation) | {compiled:.0f} s |\n| ms per env step, simulating and acting, median | {np.median(x[:, 0]):.1f} |\n"
+          f"| ms per env step, learning, median | {np.median(x[:, 1]):.1f} |\n| ms per env step over the whole run | {1e3 * wall / at:.1f} |\n"
+          f"| env steps per second, all envs, over the whole run | {at * a.envs / wall:,.0f} |\n| GPU memory in use on the card, peak seen | {memory_mb} MB |\n"
+          f"| warm start over | {'yes' if log['enabled'] else 'no'} |\n| goal level at the end | {int(log['level'])} |\n")
+readme(result)
+print(f"[TRAIN] done\n{result}", flush=True)

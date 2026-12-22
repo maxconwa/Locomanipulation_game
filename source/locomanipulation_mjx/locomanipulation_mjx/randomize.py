@@ -2,8 +2,8 @@
 MuJoCo model, and the per-reset draws of the motors' gains.
 
 - Friction: PhysX has a static and a dynamic coefficient per collider, multiplied by the ground's 1.0; MuJoCo one per
-  pair. Here it is the dynamic one, which main keeps at or under the static, and the robot's colliders have priority
-  over the floor's.
+  pair. A planted foot is held by the static one, so it is that one here (`coefficient`); a foot that slides is held more
+  than in PhysX. The robot's colliders have priority over the floor's.
 - The head camera, IMU, lidar and logo (0.01 kg each in Isaac) have no mass here."""
 import re
 
@@ -16,7 +16,7 @@ FIELDS = ("body_mass", "body_inertia", "body_ipos", "geom_friction", "dof_fricti
           "body_subtreemass", "body_invweight0", "dof_invweight0")
 
 
-def startup(cfg: dict, m: mujoco.MjModel, n: int, seed: int) -> tuple[dict, dict]:
+def startup(cfg: dict, m: mujoco.MjModel, n: int, seed: int, coefficient: str = "static") -> tuple[dict, dict]:
     """-> the model's batched fields (n, ...), and what was drawn: payload (n, 2) kg, friction, com_shift (n, 2, 3)."""
     e, rng, bodies = cfg["events"], np.random.default_rng(seed), [m.body(i).name for i in range(m.nbody)]
     mass, inertia, ipos = (np.repeat(getattr(m, f)[None], n, 0) for f in ("body_mass", "body_inertia", "body_ipos"))
@@ -47,7 +47,7 @@ def startup(cfg: dict, m: mujoco.MjModel, n: int, seed: int) -> tuple[dict, dict
     static, dynamic = (rng.uniform(*p[f"{k}_friction_range"], p["num_buckets"]) for k in ("static", "dynamic"))
     friction = np.repeat(m.geom_friction[None], n, 0)
     robot = np.flatnonzero((m.geom_bodyid > 0) & (m.geom_contype > 0))
-    friction[:, robot, 0] = np.minimum(static, dynamic)[rng.integers(0, p["num_buckets"], (n, len(robot)))]
+    friction[:, robot, 0] = {"static": static, "dynamic": np.minimum(static, dynamic)}[coefficient][rng.integers(0, p["num_buckets"], (n, len(robot)))]
     # the measured joint friction, Coulomb and viscous scaled apart
     p, loss, damping = e["joint_friction"]["params"], np.zeros((n, m.nv)), np.zeros((n, m.nv))
     for name, coulomb in p["coulomb_nm"].items():

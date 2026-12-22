@@ -7,7 +7,7 @@ import numpy as np
 
 class Contacts:
     def __init__(self, m: mujoco.MjModel, links: list[str], pairs: list[tuple[str, str]], feet: list[str], pelvis: str = "pelvis"):
-        assert m.opt.cone == mujoco.mjtCone.mjCONE_PYRAMIDAL
+        self.elliptic = m.opt.cone == mujoco.mjtCone.mjCONE_ELLIPTIC
         body = [m.body(m.geom_bodyid[g]).name for g in range(m.ngeom)]
         index = {n: i for i, n in enumerate(links)}
         self.link = np.array([index.get(b, -1) for b in body])       # -1: the world
@@ -24,9 +24,13 @@ class Contacts:
         live = (jp.arange(world.shape[0]) < c.nacon.reshape(-1)[0]) & (row >= 0) & (dim >= 3)
         world, row = jp.where(live, world, 0), jp.where(live, row, 0)
         top = c.efc__force.shape[1] - 1
-        edge = c.efc__force[world[:, None], jp.minimum(row[:, None] + jp.arange(4), top)] * live[:, None]
-        mu = c.contact__friction[:, :2]
-        force = jp.stack([edge.sum(1), mu[:, 0] * (edge[:, 0] - edge[:, 1]), mu[:, 1] * (edge[:, 2] - edge[:, 3])], 1)
+        if self.elliptic:  # a row per direction
+            rows = jp.clip(c.contact__efc_address[:, :3], 0, top)
+            force = c.efc__force[world[:, None], rows] * (live[:, None] & (c.contact__efc_address[:, :3] >= 0))
+        else:  # a row per edge of the pyramid
+            edge = c.efc__force[world[:, None], jp.minimum(row[:, None] + jp.arange(4), top)] * live[:, None]
+            mu = c.contact__friction[:, :2]
+            force = jp.stack([edge.sum(1), mu[:, 0] * (edge[:, 0] - edge[:, 1]), mu[:, 1] * (edge[:, 2] - edge[:, 3])], 1)
         force = jp.einsum("kij,ki->kj", c.contact__frame.reshape(-1, 3, 3), force)  # world, on the second geom
         geom = jp.where(live[:, None], geom, 0)
         links, feet = jp.asarray(self.link)[geom], jp.asarray(self.foot)[geom]
