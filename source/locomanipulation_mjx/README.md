@@ -3,6 +3,8 @@
 `LocoManip-Marl-Paper-v0` on MuJoCo Warp and JAX: an optional package, in progress. The Isaac Lab task is the
 reference; this package reads its values and Isaac-free modules rather than copying them.
 
+**Start with `handover/HANDOVER.md`**: what works, what does not yet, and what to do next.
+
 - `model.py`: the robot with Isaac's colliders (`"isaac"`, the default) or the MJCF's own (`"mjcf"`).
 - `data/colliders_isaac.json`: the 26 links' colliders from CL_Assets' `h1_2_magpie.usd`, in each link's frame. The hulls
   are cut to 64 vertices, at most 4.3 mm inside the full ones (the torso). PhysX cooks its own 64, so the two differ by

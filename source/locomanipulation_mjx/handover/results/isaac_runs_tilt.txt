@@ -1,0 +1,22 @@
+2026-12-16_21-36-50_PaperV2_SysID              steps 198864 | worst tilt penalty per s after 15k: -0.6 at 55296 | median -0.17
+2026-12-17_14-09-19_PaperV2_SysID_v2           steps 105024 | worst tilt penalty per s after 15k: -0.53 at 76080 | median -0.16
+2026-12-17_20-01-08_PaperV2_SysID_v3           steps 100560 | worst tilt penalty per s after 15k: -0.36 at 79296 | median -0.16
+2026-12-18_01-37-19_PaperV2_SysID_damped       steps 200016 | worst tilt penalty per s after 15k: -2.28 at 91392 | median -0.17
+2026-12-18_16-34-36_PaperV2_SysID_gait_sym     steps 81360 | worst tilt penalty per s after 15k: -0.87 at 53760 | median -0.24
+2026-12-18_21-23-00_PaperV2_SysID_gait_sym_v2  steps 200016 | worst tilt penalty per s after 15k: -0.24 at 44112 | median -0.04
+PPO-2026-12-19_2312_PaperV3_HeightHeelToe      steps 200016 | worst tilt penalty per s after 15k: -1.95 at 48816 | median -0.08
+PPO-2026-12-20_2158_PaperV3_200Hz              steps 200016 | worst tilt penalty per s after 15k: -0.73 at 59328 | median -0.1
+PPO-2026-12-21_0347_PaperV3_100Hz              steps 200016 | worst tilt penalty per s after 15k: -0.19 at 25152 | median -0.04
+== agent_200016
+pelvis height [0.17 0.92 0.96] tilt deg [ 2.  4. 43.] falls/step 0.000625
+contacts, share of envs: [('right_ankle_roll_link-world', 0.93), ('left_ankle_roll_link-world', 0.93), ('left_hip_roll_link-world', 0.04), ('left_hip_pitch_link-world', 0.03), ('right_hip_roll_link-world', 0.03), ('left_ankle_roll_link-right_ankle_roll_link', 0.0), ('leftg_right_finger_combined-world', 0.0), ('left_finger_combined-world', 0.0), ('leftg_left_finger_combined-world', 0.0), ('right_finger_combined-world', 0.0), ('right_hip_pitch_link-world', 0.0)]
+joints near or past limits: []
+== agent_57600
+pelvis height [0.91 0.96 0.98] tilt deg [ 1.  8. 20.] falls/step 0.0002232142857142857
+contacts, share of envs: [('left_ankle_roll_link-world', 0.92), ('right_ankle_roll_link-world', 0.92), ('right_hip_roll_link-world', 0.08), ('left_hip_roll_link-world', 0.05)]
+joints near or past limits: []
+== PPO-2026-12-19_2312_PaperV3_HeightHeelToe
+tilt penalty per s, worst in each 8k: 0k:-1.06 8k:-0.31 16k:-0.16 24k:-0.35 32k:-0.42 40k:-0.91 48k:-1.95 56k:-1.07 64k:-0.82 72k:-0.71 80k:-0.43 88k:-0.29 96k:-0.13 104k:-0.12 112k:-0.09 120k:-0.09 128k:-0.08 136k:-0.09 144k:-0.07 152k:-0.06 160k:-0.05 168k:-0.04 176k:-0.04 184k:-0.04 192k:-0.05 200k:-0.02
+== 2026-12-18_01-37-19_PaperV2_SysID_damped
+tilt penalty per s, worst in each 8k: 0k:-1.04 8k:-0.58 16k:-0.15 24k:-0.15 32k:-0.18 40k:-0.47 48k:-0.58 56k:-0.65 64k:-0.82 72k:-0.98 80k:-0.96 88k:-2.28 96k:-1.15 104k:-0.91 112k:-0.89 120k:-0.60 128k:-0.41 136k:-0.14 144k:-0.15 152k:-0.16 160k:-0.07 168k:-0.08 176k:-0.12 184k:-0.13 192k:-0.18 200k:-0.09
+done
