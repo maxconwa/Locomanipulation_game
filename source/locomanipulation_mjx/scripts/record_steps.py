@@ -109,7 +109,7 @@ def main(env_cfg, agent_cfg):
                  **{f"reward/{x}": reward[x] for x in reward}, **{f"terms/{b}": m._step_reward for b, m in base.reward_managers.items()}}
         rows.append({**keep, **{k: v.cpu().numpy().copy() for k, v in after.items()}})
     keys = [k for k in rows[0] if all(k in r and r[k].shape == rows[0][k].shape for r in rows)]
-    np.savez_compressed(a.out, **{k: np.stack([r[k] for r in rows]) for k in keys}, **first, joints=names, dt=base.step_dt, friction=FRICTION,
+    np.savez_compressed(a.out, **{k: np.stack([r[k] for r in rows]) for k in keys}, **first, env_origins=base.scene.env_origins.cpu().numpy(), joints=names, dt=base.step_dt, friction=FRICTION,
                         **{f"names/{b}": list(m.active_terms) for b, m in base.reward_managers.items()},
                         **{f"obs_names/{g}": [str(t) for t in base.observation_manager.active_terms[g]] for g in base.observation_manager.active_terms})
     print(f"[RECORD] {a.out}: {a.steps} steps x {a.envs} envs, {len(keys)} arrays, resets {np.stack([r['done'] for r in rows]).sum()},"

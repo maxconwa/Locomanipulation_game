@@ -68,7 +68,7 @@ VEL, ARM, IK, LEG = "command.base_velocity/", "command.arm_targets/", "action.ar
 GOALS = {"goal": "believed_b", "goal_v": "goal_v", "seed": "seed_q", "seed_error": "seed_error", "arm_mode": "arm_mode", "held": "held", "rest": "rest_goal",
          "needs_legs": "needs_legs", "z_offset": "z_offset", "left": "time_left", "segment_ok": "segment_ok", "segment": "segment_goal", "walked": "walked",
          "age": "goal_age", "hold": "hold_time", "hold5": "hold5", "reached": "goal_reached", "reached5": "reached5", "just_reached": "just_reached"}
-VELOCITY = {"raw": "vel_command_b", "command": "vel_command_filtered", "left": "time_left", "stand": "is_standing_env"}
+VELOCITY = {"raw": "vel_command_b", "command": "vel_command_filtered", "left": "time_left", "fresh": "_pose_fresh"}
 ARMS = {"residual": "_residual", "target": "_ik_q", "velocity": "_traj_v", "integral": "_integral", "frozen": "_frozen", "settled": "_settled_steps"}
 
 
@@ -82,6 +82,11 @@ def quat_rotate_inverse(q, v):
     w, u = q[:, :1], -q[:, 1:]
     t = 2.0 * np.cross(u, v)
     return v + w * t + np.cross(u, t)
+
+
+def charged(t):
+    """The actions step t's smoothness terms are charged on: the legs' means, the arms' sampled ones (smoothness_on_mean_action)."""
+    return np.concatenate([I["mean_actions/action"][t][:, :12], np.clip(I["action/arms"][t], -cfg["clip_actions"], cfg["clip_actions"])], 1)
 
 
 def forced(S, t):
@@ -101,14 +106,18 @@ def forced(S, t):
     G["waiting"] = jp.zeros_like(G["waiting"])
     for k, name in VELOCITY.items():
         V[k] = like(V[k], I[VEL + name][p])
+    V["stand"] = like(V["stand"], I[VEL + "mode"][p] == 1)  # as Isaac's pose terms; is_standing_env is compared below
+    pose = I[VEL + "pose_target"][p].copy()  # Isaac's x and y are in the world, the port's relative to the env's origin
+    pose[:, :2] = pose[:, :2] - I["env_origins"][:, :2] if "env_origins" in I else np.asarray(V["target"])[:, :2]
+    V["target"] = like(V["target"], pose)
     E["arm"] = {k: like(E["arm"][k], I[IK + name][p]) for k, name in ARMS.items()}
     past = [np.zeros((N, 27), np.float32) for _ in range(env.depth)]
     for i in range(env.depth):
         past[i][:, env.legs.i], past[i][:, env.arm.i] = I[LEG + "_applied"][max(p - i, 0)], I[IK + "_applied"][max(p - i, 0)]
     E.update(history=like(E["history"], np.stack(past, 1)), legs_target=like(E["legs_target"], I[LEG + "_applied"][p]), delay=like(E["delay"], I["env/_delay_steps"][p]),
              t=like(E["t"], I["env/episode_length_buf"][p]), limit=like(E["limit"], I["env/episode_limit"][p]), share=like(E["share"], I["command.reward_share/lambdas"][p]),
-             prev_dq=like(E["prev_dq"], I["before/dq"][t][:, joints]), smooth=like(E["smooth"], I["mean_actions/action"][p]),
-             smooth_prev=like(E["smooth_prev"], I["mean_actions/prev_action"][p]), fresh=jp.zeros_like(E["fresh"]))
+             prev_dq=like(E["prev_dq"], I["before/dq"][t][:, joints]), smooth=like(E["smooth"], charged(p)),
+             smooth_prev=like(E["smooth_prev"], charged(max(p - 1, 0))), fresh=jp.zeros_like(E["fresh"]))
     level = {"stage": {"lin": jp.full((), a.lin, jp.int32), "ang": jp.full((), a.ang, jp.int32)}}
     d = S["data"].replace(qpos=like(S["data"].qpos, qpos), qvel=like(S["data"].qvel, qvel))
     return {**S, "data": d, "env": E, "velocity": {"env": V, "all": {**S["velocity"]["all"], **level}},
@@ -147,6 +156,8 @@ isaac = {**{k: I[k][1:] for k in ours if k in I}, "qpos": np.concatenate([I["aft
 new = lambda k: np.diff(I[k], axis=0) != 0  # noqa: E731
 keep = ~(new(VEL + "command_counter") | new(ARM + "command_counter") | I["done"][1:])
 keep[: a.skip] = False
+print(f"mode == 1 differs from is_standing_env in {((I[VEL + 'mode'] == 1) != I[VEL + 'is_standing_env'].astype(bool)).sum()} of {T * N} env steps"
+      + ("" if "env_origins" in I else "; no env_origins in the file: the pose target's x and y are not Isaac's"))
 print(f"{keep.sum()} env steps compared; gap: rms of (port - Isaac), its mean, against Isaac's spread")
 
 
