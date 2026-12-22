@@ -70,7 +70,9 @@ class Arms:
             p, R = p + mv(R, c("offsets")[:, k]), R @ local[:, :, k]
             ps.append(p)
             Rs.append(R)
-        return (pt, Rt), (jp.stack(ps, 2), jp.stack(Rs, 2))
+        # XLA's GPU compiler (jaxlib 0.10.2, priority-fusion) gets the positions wrong, by up to 0.6 m, where it fuses this chain
+        # into a concatenate of p and R's quaternion, as in wrists() and the solver's error: tests/gpu_solver.py
+        return jax.lax.optimization_barrier(((pt, Rt), (jp.stack(ps, 2), jp.stack(Rs, 2))))
 
     def wrists(self, q):
         """(N, 2, 7) the wrists' poses."""
