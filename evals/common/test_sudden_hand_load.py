@@ -60,7 +60,7 @@ def test_same_episodes_for_every_policy():
 def test_the_weight_is_a_mass_on_the_hand():
     import mujoco
     m, bodies = P.model()
-    base = mujoco.MjModel.from_xml_path(str(P.Path(__file__).parents[2] / "third_party/CL_Assets/mujoco_assets/h1_2_magpie.xml"))
+    base = mujoco.MjModel.from_xml_path(str(Path(__file__).parents[2] / "third_party/CL_Assets/mujoco_assets/h1_2_magpie.xml"))
     assert abs(m.body_mass.sum() - base.body_mass.sum()) < 1e-4 and m.nq == base.nq
     d = mujoco.MjData(m)
     d.qpos[:7] = [0, 0, 1.5, 1, 0, 0, 0]

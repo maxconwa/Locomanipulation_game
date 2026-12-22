@@ -1,7 +1,8 @@
 """SuddenHandLoad, a sudden pickup and release: how far the loaded hand is thrown off its goal, and how soon it is back.
 
-    python -m evals.mujoco.arms.sudden_hand_load --checkpoint <run>/checkpoints/agent_<N>.pt | --export <dir> --out <base>
-        [--episodes 120] [--workers 12] [--seed 9000]
+    python -m evals.mujoco.arms.sudden_hand_load --arms_export <dir> [--legs_export <dir>] [--variant policy|ik|
+        ik_prediction] --out <base> [--episodes 120] [--workers 12] [--seed 9000]
+    python -m evals.mujoco.arms.sudden_hand_load --compare X.json Y.json
 
 One robot per episode, one arm goal held throughout (a pool row reachable standing), half the episodes standing and half
 walking a constant command. After PICKUP_S a weight comes onto one hand over RAMP_S, and after HOLD_S goes again. It is a
@@ -25,7 +26,6 @@ import argparse
 import json
 import os
 import sys
-from pathlib import Path
 
 import numpy as np
 
@@ -72,13 +72,12 @@ def job(spec):
     import torch
 
     from evals.mujoco import runner as R
-    from evals.mujoco.sim import MarlMujoco
+    from evals.mujoco.arms import variants as V
     torch.set_num_threads(1)
-    e, settings, export, seed = spec
+    e, legs, arms, variant, seed = spec
     p = plan(e, seed)
     m, bodies = model()
-    sim = MarlMujoco({b: R.actor(Path(export), b) for b in ("legs", "arms")}, settings, physics="isaac", model=m)
-    sim.set_reward_share(**R.reward_share(settings, None))
+    sim, settings = V.make_sim(legs, arms, variant, model=m)
     sim.reset(np.random.default_rng(seed + e))
     R.reset_actors(sim)
     pool = R.GoalPool(settings)
@@ -171,11 +170,11 @@ def better(x: dict, y: dict) -> tuple[bool, list[str]]:
 def main() -> int:
     from concurrent.futures import ProcessPoolExecutor
 
-    from evals.common import outputs, runs
-    from evals.mujoco.policy import combined_settings, export_for
+    from evals.mujoco.arms.variants import VARIANTS
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--checkpoint")
-    p.add_argument("--export", help="Score an export folder instead (with --out).")
+    p.add_argument("--arms_export")
+    p.add_argument("--legs_export", help="Default: the arms' export.")
+    p.add_argument("--variant", default="policy", choices=VARIANTS)
     p.add_argument("--compare", nargs=2, metavar=("X.json", "Y.json"), help="Apply the criteria: is X better than Y?")
     p.add_argument("--episodes", type=int, default=120)
     p.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
@@ -184,20 +183,19 @@ def main() -> int:
     a = p.parse_args()
     if a.compare:
         x, y = (json.load(open(f)) for f in a.compare)
-        if any(x[k] != y[k] for k in ("episodes", "seed")):
-            raise SystemExit("not the same episodes")
+        if any(x[k] != y[k] for k in ("episodes", "seed", "legs")):
+            raise SystemExit("not the same episodes and legs")
         ok, why = better(x, y)
         print("BETTER" if ok else "NO BETTER: " + "; ".join(why))
         return 0
-    if bool(a.checkpoint) == bool(a.export) or (a.export and not a.out):
-        p.error("--checkpoint, or --export with --out")
-    source = os.path.abspath(a.checkpoint or a.export)
-    export = Path(source) if a.export else export_for(source, outputs.eval_dir(runs.name(runs.run_dir_of(source)), "mujoco", "exports"))
-    settings = combined_settings(export, export)
+    if not (a.arms_export and a.out):
+        p.error("--arms_export and --out, or --compare")
+    arms = os.path.abspath(a.arms_export)
+    legs = os.path.abspath(a.legs_export or arms)
     with ProcessPoolExecutor(a.workers) as pool:
-        results = list(pool.map(job, [(e, settings, str(export), a.seed) for e in range(a.episodes)]))
-    out = {"source": source, "seed": a.seed, **summarise(results)}
-    base = a.out or str(outputs.eval_dir(runs.name(runs.run_dir_of(source)), "mujoco", "arms", f"sudden_hand_load_{runs.step_of(source)}"))
+        results = list(pool.map(job, [(e, legs, arms, a.variant, a.seed) for e in range(a.episodes)]))
+    out = {"legs": legs, "arms": arms, "variant": a.variant, "seed": a.seed, **summarise(results)}
+    base = a.out
     os.makedirs(os.path.dirname(os.path.abspath(base)), exist_ok=True)
     json.dump(out, open(base + ".json", "w"), indent=1)
     print(json.dumps(out, indent=1))
