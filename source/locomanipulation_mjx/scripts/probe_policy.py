@@ -16,6 +16,8 @@ import torch
 
 from locomanipulation_mjx import config, ppo
 from locomanipulation_mjx.env import Env
+from locomanipulation_mjx.maths import quat_apply_inverse
+from locomanipulation_mjx.safety import roll_pitch
 
 PARTS = ("friction", "mass", "payload", "joint_friction", "gains", "encoder", "imu", "obs_noise", "prepose", "pushes", "drive", "sampling")
 ap = argparse.ArgumentParser()
@@ -31,6 +33,8 @@ ap.add_argument("--impratio", type=float, default=20.0)
 ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")
 ap.add_argument("--soles", default="mesh", choices=["mesh", "points"], help="what the floor meets under the feet")
 ap.add_argument("--stale_hips", action="store_true", help="the rigid hip rolls read one physics step late, as before 79c610b")
+ap.add_argument("--dump", default=None, help="per robot and step: height, roll, pitch, command, velocity (.npz), and every term's mean")
+ap.add_argument("--one_plant", action="store_true", help="compile once: every seed on the first seed's startup draws (nothing lost where they are off)")
 ap.add_argument("--envs", type=int, default=64)
 ap.add_argument("--warmup", type=int, default=400)
 ap.add_argument("--steps", type=int, default=600)
@@ -83,10 +87,10 @@ modules, pool = (torch.load(p, map_location="cpu", weights_only=False) for p in 
 held = lambda: ({k: jp.full((), int(state["base_velocity"][f"{k}_kernel_stage"]), jp.int32) for k in ("lin", "ang")},  # noqa: E731
                 jp.full((), int(state["arm_targets"]["curriculum_level"]), jp.int32))
 SHOW = ("ang_vel_xy_standing", "standing_ankle_vel", "standing_action_rate", "feet_impact_vel", "action_accel", "feet_swing_height_tracking")
-rows = []
+rows, env = [], None
 for seed in a.seeds:
-    t0 = time.time()
-    env = Env(pool, a.envs, seed=seed, cfg=cfg, slots=min(96, max(8, a.envs // 4)), iterations=a.iterations, friction=a.friction, cone=a.cone, impratio=a.impratio, inner=a.inner, soles=a.soles)
+    t0, fresh = time.time(), env is None or not a.one_plant
+    env = env if not fresh else Env(pool, a.envs, seed=seed, cfg=cfg, slots=min(96, max(8, a.envs // 4)), iterations=a.iterations, friction=a.friction, cone=a.cone, impratio=a.impratio, inner=a.inner, soles=a.soles)
     if a.stale_hips:
         env.drive.reported = lambda s, q, dq: (s["pos"], s["vel"])
     # the ramps are over from the first draw: the drive's share, the delays
@@ -101,17 +105,33 @@ for seed in a.seeds:
         act, new = learner.act(s, obs, memory, None if "sampling" in off else key)
         S, out = env._step(S, act["action"], act["mean"])
         S["velocity"]["all"]["stage"], S["goals"]["all"]["level"] = held()
-        return S, jax.tree.map(lambda x: x * ~(out["terminated"] | out["timeout"])[:, None], new), out["obs"], out["log"]
-    step, logs = env.jit(step, donate=(0,)), []
+        log = out["log"]
+        if a.dump:
+            d, p = S["data"], env.L.bodies.index("pelvis")
+            links = env.fk(d.qpos, d.qvel, env.com)
+            quat = links.quat[:, p]
+            roll, pitch = roll_pitch(quat)
+            log = {**log, "robot": dict(height=d.qpos[:, 2], roll=roll, pitch=pitch, cmd=S["velocity"]["env"]["command"][:, :3], q=d.qpos[:, 7:],
+                                        vel_b=quat_apply_inverse(quat, links.vel[:, p])[:, :2], yaw_rate=quat_apply_inverse(quat, links.omega[:, p])[:, 2],
+                                        fell=out["terminated"])}
+        return S, jax.tree.map(lambda x: x * ~(out["terminated"] | out["timeout"])[:, None], new), out["obs"], log
+    if fresh:
+        compiled = env.jit(step, donate=(0,))
+    logs = []
     for i in range(a.warmup + a.steps):
-        S, memory, obs, log = step(S, s, memory, obs, jax.random.PRNGKey(10**6 * (seed + 1) + i))
+        S, memory, obs, log = compiled(S, s, memory, obs, jax.random.PRNGKey(10**6 * (seed + 1) + i))
+        if i == 0:
+            t1 = time.time()
         if i >= a.warmup:
             logs.append(log)
     logs = jax.device_get(logs)
+    if a.dump:
+        np.savez_compressed(f"{a.dump}_{seed}.npz", joints=env.L.joints, **{k: np.stack([x["robot"][k] for x in logs]) for k in logs[0]["robot"]},
+                            **{f"terms_{b}": np.mean([x["terms"][b] for x in logs], 0) for b in ("legs", "arms")}, **{f"names_{b}": env.rewards[b].names for b in ("legs", "arms")})
     m, names = {k: float(v) for k, v in env.velocity.metrics(S["velocity"], 300).items()}, env.rewards["legs"].names
     rows.append([m["cos"], m["lin_err"], m["ang_err"], m["speed_ratio"], m["turn_sense"], 100 * np.mean([x["fell"] for x in logs]), 100 * np.mean([x["pos_error"] for x in logs]),
                  *(np.mean([x["terms"]["legs"][names.index(k)] for x in logs]) for k in SHOW)])
-    print(f"  seed {seed}: cos {m['cos']:.3f} lin_err {m['lin_err']:.3f} ({time.time() - t0:.0f} s)", flush=True)
+    print(f"  seed {seed}: cos {m['cos']:.3f} lin_err {m['lin_err']:.3f} ({time.time() - t0:.0f} s, {t1 - t0:.0f} to the first step)", flush=True)
 r = np.array(rows)
 print(f"[PROBE] off={sorted(off) if off != set(PARTS) else 'all'} hz={a.hz} delay={cfg['action_delay_range']} it={a.iterations} {a.friction} {a.cone} {a.impratio:g} inner={a.inner} soles={a.soles} stale_hips={a.stale_hips} envs={a.envs} seeds={len(a.seeds)}: "
       + ", ".join(f"{k} {v:.3f}+-{sd:.3f}" for k, v, sd in zip(("cos", "lin_err", "ang_err", "speed_ratio", "turn", "falls%", "wrist_cm", *SHOW), r.mean(0), r.std(0))), flush=True)

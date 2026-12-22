@@ -8,7 +8,9 @@ import argparse
 
 import jax
 import jax.numpy as jp
+import mujoco
 import numpy as np
+import warp
 from mujoco import mjx
 
 from locomanipulation_mjx import actuation, bodies, config, contacts, model
@@ -22,11 +24,19 @@ ap.add_argument("--solref", type=float, nargs=2, default=None, help="contact tim
 ap.add_argument("--iterations", type=int, default=20)
 ap.add_argument("--window", type=int, default=50)
 ap.add_argument("--colliders", default="isaac")
+ap.add_argument("--robots", type=int, default=None, help="only this many of the recorded robots, spread evenly")
+ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")
+ap.add_argument("--soles", default="mesh", choices=["mesh", "points"])
 a = ap.parse_args()
-r, cfg = np.load(a.npz), config.load(100)
+r, cfg = dict(np.load(a.npz)), config.load(100)
+if a.robots:
+    some = np.linspace(0, r["q"].shape[1] - 1, a.robots).astype(int)
+    r.update({k: r[k][:, some] for k in ("root", "vel", "q", "dq", "target", "torque", "feet", "done", "command")}, **({"still": r["still"][some]} if "still" in r else {}))
 cfg["sim"]["dt"] = 0.01 / a.substeps
-m = model.training_spec(cfg, a.colliders).compile()
-m.opt.iterations, m.opt.ls_iterations = a.iterations, 30
+m = model.training_spec(cfg, a.colliders, a.soles).compile()
+m.opt.iterations, m.opt.ls_iterations, m.opt.timestep = a.iterations, 30, cfg["sim"]["dt"] / a.inner
+m.opt.cone, m.opt.impratio = mujoco.mjtCone.mjCONE_ELLIPTIC, 20.0  # as Env
+m.dof_damping[:6] = 0.0  # the MJCF's default sits on the free joint too; randomize.startup clears it in training
 joints = [m.joint(j).name for j in range(1, m.njnt)]
 order = [list(r["joints"]).index(j) for j in joints]
 motors, friction = actuation.nominal(cfg, joints), cfg["events"]["joint_friction"]["params"]
@@ -61,7 +71,9 @@ def start(noise):
     return jp.asarray(qpos, jp.float32), jp.asarray(qvel, jp.float32)
 
 
-mx = mjx.put_model(m, impl="warp")
+# on the CPU Warp has no graphs to record
+mjx_graph = None if jax.default_backend() == "gpu" else warp.JaxCallableGraphMode.NONE
+mx = mjx.put_model(m, impl="warp", graph_mode=mjx_graph)
 blank = mjx.make_data(m, impl="warp", naconmax=32 * N, naccdmax=32 * N, njmax=400)
 vstep, hard = jax.vmap(mjx.step, in_axes=(None, 0)), jp.asarray(motors["implicit"])
 
@@ -71,8 +83,10 @@ def one(d, target):
     for _ in range(a.substeps):
         q, dq = d.qpos[:, 7:], d.qvel[:, 6:]
         tau = actuation.pd(target, q, dq, motors["kp"], motors["kd"], motors["effort"]).astype(q.dtype)
-        d = vstep(mx, d.replace(ctrl=jp.where(hard, target, tau)))
-        feet = feet + read(d, N)[0] / a.substeps
+        d = d.replace(ctrl=jp.where(hard, target, tau))
+        for _ in range(a.inner):
+            d = vstep(mx, d)
+            feet = feet + read(d, N)[0] / (a.substeps * a.inner)
     v = fk(d.qpos, d.qvel)
     return d, (d.qpos, d.qvel[:, 6:], v.vel[:, 0], v.omega[:, 0], tau, feet)
 
@@ -109,6 +123,12 @@ print(f"{'median gap after':26s}" + "".join(f"{10 * (t + 1):>16d} ms" for t in a
 g, h = gaps(ours, isaac), gaps(ours, nudged)
 for k in g:
     print(f"{k:26s}" + "".join(f"{np.median(g[k][t, ok]):>11.3g} /{np.median(h[k][t, ok]):>6.2g}" for t in at))
+groups = {"still": r["still"], "noise": ~r["still"]} if "still" in r else {"all": np.ones(E, bool)}  # record_noise.py's halves
+for name, half in groups.items():
+    pick = ok & np.tile(half, len(starts))
+    print(f"joint speed rms over the windows, rad/s, Isaac / here ({name}, {pick.sum()} windows): " + ", ".join(
+        f"{j.replace('_joint', '')} {np.sqrt((isaac[1][:, pick, i] ** 2).mean()):.2f} / {np.sqrt((ours[1][:, pick, i] ** 2).mean()):.2f}"
+        for i, j in enumerate(joints)))
 low = lambda x: (x[0][-1, ok, 2] < 0.7).mean()  # noqa: E731
 print(f"pelvis under 0.7 m at the end: Isaac {low(isaac):.2%}, here {low(ours):.2%}, nudged {low(nudged):.2%}")
 fz = {n: x[5][:, ok][..., 2] for n, x in (("Isaac", isaac), ("here", ours))}
