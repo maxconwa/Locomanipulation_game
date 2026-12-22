@@ -181,8 +181,8 @@ def test_cfg_has_new_gait_and_ramp_settings():
                 assigns[node.targets[0].id] = ast.literal_eval(node.value)
             except Exception:
                 pass
-    assert assigns["ACTION_DELAY_WARM_START_RANGE"] == (0, 2)
-    assert assigns["ACTION_DELAY_RANGE"] == (4, 14)
+    assert assigns["ACTION_DELAY_WARM_START_RANGE_MS"] == (0.0, 4.0)
+    assert assigns["ACTION_DELAY_RANGE_MS"] == (8.0, 28.0)
     for token in ("feet_heel_toe", "feet_impact_vel", "standing_torque_symmetry",
                   "legs_symmetry_loss_scale: float = 0.25", '"min_lift_z": 0.015', '"ramped": True'):
         assert token in src, f"missing {token!r} in locomanip_marl_env_cfg.py"

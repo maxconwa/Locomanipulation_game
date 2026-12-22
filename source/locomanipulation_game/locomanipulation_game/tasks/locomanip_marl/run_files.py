@@ -96,6 +96,7 @@ def evaluation_cfgs(env_cfg, agent_cfg: dict, checkpoint: str, run_dir: str):
     checkpoint, nothing logged or saved."""
     env_cfg.log_dir = run_dir
     env_cfg.training = False
+    run_physics_rate(env_cfg, run_dir)
     run_imu(env_cfg, run_dir)
     run_joint_vel_lowpass(env_cfg, run_dir)
     run_leg_action_lowpass(env_cfg, run_dir)
@@ -127,6 +128,43 @@ def read_run_env(run_dir: str) -> dict | None:
     Loader.add_multi_constructor("tag:yaml.org,2002:python/", any_tag)
     Loader.add_multi_constructor("!", any_tag)
     return yaml.load(open(path).read(), Loader=Loader) or {}
+
+
+def run_physics_rate(env_cfg, run_dir: str) -> None:
+    """Give env_cfg the physics step and decimation the run trained with (<run>/params/env.yaml sim.dt, decimation), and
+    what follows from them (sync_derived): the default went from 500 to 100 Hz on 2026-12-21, and most runs from before
+    record their rate only there. An env.sim.dt or env.decimation on the command line stays."""
+    import sys
+
+    if {"sim.dt", "decimation"} & set(env_override_keys(sys.argv[1:])):
+        return
+    saved = read_run_env(run_dir) or {}
+    dt, decimation = (saved.get("sim") or {}).get("dt"), saved.get("decimation")
+    if dt is None or decimation is None:
+        print(f"[WARNING] {run_dir} does not record its physics rate: rebuilt at {1.0 / env_cfg.sim.dt:g} Hz")
+        return
+    if (float(dt), int(decimation)) != (env_cfg.sim.dt, env_cfg.decimation):
+        print(f"[INFO] physics as the run trained: {1.0 / float(dt):g} Hz, {int(decimation)} steps per policy step")
+    env_cfg.sim.dt, env_cfg.decimation = float(dt), int(decimation)
+    env_cfg.sync_derived()
+
+
+TRAINING_PHYSICS_DT = 0.01  # s: training's physics step, 100 Hz (Max, 2026-12-21)
+POLICY_DT = 0.01  # s: the deployed controller's step
+
+
+def physics_rate_error(dt: float, decimation: int, overrides: list[str]) -> str | None:
+    """Why train.py refuses a training run's physics rate, or None: a physics step other than 100 Hz's that the command
+    line does not ask for (env.sim.dt=...: a changed default, a variant's), or a policy step other than 100 Hz's that it
+    does not ask for (env.decimation=...: env.sim.dt=0.002 alone would run the policy at 500 Hz)."""
+    asked = env_override_keys(overrides)
+    if abs(dt - TRAINING_PHYSICS_DT) > 1e-9 and "sim.dt" not in asked:
+        return (f"physics at {1.0 / dt:g} Hz: training runs at {1.0 / TRAINING_PHYSICS_DT:g} Hz. Ask for another rate"
+                f" with env.sim.dt=... env.decimation=...")
+    if abs(dt * decimation - POLICY_DT) > 1e-9 and "decimation" not in asked:
+        return (f"policy at {1.0 / (dt * decimation):g} Hz (sim.dt {dt:g} x decimation {decimation}): it runs at"
+                f" {1.0 / POLICY_DT:g} Hz. Set env.decimation={round(POLICY_DT / dt)} with env.sim.dt={dt:g}")
+    return None
 
 
 def run_imu(env_cfg, run_dir: str) -> None:

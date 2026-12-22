@@ -48,6 +48,7 @@ import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
     cfg_value,
     env_override_keys,
+    physics_rate_error,
     state_checkpoint_for,
 )
 
@@ -172,6 +173,11 @@ def main(env_cfg, agent_cfg: dict):
               f" state_save_every from the agent's checkpoint_interval), which would replace them: {lost}."
               f" Set the fields they follow from instead.", flush=True)
         os._exit(2)  # (a SystemExit here left the process's exit code at 0: the app's shutdown)
+    rate_error = physics_rate_error(env_cfg.sim.dt, env_cfg.decimation, hydra_args)
+    if rate_error:
+        print(f"[ERROR] {rate_error}.", flush=True)
+        os._exit(2)
+    print(f"[INFO] Physics {1.0 / env_cfg.sim.dt:g} Hz, policy {1.0 / (env_cfg.sim.dt * env_cfg.decimation):g} Hz")
     dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
     dump_yaml(os.path.join(log_dir, "params", "agent.yaml"), agent_cfg)
     with open(os.path.join(log_dir, "params", "hydra_overrides.txt"), "w") as f:
