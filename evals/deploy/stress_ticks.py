@@ -3,7 +3,7 @@
     python -m evals.deploy.stress_ticks --export <dir> --out <base> [--conditions ...] [--episodes 8] [--workers 3] [--seed 300]
 
 StressMujoco (evals/deploy/stress_mujoco.py: RoboCasa's joint dynamics, the hip-roll drive, /lowstate's IMU) on the program
-the step skill sends: from standing, MOVES (0.2-0.4 m at 0.22 m/s backward, forward and sideways, and turns at 0.3 rad/s) in
+the step skill sends: after START_S standing (one of the 2026-12-21 e-stops came 4.8 s into a stand), MOVES (0.2-0.4 m at 0.22 m/s backward, forward and sideways, and turns at 0.3 rad/s) in
 a random order, each followed by a stop of STOP_S, with one arm goal held.
 
 An overrun, as lmg_deploy's marl_deploy_node has it (its _tick and tick_timing.is_catch_up): the tick reads the state on
@@ -46,7 +46,7 @@ DIRECTION = {"back": (-0.22, 0, 0), "forward": (0.22, 0, 0), "left": (0, 0.22, 0
              "turn_left": (0, 0, 0.3), "turn_right": (0, 0, -0.3)}
 LENGTH, TURN = (0.2, 0.4), (0.15, 0.45)  # m, rad
 SPELL_S = 0.5
-START_S, STOP_S, ROUNDS, LATE_MS, JITTER_MS = 3.0, 2.5, 2, (0.0, 3.0), (2.0, 5.0)
+START_S, STOP_S, ROUNDS, LATE_MS, JITTER_MS = 8.0, 2.5, 2, (0.0, 3.0), (2.0, 5.0)
 JOINTS = ("ankle_roll", "hip_yaw", "hip_roll")
 
 
