@@ -182,6 +182,8 @@ SPEC: dict[str, str] = {
     'env.command_manager._terms[base_velocity]._walk_cos': "deny: logging: ModalVelocityCommand's per-episode metric sums",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._walk_steps': "deny: logging: ModalVelocityCommand's per-episode metric sums",  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity].after_walk': 'static: constant over envs and time',  # static-constant, 1 dims, torch.bool
+    'env.command_manager._terms[base_velocity].short_move': 'static: constant over envs and time',  # static-constant, 1 dims, torch.bool
+    'env.command_manager._terms[base_velocity].after_short': 'static: constant over envs and time',  # static-constant, 1 dims, torch.bool
     'env.command_manager._terms[base_velocity].command_counter': 'deny: count of resamples; nothing reads it',  # evolving, 1 dims, torch.int64
     'env.command_manager._terms[base_velocity].heading_target': 'static: constant over envs and time',  # static-constant, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity].is_heading_env': 'static: constant over envs and time',  # static-constant, 1 dims, torch.bool
@@ -462,6 +464,11 @@ SPEC: dict[str, str] = {
     'env.command_manager._terms[base_velocity]._pose_sums[stand_yaw]': 'deny: logging: pose-target metric sums',  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._pose_sums[walkstop_n]': 'deny: logging: pose-target metric sums',  # static-constant, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._pose_sums[walkstop_travel]': 'deny: logging: pose-target metric sums',  # static-constant, 1 dims, torch.float32
+    'env.command_manager._terms[base_velocity]._pose_sums[shortstop_n]': 'deny: logging: pose-target metric sums',  # static-constant, 1 dims, torch.float32
+    'env.command_manager._terms[base_velocity]._pose_sums[shortstop_pos]': 'deny: logging: pose-target metric sums',  # static-constant, 1 dims, torch.float32
+    'env.command_manager._terms[base_velocity]._pose_sums[shortstop_yaw]': 'deny: logging: pose-target metric sums',  # static-constant, 1 dims, torch.float32
+    'env.command_manager._terms[base_velocity]._pose_sums[walkstop_pos]': 'deny: logging: pose-target metric sums',  # static-constant, 1 dims, torch.float32
+    'env.command_manager._terms[base_velocity]._pose_sums[walkstop_yaw]': 'deny: logging: pose-target metric sums',  # static-constant, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._pose_sums[heading_n]': 'deny: logging: pose-target metric sums',  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity]._pose_sums[heading_yaw]': 'deny: logging: pose-target metric sums',  # evolving, 1 dims, torch.float32
     'env.command_manager._terms[base_velocity].metrics[error_vel_xy]': "deny: logging: a command term's metrics (logged at reset)",  # evolving, 1 dims, torch.float32

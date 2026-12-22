@@ -93,6 +93,7 @@ ARM_COMMAND = "arm_targets"
 REWARD_SHARE = "reward_share"
 ARMS_KINEMATICS_URDF = str(CL_ASSETS_DIR / "ros_assets" / "h1_2_magpie.urdf")
 ARMS_KINEMATICS_SPHERES = str(CL_ASSETS_DIR / "curobo_assets" / "h1_2_magpie_curobo.yml")
+BODY_SHAPES = str(CL_ASSETS_DIR.parents[1] / "evals" / "mujoco" / "colliders_isaac.json")
 
 # Each agent is charged for the self-contact pairs that include one of its links.
 LEGS_OWN_LINKS = [PELVIS_LINK_NAME] + LOWER_LINK_NAMES
@@ -257,6 +258,7 @@ class MarlCommandsCfg:
         joint_range_margin=ARM_JOINT_RANGE_MARGIN,
         solve_limit_overrides=ARM_SOLVE_LIMIT_OVERRIDES,
         segment_prob=ARM_SEGMENT_PROB,
+        goal_body_shapes=BODY_SHAPES,
         # the pool's reach test from the rest pose and 12 random starts (ArmTargetsCommandCfg's 3 found staging_left
         # from 5 of 64 random starts: the pool under-sampled the hard-to-solve postures the skills hold)
         reach_random_starts=12,
@@ -888,6 +890,14 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     warm_start_deadline_steps: int = 0
     """0: no deadline, the gate alone (the paper's warm start). A gate that passes late or never is fixed in the gate
     (its thresholds here, LocoManipMarlEnv._sport_gate, ModalVelocityCommand.sport_metrics), not by a deadline."""
+    late_parts_delay_steps: int = 0
+    """Env steps after the warm start's end at which the short moves (commands.base_velocity.short_move_prob) start.
+    Training only, as the held goals: an evaluation draws neither."""
+    hold_delay_steps: int = 0
+    hold_max_crouch_gap: float = 0.0
+    """Arm goals are held (commands.arm_targets.hold_prob) from the first step that is this many env steps after the warm
+    start's end with the pelvis, over the goal curriculum's last five windows, on average within this many m of the
+    height the goals that need a crouch need (Curriculum/arm_crouch_gap; 0: not asked), and stay so."""
     # The legs' action_accel penalty holds at action_accel_warm_start_scale (0 by default: any nonzero step-0 floor
     # paired with EMA/delay taxes first steps into a standing local optimum), then ramps linearly to 1 over
     # action_accel_ramp_steps once the warm start ends.

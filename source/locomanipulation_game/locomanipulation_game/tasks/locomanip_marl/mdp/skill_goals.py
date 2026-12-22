@@ -94,6 +94,8 @@ class SkillTargetsCommand(ArmTargetsCommand):
     cfg: SkillTargetsCommandCfg
 
     def __init__(self, cfg: SkillTargetsCommandCfg, env: ManagerBasedEnv):
+        if cfg.hold_prob > 0.0:
+            raise ValueError("SkillTargetsCommand has its own world-fixed goals: hold_prob must be 0")
         super().__init__(cfg, env)
         n, dev = self.num_envs, self.device
         flags2 = lambda: torch.zeros(n, self.num_arms, dtype=torch.bool, device=dev)  # noqa: E731

@@ -544,6 +544,20 @@ class LocoManipMarlEnv(DirectMARLEnv):
             print(f"[INFO] Warm start over at step {self.common_step_counter}{' (deadline)' if not sport else ''}:"
                   f" tracking metrics {metrics or 'none yet'}; the arms' residual and the legs' share ramp in")
         self._warm_start_log["Curriculum/arm_goals_enabled"] = torch.tensor(float(arm.goals_enabled), device=self.device)
+        # the parts that come in late (cfg.late_parts_delay_steps): the short moves with their stops
+        late = arm.goals_enabled and self.common_step_counter - (arm.goals_enabled_at or 0) >= cfg.late_parts_delay_steps
+        self.command_manager.get_term("base_velocity").clean_stops = late and cfg.training
+        if arm.hold is not None:  # last of all: the held arm goals
+            gaps = arm.crouch_gap
+            low = sum(gaps) / len(gaps) if len(gaps) == 5 else float("nan")  # nan (few windows, no low goals): not yet
+            crouches = cfg.hold_max_crouch_gap <= 0.0 or low <= cfg.hold_max_crouch_gap
+            if not arm.hold_on and cfg.training and arm.goals_enabled and crouches:
+                arm.hold_on = self.common_step_counter - (arm.goals_enabled_at or 0) >= cfg.hold_delay_steps
+                if arm.hold_on:
+                    print(f"[INFO] arm goals are held from step {self.common_step_counter} (goal level {arm.level},"
+                          f" pelvis {low:.3f} m above what low goals need)")
+            self._warm_start_log["Curriculum/held_goals"] = torch.tensor(float(arm.hold_on), device=self.device)
+        self._warm_start_log["Curriculum/late_parts"] = torch.tensor(float(late), device=self.device)
         if self.hip_roll_drive is not None:
             self._warm_start_log["Curriculum/hip_roll_rigid_prob"] = torch.tensor(
                 self.hip_roll_rigid_prob if self._drive_ramped else self.cfg.hip_roll_drive.rigid_prob,
