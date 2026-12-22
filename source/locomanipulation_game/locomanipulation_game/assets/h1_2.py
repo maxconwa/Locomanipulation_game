@@ -6,12 +6,15 @@ Gains, stance and command behaviour copy Unitree's sport mode (h1_ai_sport 1.2.0
 """
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import IdealPDActuatorCfg, ImplicitActuatorCfg
 from isaaclab.assets import ArticulationCfg
+from isaaclab.utils import configclass
 
+from .h1_2_colliders import COLLIDER_SETS, add_colliders
 from .h1_2_dynamics import load_armatures
 
 # repo_root/source/locomanipulation_game/locomanipulation_game/assets/h1_2.py
@@ -57,13 +60,9 @@ FINGER_LINK_NAMES = ["lg_left_finger", "lg_right_finger", "rg_left_finger", "rg_
 
 ALL_JOINTS_NAMES = LOWER_JOINT_NAMES + [TORSO_JOINT_NAME] + ARM_JOINT_NAMES
 ALL_LINKS_NAMES = [PELVIS_LINK_NAME] + LOWER_LINK_NAMES + [TORSO_LINK_NAME] + ARM_LINK_NAMES + FINGER_LINK_NAMES
-# Real bodies (they move and have mass) with no collision geometry in the USD.
-NO_COLLIDER_LINK_NAMES = [
-    "left_hip_yaw_link", "right_hip_yaw_link",
-    "left_ankle_pitch_link", "right_ankle_pitch_link",
-    "left_wrist_yaw_link", "right_wrist_yaw_link",
-]
-COLLISION_LINK_NAMES = [n for n in ALL_LINKS_NAMES if n not in NO_COLLIDER_LINK_NAMES]
+# The links that collide, with the colliders "full" (h1_2_colliders.py). With "old" the hip yaw, ankle pitch and wrist yaw
+# links have no shape, and their self-contact sensors read 0.
+COLLISION_LINK_NAMES = list(ALL_LINKS_NAMES)
 # Must stay a pattern: the hinge count depends on the Magpie USD.
 GRIPPER_JOINTS = ["[lr]g_.*_hinge_.*"]
 
@@ -76,7 +75,25 @@ GRIPPER_JOINTS = ["[lr]g_.*_hinge_.*"]
 STANCE_PELVIS_HEIGHT = 0.9798
 # The knee links' horizontal distance in the stance (the same forward kinematics); the feet are as far apart.
 STANCE_KNEE_DISTANCE = 0.326
-_SPAWN_CFG = sim_utils.UsdFileCfg(
+@sim_utils.clone
+def spawn_h1_2(prim_path, cfg, translation=None, orientation=None, **kwargs):
+    """Isaac Lab's spawn_from_usd, with h1_2_colliders' added shapes and excluded pairs if cfg.colliders is "full"."""
+    prim = sim_utils.spawn_from_usd(prim_path, cfg, translation, orientation, **kwargs)
+    if cfg.colliders not in COLLIDER_SETS:
+        raise ValueError(f"colliders {cfg.colliders!r}: one of {COLLIDER_SETS}")
+    if cfg.colliders == "full":
+        add_colliders(prim)
+    return prim
+
+
+@configclass
+class H12UsdFileCfg(sim_utils.UsdFileCfg):
+    func: Callable = spawn_h1_2
+    # set by the env cfg's colliders (LocoManipMarlEnvCfg.sync_derived)
+    colliders: str = "full"
+
+
+_SPAWN_CFG = H12UsdFileCfg(
     usd_path=str(H1_2_MAGPIE_USD),
     activate_contact_sensors=True,
     visual_material=sim_utils.PreviewSurfaceCfg(

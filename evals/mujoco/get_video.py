@@ -46,6 +46,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 import numpy as np  # noqa: E402
 
 from evals.common import conditions, outputs, program, runs  # noqa: E402
+from evals.mujoco import colliders as COL  # noqa: E402
 
 AXIS_RGBA = [np.array(c, np.float32) for c in ([0.95, 0.1, 0.1, 1.0], [0.1, 0.85, 0.1, 1.0], [0.15, 0.3, 1.0, 1.0])]
 CMD_RGBA = np.array([0.1, 0.9, 0.2, 0.9], np.float32)
@@ -94,6 +95,7 @@ def main():
                     help="m: with --upright or --elbows_out, a goal is redrawn until both elbows are at least this far"
                          " out and its joint solution reaches it.")
     ap.add_argument("--out")
+    COL.add_argument(ap)
     a = ap.parse_args()
     if not (a.legs or a.arms):
         ap.error("--legs and/or --arms")

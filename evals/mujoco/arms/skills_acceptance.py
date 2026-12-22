@@ -32,7 +32,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
+from evals.common import conditions as C  # noqa: E402
 from evals.common import outputs  # noqa: E402
+from evals.mujoco import colliders as COL  # noqa: E402
 BAR = {"reactive": 0.91}
 """The bar: residual on, reactive above this, and no falls in the residual-on replays (reactive and holds)."""
 GOALS = outputs.SKILL_GOALS  # GOLEM's skill_goals.npz (evals/common/outputs.py)
@@ -73,7 +75,7 @@ def replay(checkpoint: Path, timing: str, a) -> dict:
 def score(checkpoint: Path, a) -> dict:
     import torch
     row = {"checkpoint": str(checkpoint), "step": step_of(checkpoint), "goals": a.goals, "seq": a.seq, "drive": a.drive,
-           "torch": torch.__version__}
+           "colliders": a.colliders, "torch": torch.__version__}
     for timing in ("reactive", "holds"):
         r = replay(checkpoint, timing, a)
         for residual, (hit, n, falls) in r["rates"].items():
@@ -96,7 +98,7 @@ TAG = ""  # the --replay_args tag (main sets it): rows with replay options go to
 
 
 def stem(drive: str) -> str:
-    return "skills_acceptance" + ("_drive" if drive == "on" else "") + TAG
+    return "skills_acceptance" + ("_drive" if drive == "on" else "") + C.colliders_suffix(COL.selected()) + TAG
 
 
 def write(run_dir: Path, row: dict):
@@ -148,6 +150,7 @@ def main():
                    help="Extra get_skill_replay options, e.g. '--posture_hold_mm 5' (evaluation-only guards).")
     p.add_argument("--drive", default="off", choices=["on", "off"],
                    help="on: the replay with the robot's hip-roll drive model (its own files); off: rigid joints.")
+    COL.add_argument(p)
     a = p.parse_args()
     outputs.need(a.goals, "GOLEM's skill goals (--goals)")
     global TAG

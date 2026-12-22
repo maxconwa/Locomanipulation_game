@@ -95,6 +95,18 @@ def add_obs_delay_argument(p):
                         " drive's walking fit wants about 4-6 ms with the drive's 4 ms target delay). Default 0: none.")
 
 
+def colliders_condition(colliders: str) -> dict:
+    """The conditions entry of the robot's colliders: {"colliders": "full"} when every link collides
+    (assets/h1_2_colliders.py), nothing with each simulator's "old" ones (so the results from before 2026-12-22 keep
+    their conditions)."""
+    return {} if colliders == "old" else {"colliders": colliders}
+
+
+def colliders_suffix(colliders: str) -> str:
+    """The MuJoCo evals' file-name suffix: _full, nothing with the "old" colliders (the files from before 2026-12-22)."""
+    return "" if colliders == "old" else f"_{colliders}"
+
+
 def reward_share_suffix(share: dict | None) -> str:
     """The file-name suffix of a pinned reward share: _share<v> when both are equal, else _share<L>-<A> (legs-arms)."""
     if share is None:

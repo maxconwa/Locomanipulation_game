@@ -42,6 +42,7 @@ import numpy as np
 import torch
 
 from . import common as C
+from .colliders import robot_spec
 from .drive import SeriesDrive
 
 LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint", "left_knee_joint",
@@ -106,7 +107,7 @@ def with_pelvis_weld(spec: mujoco.MjSpec) -> mujoco.MjSpec:
 
 def pinned_model(assets: Path = C.DEFAULT_ASSETS) -> mujoco.MjModel:
     """The CL_Assets MJCF compiled with the pelvis weld, for MarlMujoco(pinned=True)."""
-    return with_pelvis_weld(mujoco.MjSpec.from_file(str(mjcf_path(assets)))).compile()
+    return with_pelvis_weld(robot_spec(assets)).compile()
 
 
 def urdf_limits(urdf: Path) -> dict[str, tuple[float, float]]:
@@ -250,7 +251,8 @@ class MarlMujoco:
                  measured_limits: bool = True,
                  measured_dynamics: bool = True,
                  contact_model: str = "default"):
-        # model: the CL_Assets MJCF compiled with changes that leave the robot's joints untouched; default as it is.
+        # model: the CL_Assets MJCF compiled with changes that leave the robot's joints untouched; default: with the
+        # process's colliders (colliders.robot_spec).
         # pinned: the pelvis held still where each reset leaves it, upright (LocoManip-ArmsOnly-v0's fix_root_link), by
         # a weld (with_pelvis_weld; a model passed in needs it, pinned_model).
         # actors without "legs": no legs policy, the legs held at their default pose; without "arms": the arms' residual
@@ -265,7 +267,7 @@ class MarlMujoco:
         self.pinned, self._pin = pinned, None
         self.arms_hold_zero = arms_hold_zero
         if model is None:
-            model = pinned_model(assets) if pinned else mujoco.MjModel.from_xml_path(str(mjcf_path(assets)))
+            model = pinned_model(assets) if pinned else robot_spec(assets).compile()
         self.m = model
         self._pin_eq = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EQUALITY, PIN_WELD)
         if pinned and self._pin_eq < 0:

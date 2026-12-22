@@ -46,6 +46,7 @@ from evals.common import arms_scorecard as A  # noqa: E402
 from evals.common import conditions as C  # noqa: E402
 from evals.common import outputs, runs, scorecard  # noqa: E402
 from evals.common.scorecard import Row  # noqa: E402
+from evals.mujoco import colliders as COL  # noqa: E402
 
 D = C.DEFAULTS[("mujoco", "arms")]
 END_S = A.REACH_HOLD_S   # s: the pelvis height is the mean over the goal's last END_S
@@ -238,6 +239,7 @@ def out_base(checkpoint: str, a) -> str:
         tail = f"_with_{runs.short(runs.run_dir_of(a.legs_checkpoint))}_{runs.step_of(a.legs_checkpoint)}"
     if a.plant != "isaac":
         tail += f"_{a.plant}"
+    tail += C.colliders_suffix(a.colliders)
     return str(outputs.base(runs.name(runs.run_dir_of(checkpoint)), "mujoco", "arms", "crouch", runs.step_of(checkpoint), tail))
 
 
@@ -278,7 +280,8 @@ def score_one(a, checkpoint: str) -> int:
                          "reached": (rec[..., 5] > 0.5).ravel().tolist(), "fell": (rec[..., 6] > 0.5).ravel().tolist()},
                **C.stamp("mujoco", "arms", test="crouch", standing="riding", num_envs=a.num_envs, repeats=a.repeats, goal_s=a.goal_s,
                          drops=drops, seed=a.seed, plant=a.plant, actions="mean", legs="policy",
-                         wrist_up_cone_deg=R.wrist_up_cone(settings), **R.reward_share_condition(share)))
+                         wrist_up_cone_deg=R.wrist_up_cone(settings), **R.reward_share_condition(share),
+                         **C.colliders_condition(a.colliders)))
     scorecard.write(base, res, rows(res), header(res))
     print(open(base + ".md").read())
     print(f"[evals] wrote {base}.json / .md")
@@ -300,6 +303,7 @@ def main():
     p.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
     p.add_argument("--force", action="store_true")
     p.add_argument("--out")
+    COL.add_argument(p)
     a = p.parse_args()
     if a.run:
         from evals.common import dispatch

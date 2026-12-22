@@ -40,6 +40,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 from evals.common import conditions as C  # noqa: E402
 from evals.common import legs_scorecard as L  # noqa: E402
 from evals.common import outputs, runs, scorecard  # noqa: E402
+from evals.mujoco import colliders as COL  # noqa: E402
 
 D = C.DEFAULTS[("mujoco", "legs")]
 GOAL_EVERY_S = 5.0
@@ -112,6 +113,7 @@ def out_base(checkpoint, a) -> str:
         arms = checkpoint if a.arms_checkpoint == "same" else a.arms_checkpoint
         suffix += f"_with_{runs.short(runs.run_dir_of(arms))}_{runs.step_of(arms)}"
     suffix += C.reward_share_suffix(a.reward_share) + C.drive_suffix(a.drive) + C.obs_delay_suffix(a.obs_delay_ms)
+    suffix += C.colliders_suffix(a.colliders)
     return str(outputs.base(runs.name(run_dir), "mujoco", "legs", "scorecard", runs.step_of(checkpoint), suffix))
 
 
@@ -168,7 +170,7 @@ def score_one(a, checkpoint: str | None):
                          actions="mean", arms="policy" if arms_export else "zero",
                          **({"commands": "training"} if a.training_commands else {}),
                          **({"wrist_up_cone_deg": R.wrist_up_cone(settings)} if arms_export else {}),
-                         **R.reward_share_condition(share), **C.drive_condition(a.drive),
+                         **R.reward_share_condition(share), **C.drive_condition(a.drive), **C.colliders_condition(a.colliders),
                          **C.obs_delay_condition(a.obs_delay_ms)))
     scorecard.write(base, out, L.rows(out), L.header(out), L.footer(out))
     print(open(base + ".md").read())
@@ -198,6 +200,7 @@ def main():
     p.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
     p.add_argument("--force", action="store_true")
     p.add_argument("--out")
+    COL.add_argument(p)
     a = p.parse_args()
     if a.run:
         from evals.common import dispatch

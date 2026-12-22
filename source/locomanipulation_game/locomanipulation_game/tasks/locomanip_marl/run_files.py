@@ -97,6 +97,7 @@ def evaluation_cfgs(env_cfg, agent_cfg: dict, checkpoint: str, run_dir: str):
     env_cfg.log_dir = run_dir
     env_cfg.training = False
     run_physics_rate(env_cfg, run_dir)
+    run_colliders(env_cfg, run_dir)
     run_imu(env_cfg, run_dir)
     run_joint_vel_lowpass(env_cfg, run_dir)
     run_leg_action_lowpass(env_cfg, run_dir)
@@ -146,6 +147,23 @@ def run_physics_rate(env_cfg, run_dir: str) -> None:
     if (float(dt), int(decimation)) != (env_cfg.sim.dt, env_cfg.decimation):
         print(f"[INFO] physics as the run trained: {1.0 / float(dt):g} Hz, {int(decimation)} steps per policy step")
     env_cfg.sim.dt, env_cfg.decimation = float(dt), int(decimation)
+    env_cfg.sync_derived()
+
+
+def trained_colliders(run_dir: str) -> str:
+    """The colliders the run trained with (<run>/params/env.yaml colliders; the runs from before 2026-12-22 have no such
+    key and had the "old" ones)."""
+    return str((read_run_env(run_dir) or {}).get("colliders") or "old")
+
+
+def run_colliders(env_cfg, run_dir: str) -> None:
+    """Give env_cfg the colliders the run trained with. An env.colliders on the command line stays."""
+    import sys
+
+    if "colliders" in env_override_keys(sys.argv[1:]):
+        return
+    env_cfg.colliders = trained_colliders(run_dir)
+    print(f"[INFO] colliders as the run trained: {env_cfg.colliders}")
     env_cfg.sync_derived()
 
 

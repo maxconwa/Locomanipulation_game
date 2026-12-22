@@ -74,11 +74,12 @@ import torch
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
+from evals.mujoco import colliders as COL  # noqa: E402
 from evals.mujoco.common import load_deploy_cfg  # noqa: E402
 from evals.mujoco.drive import load_params as drive_params  # noqa: E402
 from evals.mujoco.policy import Recurrent  # noqa: E402
 from evals.mujoco.sim import (  # noqa: E402
-    ALL_NAMES, HL, ROBOT_JOINT_VEL_LOWPASS, MarlMujoco, imu_bias_ranges, mjcf_path, qrot)
+    ALL_NAMES, HL, ROBOT_JOINT_VEL_LOWPASS, MarlMujoco, imu_bias_ranges, qrot)
 
 # the conditions; hw: the measured hardware effects together, its velocity lag the drivers' 21 Hz low-pass on the hips,
 # knees and torso
@@ -257,7 +258,7 @@ class StressMujoco(MarlMujoco):
     heavier torso, and the gantry (held, then lowered onto the feet)."""
 
     def __init__(self, actors, f: dict, deploy: dict, physics: str, rng: np.random.Generator):
-        model = mujoco.MjModel.from_xml_path(str(mjcf_path()))
+        model = COL.robot_spec().compile()
         torso = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
         model.body_mass[torso] += f["torso_kg"]
         super().__init__(actors, deploy, physics=physics, model=model,
@@ -653,6 +654,7 @@ def main():
     parser.add_argument("--safety_config", default=SAFETY_CONFIG,
                         help="golem_safety's H1-2 config whose e-stop every job checks (module docstring)")
     parser.add_argument("--golem", default=str(GOLEM), help="GOLEM's checkout (golem_safety's profile and configs)")
+    COL.add_argument(parser)
     args = parser.parse_args()
     drive = args.drive == "on"
     _SAFETY.update(config=args.safety_config, golem=Path(args.golem))
@@ -741,7 +743,7 @@ def main():
                 }
     out.mkdir(parents=True, exist_ok=True)
     json.dump({"label": args.label, "export": os.path.abspath(args.export), "seeds": args.seeds,
-               "seconds": args.seconds, "drive": args.drive, "estop_limits": ESTOP_LIMITS,
+               "seconds": args.seconds, "drive": args.drive, "colliders": args.colliders, "estop_limits": ESTOP_LIMITS,
                "safety_config": safety["config"], "golem": str(_SAFETY["golem"]),
                "estop_velocity_limits": dict(zip(ALL_NAMES, safety["velocity"].tolist())),
                "estop_torque_limits": dict(zip(ALL_NAMES, safety["torque"].tolist())), "cells": cells,

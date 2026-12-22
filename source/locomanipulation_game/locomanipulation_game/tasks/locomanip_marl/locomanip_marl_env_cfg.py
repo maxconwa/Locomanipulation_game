@@ -961,6 +961,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     joint_friction_scale_range: tuple[float, float] | None = JOINT_FRICTION_SCALE_RANGE
     """Each env's and joint's Coulomb & viscous friction x U(this), drawn independently at startup; None: nominal."""
     gait_period: float = 0.7
+    # "full": every link collides (assets/h1_2_colliders.py), for all training (Max, 2026-12-22). "old": the USD's own
+    # colliders; a run from before then is rebuilt with them (run_files.run_colliders)
+    colliders: str = "full"
     """s per full stride of the gait clock (mdp.leg_phase); the gait-cycle means of the tracking terms, sport_gait
     and the velocity command's metrics span one."""
     zero_cmd_eps: float = 0.03
@@ -982,6 +985,7 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
         self.commands.arm_targets.solve_clip = envelope
         # the hip rolls in their own series-elastic actuator group (written to the cfg so params/env.yaml records it)
         robot = self.scene.robot
+        robot.spawn.colliders = self.colliders
         if self.hip_roll_drive.enabled:
             robot.actuators = with_hip_roll_drive(robot.actuators, self.hip_roll_drive, self.sim.dt)
         else:  # a variant that enables it, overridden off, gets the legs' group back

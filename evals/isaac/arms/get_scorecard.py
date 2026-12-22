@@ -302,7 +302,7 @@ def main(env_cfg, agent_cfg: dict):
                   actions="zero" if args_cli.ik_only else "sampled" if args_cli.stochastic else "mean",
                   legs="policy" if coupled else "pinned",
                   **({"level": args_cli.level, "walk": "training", "standing": "riding"} if coupled else {}),
-                  extra_overrides=hydra_args, **E.reward_share_condition(args_cli.reward_share)))
+                  extra_overrides=hydra_args, **C.colliders_condition(env_cfg.colliders), **E.reward_share_condition(args_cli.reward_share)))
     env.close()
     ref_path = out_base(checkpoint, argparse.Namespace(**{**vars(args_cli), "ik_only": True, "stochastic": False})) + ".json"
     ref = reference_for(res, ref_path)

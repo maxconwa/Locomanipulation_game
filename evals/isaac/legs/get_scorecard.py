@@ -254,7 +254,7 @@ def main(env_cfg, agent_cfg: dict):
                   actions="sampled" if args_cli.stochastic else "mean",
                   arms=("policy" if coupled else "zero"), extra_overrides=hydra_args,
                   **({"commands": "training"} if args_cli.training_commands else {}),
-                  **E.reward_share_condition(args_cli.reward_share)))
+                  **C.colliders_condition(env_cfg.colliders), **E.reward_share_condition(args_cli.reward_share)))
     rows = L.rows(res)
     scorecard.write(OUT, res, rows, L.header(res), L.footer(res))
     print(open(OUT + ".md").read())

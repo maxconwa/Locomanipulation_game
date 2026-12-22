@@ -38,6 +38,7 @@ import yaml
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))  # the repo root
 from evals.common import conditions, outputs, runs  # noqa: E402
+from evals.mujoco import colliders as COL  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -188,6 +189,7 @@ def main():
     ap.add_argument("--imu_calibration_file", default=None,
                     help="The robot's torso-IMU calibration for the GOLEM run (default: GOLEM's"
                          " lmg_deploy/config/imu_calibration.yaml, as the node reads it).")
+    COL.add_argument(ap)
     a = ap.parse_args()
     if not (a.checkpoint or a.export):
         ap.error("--checkpoint or --export")
@@ -227,7 +229,7 @@ def main():
     report = {"verdict": verdict, "checkpoint": a.checkpoint, "export": str(export),
               "time": datetime.datetime.now().isoformat(timespec="seconds"), "code_commit": conditions.commit(),
               "golem": f"{golem_branch} {golem_commit}", "skipped": [c for c in CHECKS if c not in selected],
-              "checks": results, "gate": g, "stress_drive": a.drive}
+              "checks": results, "gate": g, "stress_drive": a.drive, "mujoco_colliders": a.colliders}
     json.dump(report, open(d / "report.json", "w"), indent=1, default=str)
     lines = [f"# Deploy gate: {verdict}", "", f"Export `{export}`" + (f", checkpoint `{a.checkpoint}`" if a.checkpoint else ""),
              f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; stress hip-roll drive {a.drive}.",

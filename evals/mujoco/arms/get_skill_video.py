@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 import numpy as np  # noqa: E402
 
 from evals.common import outputs  # noqa: E402
+from evals.mujoco import colliders as COL  # noqa: E402
 
 GOALS = outputs.SKILL_GOALS  # GOLEM's skill_goals.npz (evals/common/outputs.py)
 TILE_W, TILE_H = 960, 540
@@ -64,6 +65,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max_goals", type=int, default=0, help="Only the first N goals (0: all).")
     ap.add_argument("--out", required=True)
+    COL.add_argument(ap)
     a = ap.parse_args()
     outputs.need(a.goals, "GOLEM's skill goals (--goals)")
 

@@ -56,6 +56,7 @@ from evals.common import arms_scorecard as A  # noqa: E402
 from evals.common import conditions as C  # noqa: E402
 from evals.common import legs_scorecard as L  # noqa: E402
 from evals.common import outputs, runs, scorecard  # noqa: E402
+from evals.mujoco import colliders as COL  # noqa: E402
 
 D = C.DEFAULTS[("mujoco", "arms")]
 LEVEL = 10  # the goal curriculum's last level: the standing goals' height offsets over its full range
@@ -138,7 +139,8 @@ def conditions_suffix(checkpoint: str, a) -> str:
         if a.level != LEVEL:
             suffix += f"_level{a.level}"
     return (suffix + ("_stands" if a.legs_checkpoint and a.walk_stands else "") + C.reward_share_suffix(a.reward_share)
-            + C.drive_suffix(a.drive) + C.obs_delay_suffix(a.obs_delay_ms))
+            + C.drive_suffix(a.drive) + C.obs_delay_suffix(a.obs_delay_ms)
+            + C.colliders_suffix(a.colliders))
 
 
 def out_base(checkpoint, a) -> str:
@@ -222,7 +224,7 @@ def score_one(a, checkpoint: str):
                          **({"level": a.level, "walk": "training_with_stands" if a.walk_stands else "training",
                              "standing": "riding"} if coupled else {}),
                          wrist_up_cone_deg=R.wrist_up_cone(settings), **R.reward_share_condition(share),
-                         **C.drive_condition(a.drive), **C.obs_delay_condition(a.obs_delay_ms)))
+                         **C.drive_condition(a.drive), **C.colliders_condition(a.colliders), **C.obs_delay_condition(a.obs_delay_ms)))
     ref_path = out_base(checkpoint, argparse.Namespace(**{**vars(a), "ik_only": True})) + ".json"
     ref = reference_for(res, ref_path)
     res["reference"] = ref_path if ref else None
@@ -255,6 +257,7 @@ def main():
     p.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
     p.add_argument("--force", action="store_true")
     p.add_argument("--out")
+    COL.add_argument(p)
     a = p.parse_args()
     if a.run:
         from evals.common import dispatch

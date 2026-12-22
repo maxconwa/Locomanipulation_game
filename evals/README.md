@@ -225,6 +225,18 @@ its approach axis (`--upright`), the elbows-out IK branch and an outward push in
 (`--elbows_out`, m), goals redrawn until reachable with both elbows `--min_elbow` out; `--upright 0 --elbows_out 0`
 draws training's goals as they are. Writes `video_<N>[_natural].mp4` and `video_<N>[_natural]_small.mp4`.
 
+## The robot's colliders (`--colliders`)
+
+Every link collides in training and in the evals (`full`, since 2026-12-22). The shapes training adds to the USD's own and
+the link pairs that never collide, each with its reason, are in `assets/h1_2_colliders.py`; `evals/mujoco/colliders.py` puts
+the same on the MJCF, whose feet stay as they were. `full` no longer counts a contact of the torso and a shoulder roll: their
+hulls overlap where the meshes do not (closest about 3 mm).
+
+`old` is each simulator's own model from before. The Isaac evals rebuild a run with the colliders it trained with (a run
+without the setting: `old`; `env.colliders=...` overrides it). The MuJoCo evals take `--colliders full` (default) or `old`;
+`full` is in the conditions and the file name (`_full`), `old` adds nothing, so earlier results keep their hash and file.
+The paper's evals (`evals/paper/run.py`) use `old`. Checks: `evals/common/test_colliders.py`.
+
 ## The hip-roll drive model (`--drive on`)
 
 GOLEM's RoboCasa sim models the robot's hip rolls as series-elastic drives by default (`golem_robocasa/h12_drive.py`);

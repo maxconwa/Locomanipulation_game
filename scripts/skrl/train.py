@@ -50,6 +50,7 @@ from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
     env_override_keys,
     physics_rate_error,
     state_checkpoint_for,
+    trained_colliders,
 )
 
 
@@ -187,6 +188,10 @@ def main(env_cfg, agent_cfg: dict):
     env_cfg.log_dir = log_dir
     if args_cli.checkpoint:
         env_cfg.state_checkpoint_path = state_checkpoint_for(args_cli.checkpoint)
+        source_run = os.path.dirname(os.path.dirname(os.path.abspath(args_cli.checkpoint)))
+        if env_cfg.colliders != trained_colliders(source_run):
+            print(f"[WARNING] colliders {env_cfg.colliders!r} here, but {source_run} trained with"
+                  f" {trained_colliders(source_run)!r}: the contacts change at the resume (env.colliders=... sets it)")
 
     env = SkrlVecEnvWrapper(gym.make(args_cli.task, cfg=env_cfg))
     runner = MarlRunner(env, agent_cfg)

@@ -115,6 +115,7 @@ import numpy as np
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
 from evals.common import conditions as C  # noqa: E402
 from evals.common import outputs, runs  # noqa: E402
+from evals.mujoco import colliders as COL  # noqa: E402
 
 TABLE_Z = 0.85          # m: the table top above the floor
 OBJECT_GRASP_Z = 0.04   # m: the pinch point above the table top at the grasp (a ~8 cm object held at mid height)
@@ -652,6 +653,7 @@ def main():
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
     p.add_argument("--out")
+    COL.add_argument(p)
     a = p.parse_args()
 
     from evals.mujoco.policy import combined_settings, export_for
@@ -703,7 +705,7 @@ def main():
     tag += "" if a.posture_torso_rate is None else f"_torsorate{a.posture_torso_rate:g}"
     tag += "" if a.draw_torso_gate_deg is None else f"_drawgate{a.draw_torso_gate_deg:g}deg{a.draw_torso_gate_mm:g}mm"
     tag += "" if a.torso_solve_cap_deg is None else f"_torsocap{a.torso_solve_cap_deg:g}"
-    tag += C.drive_suffix(a.drive)
+    tag += C.drive_suffix(a.drive) + C.colliders_suffix(a.colliders)
     tag += "".join(f"_int{k.replace('_s', '')}{v:g}" for k, v in integral_override.items())
     base = a.out or str(outputs.base(runs.name(run_dir), "mujoco", "arms", "skill_replay", runs.step_of(checkpoint),
                                      tag + ("" if a.plant == "robocasa" else f"_{a.plant}")
@@ -716,7 +718,7 @@ def main():
            "solve_margin": a.solve_margin, "integral": settings["arm_ik"]["integral"],
            "draw_from_last": bool(settings["arm_ik"]["solve"].get("draw_from_last", False)),
            "gravity_scale": float(settings["arm_ik"].get("gravity_scale", 1.0)), "drive": a.drive,
-           "posture_hold_mm": a.posture_hold_mm, "posture_torso_rate": a.posture_torso_rate,
+           "colliders": a.colliders, "posture_hold_mm": a.posture_hold_mm, "posture_torso_rate": a.posture_torso_rate,
            "draw_torso_gate_deg": a.draw_torso_gate_deg, "draw_torso_gate_mm": a.draw_torso_gate_mm,
            "torso_solve_cap_deg": a.torso_solve_cap_deg,
            "reach_criteria": {c: {"pos_m": m, "rot_rad": r, "settle_s": REACH_SETTLE_S}

@@ -48,6 +48,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
 from evals.common import outputs  # noqa: E402
+from evals.mujoco import colliders as COL  # noqa: E402
 
 SETTLE_S = 3.0
 STAND_S = 10.0
@@ -328,6 +329,7 @@ def main():
                    help="real: the grippers' gravity compensation off (the MJCF's: 1, weightless)")
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--out", required=True, help="Output base: <out>.json and <out>.md")
+    COL.add_argument(p)
     a = p.parse_args()
     outputs.need(a.goals, "GOLEM's skill goals (--goals)")
     if any(m.startswith("blank") for m in a.arms.split(",")):
@@ -343,7 +345,7 @@ def main():
           f" drive {a.drive}, obs delay {a.obs_delay_ms:g} ms, arms {a.arms}, goals {a.goals} ({a.seq}: {len(runs)} runs)", flush=True)
     with Pool(a.workers) as pool:
         rows = pool.map(job, specs)
-    conditions = {"plant": a.plant, "drive": a.drive, "obs_delay_ms": a.obs_delay_ms, "cone": a.cone,
+    conditions = {"plant": a.plant, "drive": a.drive, "colliders": a.colliders, "obs_delay_ms": a.obs_delay_ms, "cone": a.cone,
                   "joint_dynamics": a.joint_dynamics, "gripper_weight": a.gripper_weight,
                   "impratio": a.impratio, "floor_friction": a.floor_friction, "seconds": a.seconds, "settle_s": SETTLE_S,
                   "window_s": WINDOW_S, "goals": a.goals, "seq": a.seq, "seed": a.seed}
