@@ -77,6 +77,9 @@ def main() -> int:
     root[1, 3:7] = quat_from_euler_xyz(torch.tensor([0.0], device=dev), torch.tensor([-math.pi / 2], device=dev),
                                        torch.tensor([0.0], device=dev))[0]
     root[1, 2] = base.scene.env_origins[1, 2] + BLOCK[2] + 0.15
+    block = base.scene["block"].data.default_root_state[:, :7].clone()
+    block[:, :3] += base.scene.env_origins  # the terrain's origins, not the ones the scene spawned it at
+    base.scene["block"].write_root_pose_to_sim(block)
     default = robot.data.default_joint_pos.clone()
     target = default.clone()
     target[0, upper_ids] = upper_q[0].to(target.dtype)  # env 0's arms driven to the look posture by the PD
