@@ -90,3 +90,12 @@ def test_points_under_the_soles():
         v = m.mesh_vert[m.mesh_vertadr[k]:m.mesh_vertadr[k] + m.mesh_vertnum[k]] @ d.geom_xmat[mesh].reshape(3, 3).T + d.geom_xpos[mesh]
         low = [d.geom_xpos[g][2] - m.geom_size[g][0] for g in foot if m.geom(g).name.startswith(f"sole_{side}")]
         assert abs(min(low) - v[:, 2].min()) < 2e-4
+
+
+def test_only_the_motors_have_armature():
+    from locomanipulation_mjx import actuation
+    cfg = config.load(100)
+    m = model.training_spec(cfg).compile()
+    joints = [m.joint(j).name for j in range(1, m.njnt)]
+    assert (m.dof_armature[:6] == 0).all()  # the free pelvis: PhysX adds none
+    assert np.allclose(m.dof_armature[6:], actuation.nominal(cfg, joints)["armature"])

@@ -96,6 +96,9 @@ def training_spec(cfg: dict, colliders: str = "isaac", soles: str = "mesh") -> m
         if "hinge" in j.name:
             s.delete(j)
     joints = [j for j in s.joints if j.type != mujoco.mjtJoint.mjJNT_FREE]
+    for j in s.joints:
+        if j.type == mujoco.mjtJoint.mjJNT_FREE:
+            j.armature = 0.0  # the MJCF's default 0.1 sits on the pelvis too, 0.1 kg m^2 PhysX doesn't have: it slowed the torso and hip yaws
     names, stops = [j.name for j in joints], asset("h1_2_limits").load_stops()
     motors = nominal(cfg, names)
     for j, a in zip(joints, motors["armature"]):
