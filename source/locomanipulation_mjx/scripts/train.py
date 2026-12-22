@@ -64,33 +64,48 @@ s, memory = learner.init(jax.random.fold_in(key, 2)), learner.memory()
 cut = {"legs": slice(0, 12), "arms": slice(12, 27)}
 
 
-def iteration(S, s, memory, obs, lam, key):
-    """One rollout and the update from it."""
-    first = memory
+def act_and_step(S, s, memory, obs, lam, key, roll, t):
+    """One env step, its record written into row t of the rollout."""
+    act, new = learner.act(s, obs, memory, key)
+    S, out = env._step(S, act["action"], act["mean"])
+    over = out["terminated"] | out["timeout"]
+    row = {"obs": obs, "action": {a: act["action"][:, cut[a]] for a in AGENTS}, "log_prob": act["log_prob"], "value": act["value"],
+           "streams": learner.streams(s, out, out["obs"]["critic"]), "lambda": out["lambda"],
+           "terminated": out["terminated"].astype(jp.float32), "truncated": out["timeout"].astype(jp.float32), "log": out["log"]}
+    if roll is None:  # only the shapes are asked for
+        return row
+    roll = jax.tree.map(lambda whole, x: whole.at[t].set(x), roll, row)
+    return S, jax.tree.map(lambda x: x * ~over[:, None], new), out["obs"], out["lambda_next"], roll
 
-    def step(carry, k):
-        S, memory, obs, lam = carry
-        act, new = learner.act(s, obs, memory, k)
-        S, out = env._step(S, act["action"], act["mean"])
-        over = out["terminated"] | out["timeout"]
-        memory = jax.tree.map(lambda x: x * ~over[:, None], new)
-        row = {"obs": obs, "action": {a: act["action"][:, cut[a]] for a in AGENTS}, "log_prob": act["log_prob"], "value": act["value"],
-               "streams": learner.streams(s, out, out["obs"]["critic"]), "lambda": out["lambda"],
-               "terminated": out["terminated"].astype(jp.float32), "truncated": out["timeout"].astype(jp.float32)}
-        return (S, memory, out["obs"], out["lambda_next"]), (row, out["log"])
-    (S, memory, obs, lam), (roll, log) = jax.lax.scan(step, (S, memory, obs, lam), jax.random.split(key, rollout))
-    s, learned = learner.update(s, {**roll, "memory": first}, obs["critic"], lam, ~S["warm"]["enabled"])
+
+def learn(s, roll, first, obs, lam, warm):
+    """The update, and the rollout's log in means and peaks."""
+    log = dict(roll["log"])
+    s, learned = learner.update(s, {**{k: v for k, v in roll.items() if k != "log"}, "memory": first}, obs["critic"], lam, warm)
     counts, sums = log.pop("foot_force_counts").sum(0), {k: log.pop(k) for k in ("ended", "episode_s", "episode_return")}
     ended = jp.maximum(sums["ended"].sum(), 1)
     peaks = {k: log[k].max() for k in ("waiting", "waiting_max_s", "rows_max", "foot_force_max")}
     mean = jax.tree.map(lambda x: x.astype(jp.float32).mean(0), log)
     last = jax.tree.map(lambda x: x[-1], {k: log[k] for k in ("sport", "stage", "level", "enabled", "ramp")})
-    return S, s, memory, obs, lam, {**mean, **last, "peaks": peaks, "counts": counts, "ended": sums["ended"].sum(), "episode_s": (sums["episode_s"] * sums["ended"]).sum() / ended,
-                                    "episode_return": (sums["episode_return"] * sums["ended"][:, None]).sum(0) / ended, "learned": learned,
-                                    "finite": jp.isfinite(obs["critic"]).all() & jp.isfinite(s["legs"]["params"]["policy"]["log_std"]).all()}
+    return s, {**mean, **last, "peaks": peaks, "counts": counts, "ended": sums["ended"].sum(), "episode_s": (sums["episode_s"] * sums["ended"]).sum() / ended,
+               "episode_return": (sums["episode_return"] * sums["ended"][:, None]).sum(0) / ended, "learned": learned,
+               "finite": jp.isfinite(obs["critic"]).all() & jp.isfinite(s["legs"]["params"]["policy"]["log_std"]).all()}
 
 
-iteration = jax.jit(iteration, donate_argnums=(0, 1, 2, 3, 4))
+# One compiled step called 48 times, not one compiled loop: the env inside a lax.scan of 48 had not finished compiling after
+# 9 minutes (2 CPU cores; the step alone takes about one). The loop costs a dispatch a step.
+shape = jax.eval_shape(lambda *x: act_and_step(*x, None, 0), S, s, memory, obs, lam, key)
+roll = jax.tree.map(lambda x: jp.zeros((rollout, *x.shape), x.dtype), shape)
+act_and_step, learn = env.jit(act_and_step, donate=(0, 6)), jax.jit(learn, donate_argnums=0)
+
+
+def iteration(S, s, memory, obs, lam, key, roll):
+    """One rollout and the update from it."""
+    first = memory
+    for t, k in enumerate(jax.random.split(key, rollout)):
+        S, memory, obs, lam, roll = act_and_step(S, s, memory, obs, lam, k, roll, t)
+    s, log = learn(s, roll, first, obs, lam, ~S["warm"]["enabled"])
+    return S, s, memory, obs, lam, log, roll
 
 
 def percentile(counts, q):
@@ -115,7 +130,7 @@ print(f"[TRAIN] {run}\n[TRAIN] {steps} steps x {a.envs} envs, observations {size
 began, saved, enabled = time.time(), 0, False
 for it in range(-(-steps // rollout)):
     t = time.time()
-    S, s, memory, obs, lam, log = iteration(S, s, memory, obs, lam, jax.random.fold_in(key, 100 + it))
+    S, s, memory, obs, lam, log, roll = iteration(S, s, memory, obs, lam, jax.random.fold_in(key, 100 + it), roll)
     log = jax.device_get(log)
     ms, at = 1e3 * (time.time() - t) / rollout, (it + 1) * rollout
     if it == 0:

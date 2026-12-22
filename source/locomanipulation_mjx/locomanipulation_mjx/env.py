@@ -90,7 +90,28 @@ class Env:
         self.torso, self.pelvis = frames.index("torso_link"), frames.index("pelvis")
         self.push_bodies = [m.body(w).id for w in rewards.WRISTS]
         self.vstep = jax.vmap(mjx.step, in_axes=(self.axes, 0))
-        self.step = jax.jit(self._step, donate_argnums=0)
+        self.step = self.jit(self._step, donate=(0,))
+
+    # ------------------------------------------------------------ the large tables as inputs of the compiled functions
+
+    def tables(self):
+        """The per-env model fields, the goal pool: megabytes that would otherwise be written into every program."""
+        return {"mx": self.mx, "com": self.com, "weight": self.start.weight, "pool": self.goals.pool}
+
+    def _use(self, t):
+        self.mx, self.com, self.start.weight, self.goals.pool = t["mx"], t["com"], t["weight"], t["pool"]
+
+    def jit(self, f, donate=()):
+        """jax.jit(f) for an f that uses the env, its tables passed in at every call."""
+        def run(tables, *args):
+            mine = self.tables()
+            self._use(tables)
+            try:
+                return f(*args)
+            finally:
+                self._use(mine)
+        compiled = jax.jit(run, donate_argnums=tuple(i + 1 for i in donate))
+        return lambda *args: compiled(self.tables(), *args)
 
     # ------------------------------------------------------------ schedules (the warm start)
 
@@ -148,7 +169,6 @@ class Env:
         n, k = self.n, jax.random.split(key, 6)
         cfg, u = self.cfg["hip_roll_drive"], lambda i, r: jax.random.uniform(k[i], (n, 2), minval=r[0], maxval=r[1])  # noqa: E731
 
-        @jax.jit
         def first(k):
             w = {"step": jp.zeros((), jp.int32), "enabled": jp.zeros((), bool), "enabled_at": jp.zeros((), jp.int32), "streak": jp.zeros((), jp.int32),
                  "sport": {x: jp.full((), jp.nan, jp.float32) for x in ("lin_err", "ang_err", "cos", "speed_ratio", "turn_ratio", "turn_sense")}}
@@ -159,18 +179,18 @@ class Env:
             return {"data": data, "env": e, "velocity": velocity, "goals": self.goals.init(n), "warm": w,
                     "rewards": {a: self.rewards[a].init(n) for a in AGENTS}, "key": k[5],
                     "drive": {"inertia": u(2, cfg["rotor_inertia_range"]), "spring": u(3, cfg["stiffness_range"]), "damper": u(4, cfg["damping_range"])}}
-        s = first(k)
+        s = self.jit(first)(k)
         s["velocity"] = self._stand(s["velocity"], s["env"]["gantry"]["active"])
 
-        @jax.jit
         def serve(s, key):
             links = self.fk(s["data"].qpos, s["data"].qvel, self.com)
             hung = self.start.share(s["env"]["gantry"], 0.0) > 0
             e = self.goals._serve(key, s["goals"]["env"], 1, 0.0, hung, links.pos[:, self.pelvis], links.quat[:, self.pelvis], jp.zeros(n))
             return {**s, "goals": {"env": e, "all": s["goals"]["all"]}}
+        serve = self.jit(serve)
         for i in range(-(-n // self.goals.slots) + 1):
             s = serve(s, jax.random.fold_in(k[5], i))
-        s, out = jax.jit(self._observe)(s)
+        s, out = self.jit(self._observe)(s)
         return s, out
 
     def _stand(self, v, mask):
