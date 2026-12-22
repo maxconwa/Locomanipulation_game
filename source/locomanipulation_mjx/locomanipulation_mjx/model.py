@@ -38,6 +38,8 @@ def spec(colliders: str = "isaac") -> mujoco.MjSpec:
     for g in s.geoms:
         if g.parent.name != "world":
             g.contype = g.conaffinity = 0
+    for pair in list(s.excludes):  # the MJCF leaves out torso - shoulder roll; the USD filters no pair
+        s.delete(pair)
     for link, shapes in isaac_colliders()["colliders"].items():
         body = s.body(mjcf_name(link))
         for i, c in enumerate(shapes):

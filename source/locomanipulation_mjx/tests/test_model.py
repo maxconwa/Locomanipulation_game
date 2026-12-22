@@ -53,6 +53,10 @@ def test_masses_unchanged():
     assert np.allclose(a.body_mass, b.body_mass) and np.allclose(a.body_inertia, b.body_inertia)
 
 
+def test_no_pair_is_left_out():
+    assert model.spec("isaac").compile().nexclude == 0  # the USD has no filtered pairs
+
+
 def test_stance_is_free_of_self_contact():
     assert model.self_contacts(*posed("isaac")) == {}
 
