@@ -163,3 +163,19 @@ class Arms:
         _, (p, R) = self.frames(q)
         return (jp.linalg.norm(p[:, :, 6] - goal[..., :3], axis=-1),
                 jp.linalg.norm(rotation_error(matrix_from_quat(goal[..., 3:]), R[:, :, 6]), axis=-1))
+
+    def jacobian_at(self, q, offset):
+        """jacobian()'s linear rows at a point of each wrist link: offset (2, 3), the link's frame."""
+        frames = self.frames(q)
+        J, r = self.jacobian(q, frames), mv(frames[1][1][:, :, 6], jp.asarray(offset, q.dtype))
+        lin = J[:, :, :3] + jp.cross(jp.swapaxes(J[:, :, 3:], -1, -2), r[:, :, None]).swapaxes(-1, -2)
+        return jp.concatenate([lin, J[:, :, 3:]], 2)
+
+
+def wrist_link_com() -> np.ndarray:
+    """(2, 3) the wrist_yaw_links' own centres of mass in the URDF (without the gripper): where PhysX's Jacobian has its
+    linear rows, and so the base controller's."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(CL_ASSETS / "ros_assets/h1_2_magpie.urdf").getroot()
+    return np.array([[float(v) for v in root.find(f"link[@name='{a}_wrist_yaw_link']/inertial/origin").get("xyz").split()]
+                     for a in ("left", "right")])
