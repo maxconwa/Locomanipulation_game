@@ -27,6 +27,12 @@ def test_steady_rates():
     assert starts("today", 27)[:3] == starts("C", 27)[:3] == [0, 30, 60]
 
 
+def test_main_and_the_bound():
+    assert starts("main", 12)[:3] == [0, 20, 40] and starts("main", 18)[:3] == [0, 30, 60] and starts("main", 27)[:3] == [0, 40, 80]
+    assert starts("C3", 35)[:3] == [0, 40, 80] and L.clock_gain(40, "C3") == 3 and L.clock_gain(40, "C") == 4 and L.clock_gain(12, "C3") == 1.2
+    assert L.clock_gain(40, "main") == L.clock_gain(20, "today") == L.clock_gain(20, "A") == 1
+
+
 def test_back_on_the_grid_after_one_slow_tick():
     assert L.next_start(0, 12, "A") == 12 and L.next_start(12, 4, "A") == 20 and L.next_start(20, 4, "A") == 30
 

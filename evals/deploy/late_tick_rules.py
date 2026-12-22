@@ -9,8 +9,11 @@ condition's own 4 ms of motor delay comes on top). Rules, for a tick that takes 
   A         10 <= d < 20: the next step starts as soon as the tick ends; d >= 20 as today. The clock counts steps
   B         as today, but the gait clock follows real time
   C         A's steps, B's clock
+  main      today as lmg_deploy's main really does it (GOLEM #157): the grid slot after a late tick is skipped too when it
+            comes under 5 ms after the late command
+  C3        C as built (GOLEM #157): the clock gains at most 3 periods a step
 Loads: steady<d> (every tick takes d ms), spells12 (12 ms ticks for half a second at random times, once a second on average),
-single27 (one 27 ms tick every 3 s on average); every other tick takes 4 ms.
+single<d> (one d ms tick every 3 s on average); every other tick takes 4 ms.
 Times are rounded to the simulator's steps (2 ms). The same seed gives every rule the same moves, goal and load.
 """
 
@@ -40,9 +43,15 @@ def next_start(ts: float, d: float, rule: str) -> float:
     overdue call fires as soon as the tick ends."""
     end = ts + d
     due = (math.floor(ts / PERIOD + 1e-9) + 1) * PERIOD
-    if d < PERIOD or (rule in "AC" and d < 2 * PERIOD):
+    if d < PERIOD or (rule in ("A", "C", "C3") and d < 2 * PERIOD):
         return max(end, due)
-    return (math.floor(end / PERIOD + 1e-9) + 1) * PERIOD
+    nxt = (math.floor(end / PERIOD + 1e-9) + 1) * PERIOD
+    return nxt + PERIOD if rule == "main" and nxt - end < 5.0 else nxt
+
+
+def clock_gain(gap: float, rule: str) -> float:
+    """Periods the gait clock gains over a step that lasted gap ms."""
+    return {"B": gap / PERIOD, "C": gap / PERIOD, "C3": min(gap / PERIOD, 3.0)}.get(rule, 1)
 
 
 def durations(load: str, rng: np.random.Generator, slots: int):
@@ -57,7 +66,7 @@ def durations(load: str, rng: np.random.Generator, slots: int):
     def single(ts):
         if waiting and ts >= waiting[0]:
             waiting.pop(0)
-            return 27.0
+            return float(load[6:])
         return NORMAL
     return single
 
@@ -92,7 +101,7 @@ def job(spec) -> dict:
                 sim.applied = held if s < round((ts + d) / h) else new
                 sim.physics_step()
             sim.applied = new
-            sim.steps += (nxt - ts) / PERIOD if rule in "BC" else 1
+            sim.steps += clock_gain(nxt - ts, rule)
             sim._filter_command()
             sim._update_arm_command()
             obs, ts, steps = sim.observations(), nxt, steps + 1
