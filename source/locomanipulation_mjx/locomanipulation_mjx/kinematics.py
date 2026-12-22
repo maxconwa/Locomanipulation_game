@@ -147,3 +147,19 @@ class Arms:
         c = ps[:, self.sphere_link] + mv(Rs[:, self.sphere_link], self._c("sphere_centre", q))
         d = c[:, self.pairs[:, 0]] - c[:, self.pairs[:, 1]]
         return (jp.square(d).sum(-1) < jp.asarray(self.reach, q.dtype) ** 2).any(1)
+
+    def solve_best(self, goal, starts, low, high, iters, damping=0.05, rot_weight=0.5):
+        """starts (S, N, 15): the solution of least pose error (plus 1e-3 |torso|) over the starts, the earliest on a
+        tie."""
+        s, n = starts.shape[:2]
+        goals = jp.tile(goal, (s, 1, 1))
+        q = self.solve(goals, starts.reshape(s * n, 15), low, high, iters, damping, rot_weight)
+        pos, rot = self.miss(q, goals)
+        best = ((pos + rot_weight * rot).sum(1) + 1e-3 * jp.abs(q[:, 0])).reshape(s, n).argmin(0)
+        return q.reshape(s, n, 15)[best, jp.arange(n)]
+
+    def miss(self, q, goal):
+        """(N, 2), (N, 2): the wrists' position (m) and rotation (rad) errors at q."""
+        _, (p, R) = self.frames(q)
+        return (jp.linalg.norm(p[:, :, 6] - goal[..., :3], axis=-1),
+                jp.linalg.norm(rotation_error(matrix_from_quat(goal[..., 3:]), R[:, :, 6]), axis=-1))

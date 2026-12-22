@@ -17,14 +17,14 @@ N, STEPS = 200, 1500
 SMALL = {"kernel_window_segments": 60, "sport_metric_samples": 900}  # so that both turn over within the test
 
 
-def base_class():
+def base_class(n=N):
     """Isaac Lab's CommandTerm and UniformVelocityCommand, as far as ModalVelocityCommand uses them (their code)."""
     class Base:
         def __init__(self, cfg, env):
             self.cfg, self._env, self.num_envs, self.device = cfg, env, env.num_envs, "cpu"
             self.robot = env.scene["robot"]
-            self.time_left, self.vel_command_b = torch.zeros(N), torch.zeros(N, 3)
-            self.is_standing_env = torch.zeros(N, dtype=torch.bool)
+            self.time_left, self.vel_command_b = torch.zeros(n), torch.zeros(n, 3)
+            self.is_standing_env = torch.zeros(n, dtype=torch.bool)
 
         def reset(self, env_ids):
             self._resample(env_ids)
