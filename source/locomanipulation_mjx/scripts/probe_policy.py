@@ -30,6 +30,7 @@ ap.add_argument("--cone", default="elliptic", choices=["elliptic", "pyramidal"])
 ap.add_argument("--impratio", type=float, default=20.0)
 ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")
 ap.add_argument("--soles", default="mesh", choices=["mesh", "points"], help="what the floor meets under the feet")
+ap.add_argument("--stale_hips", action="store_true", help="the rigid hip rolls read one physics step late, as before 79c610b")
 ap.add_argument("--envs", type=int, default=64)
 ap.add_argument("--warmup", type=int, default=400)
 ap.add_argument("--steps", type=int, default=600)
@@ -86,6 +87,8 @@ rows = []
 for seed in a.seeds:
     t0 = time.time()
     env = Env(pool, a.envs, seed=seed, cfg=cfg, slots=min(96, max(8, a.envs // 4)), iterations=a.iterations, friction=a.friction, cone=a.cone, impratio=a.impratio, inner=a.inner, soles=a.soles)
+    if a.stale_hips:
+        env.drive.reported = lambda s, q, dq: (s["pos"], s["vel"])
     # the ramps are over from the first draw: the drive's share, the delays
     S, out = env.init(jax.random.PRNGKey(seed), over=True)
     S["velocity"]["all"]["stage"], S["goals"]["all"]["level"] = held()
@@ -106,9 +109,9 @@ for seed in a.seeds:
             logs.append(log)
     logs = jax.device_get(logs)
     m, names = {k: float(v) for k, v in env.velocity.metrics(S["velocity"], 300).items()}, env.rewards["legs"].names
-    rows.append([m["cos"], m["lin_err"], m["ang_err"], m["turn_sense"], 100 * np.mean([x["fell"] for x in logs]), 100 * np.mean([x["pos_error"] for x in logs]),
+    rows.append([m["cos"], m["lin_err"], m["ang_err"], m["speed_ratio"], m["turn_sense"], 100 * np.mean([x["fell"] for x in logs]), 100 * np.mean([x["pos_error"] for x in logs]),
                  *(np.mean([x["terms"]["legs"][names.index(k)] for x in logs]) for k in SHOW)])
     print(f"  seed {seed}: cos {m['cos']:.3f} lin_err {m['lin_err']:.3f} ({time.time() - t0:.0f} s)", flush=True)
 r = np.array(rows)
-print(f"[PROBE] off={sorted(off) if off != set(PARTS) else 'all'} hz={a.hz} delay={cfg['action_delay_range']} it={a.iterations} {a.friction} {a.cone} {a.impratio:g} inner={a.inner} soles={a.soles} envs={a.envs} seeds={len(a.seeds)}: "
-      + ", ".join(f"{k} {v:.3f}+-{sd:.3f}" for k, v, sd in zip(("cos", "lin_err", "ang_err", "turn", "falls%", "wrist_cm", *SHOW), r.mean(0), r.std(0))), flush=True)
+print(f"[PROBE] off={sorted(off) if off != set(PARTS) else 'all'} hz={a.hz} delay={cfg['action_delay_range']} it={a.iterations} {a.friction} {a.cone} {a.impratio:g} inner={a.inner} soles={a.soles} stale_hips={a.stale_hips} envs={a.envs} seeds={len(a.seeds)}: "
+      + ", ".join(f"{k} {v:.3f}+-{sd:.3f}" for k, v, sd in zip(("cos", "lin_err", "ang_err", "speed_ratio", "turn", "falls%", "wrist_cm", *SHOW), r.mean(0), r.std(0))), flush=True)

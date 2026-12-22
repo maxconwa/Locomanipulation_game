@@ -34,6 +34,8 @@ ap.add_argument("--checkpoint_every", type=int, default=None)
 ap.add_argument("--minutes", type=float, default=None, help="stop after this long, with a checkpoint")
 ap.add_argument("--until", default=None, help="stop at this local time, 2026-12-22T05:40, with a checkpoint")
 ap.add_argument("--note", default="", help="what a reader of the run must know; goes into its README.md")
+ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")
+ap.add_argument("--soles", default="mesh", choices=["mesh", "points"], help="what the floor meets under the feet")
 ap.add_argument("--family", default="PPO")
 ap.add_argument("--logs", type=Path, default=REPO / "logs/skrl/locomanip_marl")
 a = ap.parse_args()
@@ -57,10 +59,10 @@ full = json.loads(json.dumps(cfg).replace("<repo>", str(REPO)))
 git = lambda *c: subprocess.run(["git", "-C", str(REPO), *c], capture_output=True, text=True).stdout.strip()  # noqa: E731
 (run / "params/backend.txt").write_text(f"locomanipulation_mjx (MuJoCo Warp + JAX)\ncommit {git('rev-parse', 'HEAD')}{' with local changes' if git('status', '--porcelain') else ''}\n")
 
-env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg)
+env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles)
 with open(run / "params/backend.txt", "a") as f:
     o = env.m.opt
-    f.write(f"physics {1 / o.timestep:.0f} Hz, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
+    f.write(f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
             f" impratio {o.impratio:g}, arm goal slots {env.goals.slots}\n")
 
 
