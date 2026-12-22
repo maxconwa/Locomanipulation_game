@@ -302,7 +302,8 @@ class Loop:
             args += ["--goal_pool", c.goal_pool]
         if deterministic:
             args += ["--deterministic"]
-        return self._isaac(args + list(extra))
+        # the training colliders: without this, collect.py takes the ones the checkpoint's run (or its recipe's) trained with
+        return self._isaac(args + list(extra) + ["env.colliders=full"])
 
     def cmd_policy(self, updates: int) -> list:
         c = self.cfg

@@ -52,7 +52,7 @@ def replay(checkpoint: Path, timing: str, a) -> dict:
     deg, its joint)}} (kind: clip, the target clip; estop, GOLEM's e-stop) from its 'all' row."""
     cmd = [sys.executable, "-m", "evals.mujoco.arms.get_skill_replay", "--checkpoint", str(checkpoint),
            "--goals", a.goals, "--seq", a.seq, "--mode", "free", "--residual", "on,0", "--timing", timing,
-           "--workers", str(a.workers), "--drive", a.drive] + shlex.split(a.replay_args)
+           "--workers", str(a.workers), "--drive", a.drive, "--colliders", a.colliders] + shlex.split(a.replay_args)
     print("[acceptance]", " ".join(cmd), flush=True)
     out = subprocess.run(cmd, cwd=a.repo, capture_output=True, text=True)
     if out.returncode != 0:

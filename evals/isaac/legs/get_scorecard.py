@@ -63,13 +63,16 @@ parser.add_argument("--reward_share", type=C.reward_share, default=None,
                     help="Pin the reward-share lambdas: `v` (both) or `legs/arms`.")
 
 
+COLLIDERS_SUFFIX = C.colliders_override_suffix(sys.argv[1:])  # read here: replay_run rewrites sys.argv
+
+
 def out_base(checkpoint: str, a) -> str:
     run_dir = runs.run_dir_of(checkpoint)
     suffix = ("_traincmd" if a.training_commands else "") + ("_sampled" if a.stochastic else "")
     if a.arms_checkpoint:
         other = run_dir if a.arms_checkpoint == "same" else runs.run_dir_of(a.arms_checkpoint)
         suffix += f"_with_{runs.short(other)}_{runs.step_of(checkpoint if a.arms_checkpoint == 'same' else a.arms_checkpoint)}"
-    suffix += C.reward_share_suffix(a.reward_share)
+    suffix += C.reward_share_suffix(a.reward_share) + COLLIDERS_SUFFIX
     return str(outputs.base(runs.name(run_dir), "isaac", "legs", "scorecard", runs.step_of(checkpoint), suffix))
 
 

@@ -34,25 +34,38 @@ DASH = (0, (5, 3))
 def reference(run_dirs: list[Path], backend: str, body: str, like: dict | None = None) -> tuple[dict | None, Path | None]:
     """The arms' reference for the plain scorecards (scorecard_ik_only.json: the base controller alone, the pelvis
     pinned): the run's own, else a compared run's, else the newest of any run, one taken like the run's own
-    scorecards (as many envs and goals) first; (None, None) if there is none."""
+    scorecards (as many envs and goals) first; (None, None) if there is none. One with the same colliders as `like`
+    (scorecard_ik_only_full.json for "full" in MuJoCo) comes before all of those with the others."""
+    names = ["scorecard_ik_only_full.json", "scorecard_ik_only.json"]
+    if like and "colliders" not in like.get("conditions", {}):
+        names.reverse()
+    for name in names:
+        ref = _reference(run_dirs, backend, body, like, name)
+        if ref[1] is not None:
+            return ref
+    return None, None
+
+
+def _reference(run_dirs: list[Path], backend: str, body: str, like: dict | None, name: str):
     for r in run_dirs:
-        f = outputs.eval_dir(runs.name(r), backend, body) / "scorecard_ik_only.json"
+        f = outputs.eval_dir(runs.name(r), backend, body) / name
         if f.is_file():
             return json.load(open(f)), f
     found = [(json.load(open(f)), f)
-             for f in sorted(outputs.EVALS_ROOT.glob(f"*/{backend}/{body}/scorecard_ik_only.json"),
+             for f in sorted(outputs.EVALS_ROOT.glob(f"*/{backend}/{body}/{name}"),
                              key=lambda f: (runs.started(f.parents[2]), f.parents[2].name), reverse=True)]
     same = [(r, f) for r, f in found if like and (r.get("num_envs"), r.get("goals")) == (like.get("num_envs"), like.get("goals"))]
     return (same or found or [(None, None)])[0]
 
 
 def scorecards(run_dir: Path, backend: str, body: str, row_fn, ref: dict | None = None) -> list[dict]:
-    """The run's plain scorecards (scorecard_<N>.json: no suffixed variants), by step, each with
-    "values": {row key: value} (rows recomputed by row_fn for a json written before rows existed)."""
+    """The run's plain scorecards (scorecard_<N>.json, or MuJoCo's scorecard_<N>_full.json, which wins at a step that has
+    both; no other suffixed variants), by step, each with "values": {row key: value} (rows recomputed by row_fn for a json
+    written before rows existed)."""
     d = outputs.eval_dir(runs.name(run_dir), backend, body)
-    out = []
-    for f in glob.glob(str(d / "scorecard_*.json")):
-        m = re.fullmatch(r"scorecard_(\d+)\.json", os.path.basename(f))
+    out = {}
+    for f in sorted(glob.glob(str(d / "scorecard_*.json")), key=lambda f: f.endswith("_full.json")):
+        m = re.fullmatch(r"scorecard_(\d+)(_full)?\.json", os.path.basename(f))
         if not m:
             continue
         res = json.load(open(f))
@@ -63,8 +76,8 @@ def scorecards(run_dir: Path, backend: str, body: str, row_fn, ref: dict | None 
         res["values"] = {r["key"]: num(r["value"]) for r in rows}
         res["meta"] = {r["key"]: r for r in rows}
         res["step"] = int(m.group(1))
-        out.append(res)
-    return sorted(out, key=lambda r: r["step"])
+        out[res["step"]] = res
+    return [out[s] for s in sorted(out)]
 
 
 def has_scorecards(backend: str, body: str):

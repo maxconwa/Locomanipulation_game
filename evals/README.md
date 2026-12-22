@@ -233,7 +233,7 @@ the same on the MJCF, whose feet stay as they were. `full` no longer counts a co
 hulls overlap where the meshes do not (closest about 3 mm).
 
 `old` is each simulator's own model from before. The Isaac evals rebuild a run with the colliders it trained with (a run
-without the setting: `old`; `env.colliders=...` overrides it). The MuJoCo evals take `--colliders full` (default) or `old`;
+without the setting: `old`; `env.colliders=...` overrides it, and the scorecard's file is then `..._colliders_<value>`). The MuJoCo evals take `--colliders full` (default) or `old`;
 `full` is in the conditions and the file name (`_full`), `old` adds nothing, so earlier results keep their hash and file.
 The paper's evals (`evals/paper/run.py`) use `old`. Checks: `evals/common/test_colliders.py`.
 

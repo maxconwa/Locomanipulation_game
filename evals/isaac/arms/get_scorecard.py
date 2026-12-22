@@ -90,9 +90,12 @@ def conditions_suffix(checkpoint: str, a) -> str:
     return suffix + C.reward_share_suffix(a.reward_share)
 
 
+COLLIDERS_SUFFIX = C.colliders_override_suffix(sys.argv[1:])  # read here: replay_run rewrites sys.argv
+
+
 def out_base(checkpoint: str, a) -> str:
     name = runs.name(runs.run_dir_of(checkpoint))
-    tail = conditions_suffix(checkpoint, a)
+    tail = conditions_suffix(checkpoint, a) + COLLIDERS_SUFFIX
     if a.ik_only:
         return str(outputs.base(name, "isaac", "arms", "scorecard_ik_only" + tail, None))
     return str(outputs.base(name, "isaac", "arms", "scorecard", runs.step_of(checkpoint),

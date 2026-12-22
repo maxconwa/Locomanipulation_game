@@ -65,6 +65,7 @@ def _install_isaac_stubs():
     sim_mod = types.ModuleType("isaaclab.sim")
     for name in ("UsdFileCfg", "PreviewSurfaceCfg", "RigidBodyPropertiesCfg", "ArticulationRootPropertiesCfg"):
         setattr(sim_mod, name, _Cfg)
+    sim_mod.clone = lambda func: func
     act_mod = types.ModuleType("isaaclab.actuators")
     act_mod.IdealPDActuator = type("IdealPDActuator", (), {})
     act_mod.IdealPDActuatorCfg = _Cfg
@@ -128,6 +129,8 @@ def main() -> int:
     lmg_assets.h1_2_dynamics = hd
     sys.modules["locomanipulation_game"] = lmg_pkg
     sys.modules["locomanipulation_game.assets"] = lmg_assets
+    lmg_assets.h1_2_colliders = _load_module("locomanipulation_game.assets.h1_2_colliders",
+                                             PKG / "assets" / "h1_2_colliders.py")
     h1_2 = _load_module("locomanipulation_game.assets.h1_2", PKG / "assets" / "h1_2.py")
     lmg_assets.h1_2 = h1_2
     problems = []

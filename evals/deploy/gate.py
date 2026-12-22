@@ -232,7 +232,7 @@ def main():
               "checks": results, "gate": g, "stress_drive": a.drive, "mujoco_colliders": a.colliders}
     json.dump(report, open(d / "report.json", "w"), indent=1, default=str)
     lines = [f"# Deploy gate: {verdict}", "", f"Export `{export}`" + (f", checkpoint `{a.checkpoint}`" if a.checkpoint else ""),
-             f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; stress hip-roll drive {a.drive}.",
+             f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; stress hip-roll drive {a.drive}; MuJoCo colliders {a.colliders}.",
              "" if not report["skipped"] else f"**Skipped (not judged): {', '.join(report['skipped'])}.**", "",
              "| Check | Result | Detail |", "| --- | --- | --- |"]
     lines += [f"| {k} | {'**' + v['status'] + '**' if v['status'] != PASS else v['status']} | {v['detail']} |"

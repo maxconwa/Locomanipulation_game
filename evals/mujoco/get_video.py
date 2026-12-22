@@ -263,7 +263,7 @@ def main():
         tag = (f"video_{runs.step_of(owner)}" + (f"_with_{runs.short(runs.run_dir_of(arms_ckpt))}_{runs.step_of(arms_ckpt)}"
                                                 if legs_ckpt and arms_ckpt else "")
                + ("" if a.plant == "isaac" else f"_{a.plant}") + conditions.reward_share_suffix(a.reward_share)
-               + ("_natural" if natural else ""))
+               + ("_natural" if natural else "") + conditions.colliders_suffix(COL.selected()))
         out = outputs.eval_dir(runs.name(runs.run_dir_of(owner)), "mujoco", "legs" if legs else "arms") / f"{tag}.mp4"
     else:
         ap.error("--out is needed for an export without its run")

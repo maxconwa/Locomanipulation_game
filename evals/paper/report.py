@@ -232,17 +232,23 @@ def figures(res: dict, base: str) -> list[str]:
 
 def _training_scorecards(run: str) -> dict:
     """{"legs": [(step, json)], "arms": [(step, json)]}: a run's training-time MuJoCo scorecards at the default
-    lambdas (the legs' on training's commands; the arms' with the run's own legs, not the IK-only reference)."""
+    lambdas (the legs' on training's commands; the arms' with the run's own legs, not the IK-only reference). One set of
+    colliders per run, never mixed: "old", the paper's, or "full" (_full) if the run has no old ones."""
     name = runs.name(runs.resolve(run))
-    out = {"legs": [], "arms": []}
-    for path in glob.glob(str(outputs.eval_dir(name, "mujoco", "legs") / "scorecard_*_traincmd.json")):
-        m = re.fullmatch(r"scorecard_(\d+)_traincmd\.json", os.path.basename(path))
-        if m:
-            out["legs"].append((int(m.group(1)), json.load(open(path))))
-    for path in glob.glob(str(outputs.eval_dir(name, "mujoco", "arms") / "scorecard_*_with_*.json")):
-        m = re.fullmatch(r"scorecard_(\d+)_with_.*?_(\d+)\.json", os.path.basename(path))
-        if m and m.group(1) == m.group(2):
-            out["arms"].append((int(m.group(1)), json.load(open(path))))
+    for full in ("", "_full"):
+        out = {"legs": [], "arms": []}
+        for path in glob.glob(str(outputs.eval_dir(name, "mujoco", "legs") / f"scorecard_*_traincmd{full}.json")):
+            m = re.fullmatch(rf"scorecard_(\d+)_traincmd{full}\.json", os.path.basename(path))
+            if m:
+                out["legs"].append((int(m.group(1)), json.load(open(path))))
+        for path in glob.glob(str(outputs.eval_dir(name, "mujoco", "arms") / f"scorecard_*_with_*{full}.json")):
+            m = re.fullmatch(rf"scorecard_(\d+)_with_.*?_(\d+){full}\.json", os.path.basename(path))
+            if m and m.group(1) == m.group(2):
+                out["arms"].append((int(m.group(1)), json.load(open(path))))
+        if out["legs"] or out["arms"]:
+            if full:
+                print(f"[report] {name}: scorecards with the full colliders, not the paper's")
+            break
     return {k: sorted(v, key=lambda x: x[0]) for k, v in out.items()}
 
 

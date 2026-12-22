@@ -107,6 +107,13 @@ def colliders_suffix(colliders: str) -> str:
     return "" if colliders == "old" else f"_{colliders}"
 
 
+def colliders_override_suffix(argv: list[str]) -> str:
+    """The Isaac scorecards' file-name suffix when env.colliders=<v> is on the command line: _colliders_<v>, nothing with
+    the run's own."""
+    values = [x.split("=", 1)[1] for x in argv if x.lstrip("+~").startswith("env.colliders=")]
+    return f"_colliders_{values[-1]}" if values else ""
+
+
 def reward_share_suffix(share: dict | None) -> str:
     """The file-name suffix of a pinned reward share: _share<v> when both are equal, else _share<L>-<A> (legs-arms)."""
     if share is None:
