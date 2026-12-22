@@ -272,3 +272,10 @@ commit). A check that cannot run is NOT RUN, which fails the gate: `metric_code`
 folder on the machine (`$SPORTMODE_ANALYSIS_DIR`, default `~/Downloads/HumanoidBags_extracted/analysis`), `parity` an
 lmg_deploy in `~/GOLEM` that imports and accepts the export's format, `golem` docker. `scripts/train_candidate.sh`
 trains a candidate, scores its legs and arms and runs the gate (`GOLEM_RUN=1` adds the GOLEM run).
+
+## Self-contact (`python -m evals.mujoco.self_contact --checkpoint <run>/checkpoints/agent_<N>.pt`)
+
+How often the arms touch the body or each other, on the coupled legs program. A score of its own: the scorecards and the
+gate run CL_Assets' MJCF, whose torso, head, knees and upper arms are not solid, and stay as they are. The links are solid
+here (`evals/mujoco/colliders.py`: `isaac`, the colliders training has; `isaac+palm`, the default, also the palms), so the
+motion differs from the scorecard's. `evals/common/test_colliders.py` checks the sets.
