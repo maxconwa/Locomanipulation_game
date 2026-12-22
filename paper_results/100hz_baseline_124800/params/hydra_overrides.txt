@@ -1,0 +1,2 @@
+env.sim.dt=0.01
+env.decimation=1
