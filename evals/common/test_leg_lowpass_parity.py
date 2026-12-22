@@ -6,7 +6,7 @@ Verifies:
 2. Frequency response at 10 Hz / 100 Hz control: passes 1.43 Hz gait at > 98% gain and attenuates 22 Hz buzz by > 7 dB.
 3. Backward compatibility: omitting leg_action_lowpass_hz (0.0) leaves leg targets strictly unfiltered.
 4. Bounds apply after filtering while the internal filter state stays unbounded (matching controller.py).
-5. Anti-buzz training constants match their invariants: ACTION_DELAY_RANGE brackets the measured lag, and
+5. Anti-buzz training constants match their invariants: ACTION_DELAY_RANGE_MS brackets the measured lag, and
    LEG_ACTION_LOWPASS_HZ is 0 (off since 2026-12-19). Tests 1-4 keep the filter itself checked: an export that carries
    leg_action_lowpass_hz (a run trained with it) is still filtered identically in training, MuJoCo and lmg_deploy.
 """
@@ -149,13 +149,13 @@ def test_training_cfg_invariants():
                 assigns[node.targets[0].id] = ast.literal_eval(node.value)
             except Exception:
                 pass
-    lo, hi = assigns["ACTION_DELAY_RANGE"]
-    # 2 ms physics substep: must bracket real 18-22 ms total loop lag
-    assert lo * 2.0 <= 12.0 and hi * 2.0 >= 24.0, f"ACTION_DELAY_RANGE {(lo, hi)} does not bracket 18-22 ms"
+    lo, hi = assigns["ACTION_DELAY_RANGE_MS"]
+    # must bracket real 18-22 ms total loop lag
+    assert lo <= 12.0 and hi >= 24.0, f"ACTION_DELAY_RANGE_MS {(lo, hi)} does not bracket 18-22 ms"
     hz = assigns["LEG_ACTION_LOWPASS_HZ"]
     # off (Max, 2026-12-19): PR #6's 10 Hz leg target low-pass is known bad; the leg targets go unfiltered
     assert hz == 0.0, f"LEG_ACTION_LOWPASS_HZ {hz}: the leg target low-pass is off (0.0) on the paper task"
-    print(f"  [PASS] training cfg invariants: ACTION_DELAY_RANGE={(lo, hi)} ({lo*2}-{hi*2} ms), LEG_ACTION_LOWPASS_HZ={hz} Hz")
+    print(f"  [PASS] training cfg invariants: ACTION_DELAY_RANGE_MS={(lo, hi)}, LEG_ACTION_LOWPASS_HZ={hz} Hz")
 
 
 if __name__ == "__main__":

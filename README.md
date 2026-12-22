@@ -72,11 +72,15 @@ package.
   and the runs collapsed).
   `<run>/warm_start_gate.yaml` changes the thresholds without a restart; TensorBoard shows the metrics under
   `Metrics/sport/`.
-- **Simulation.** 4096 envs on flat ground, 500 Hz physics, 100 Hz policies, an explicit PD at the built-in
-  controller's gains, 8-28 ms of action delay, episodes of 90-300 s. The hip rolls are series-elastic (GOLEM sim's
+- **Simulation.** 4096 envs on flat ground, 100 Hz physics (`env.sim.dt=0.01 env.decimation=1`; another rate has to be
+  asked for on the command line, or `train.py` refuses the run), 100 Hz policies, an explicit PD at the built-in
+  controller's gains (the wrist rolls, too light for one at 10 ms, on PhysX's implicit drive with the same gains), 8-28 ms of action delay, episodes of 90-300 s. The hip rolls are series-elastic (GOLEM sim's
   drive: spring 1500-2600 N m/rad, damper 5-20 N m s/rad per env, 20% rigid). Randomized: friction, torso mass, the
   arm links' masses (x0.8-1.35), motor gains and strength, encoder offsets, the IMU's bias, lag and noise; a third of the episodes start from the robot's pre-pose,
   standing or hung from a gantry. GOLEM's e-stops are checked and charged.
+- **Evaluation physics.** A policy is judged at 500 Hz, the rate of the robot's `/lowstate`: the MuJoCo scorecards and
+  the deploy gate's stress and GOLEM-sim checks, whatever rate it trained at. The Isaac evals and the gate's parity
+  check rebuild a run's own training env, at the rate it trained at (`<run>/params/env.yaml`).
 
 `LocoManip-LegsOnly-v0` and `LocoManip-ArmsOnly-v0` are the same task with one agent's side switched off: the legs
 with the arms at rest and no reward share; the arms on a pinned pelvis with no curriculum (the standing reach only).

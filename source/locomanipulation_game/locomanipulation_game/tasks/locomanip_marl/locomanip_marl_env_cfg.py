@@ -104,18 +104,21 @@ ARMS_ACTION = "arm_pos"
 # concatenates the agents' actions into the ActionManager's vector.
 AGENT_ACTION_TERMS = {"legs": [LEGS_ACTION], "arms": [ARMS_ACTION]}
 
-SIM_DT = 0.002            # physics 500 Hz
-DECIMATION = 5            # policy 100 Hz
-# Physics substeps (2 ms each) of action delay drawn per reset: 8-28 ms (mean 18 ms), bracketing the real robot's
+# Training simulates 100 Hz physics, one step per policy step (Max, 2026-12-21: PaperV3_100Hz trained in 4.5 h and
+# deployed well; V3 at 500 Hz took 11.7 h). The evals that judge a policy (the MuJoCo scorecards, evals/deploy's stress
+# and golem checks) run at 500 Hz, the robot's /lowstate rate. Another training rate has to be asked for: env.sim.dt and
+# env.decimation on the command line (run_files.physics_rate_error). A run is rebuilt at the rate it trained at
+# (run_files.run_physics_rate).
+SIM_DT = 0.01             # physics 100 Hz
+DECIMATION = 1            # policy 100 Hz
+# Action delay drawn per reset, ms: 8-28 (at 100 Hz physics 1-3 steps, mean 20 ms), bracketing the real robot's
 # 14-16 ms hip actuation lag + ~4 ms ROS/DDS/safety stack (2026-12-16 SysID & 2026-12-17 real engage).
-# During warm-start, delay holds at ACTION_DELAY_WARM_START_RANGE (0-4 ms) and ramps linearly to ACTION_DELAY_RANGE
+# During warm-start, delay holds at ACTION_DELAY_WARM_START_RANGE_MS and ramps linearly to ACTION_DELAY_RANGE_MS
 # after the warm-start gate passes so step-0 walking exploration is never stalled by 30+ ms loop lag.
-ACTION_DELAY_RANGE = (4, 14)
-ACTION_DELAY_WARM_START_RANGE = (0, 2)
-# The same in ms (sync_physics_rate converts them for the physics step: at 500 Hz the substep ranges above)
+# sync_physics_rate rounds them to physics steps: (1, 3) and (0, 0) at 100 Hz, (4, 14) and (0, 2) at 500 Hz.
 ACTION_DELAY_RANGE_MS = (8.0, 28.0)
 ACTION_DELAY_WARM_START_RANGE_MS = (0.0, 4.0)
-CONTACT_FORCE_WINDOW_S = 0.006  # feet_contact_forces' averaging window (3 substeps at 500 Hz)
+CONTACT_FORCE_WINDOW_S = 0.006  # feet_contact_forces' averaging window (1 step at 100 Hz, 3 at 500 Hz)
 # The explicit PD (IdealPDActuator: kp, kd torque computed once per physics step and held over it) damps a joint
 # without sign flips while kd dt / I <= 1. The lightest joint, the wrist roll (I = 0.0064 kg m^2 with its armature,
 # kd 1.0), passes up to dt = 6.4 ms: 0.31 at 500 Hz, 0.79 at 200 Hz, but 1.57 at 100 Hz, where its velocity would
@@ -745,12 +748,31 @@ class MarlCurriculumCfg:
     velocity_kernels = CurrTerm(func=mdp.velocity_kernels, params={"command_name": "base_velocity"})
 
 
+def without_implicit_fast_joints(actuators: dict, group: str = "arms") -> dict:
+    """actuators with `<group>_implicit`'s joints back in the group (in ARM_JOINT_NAMES' order), which kept its gain and
+    limit tables; actuators without that group as they are."""
+    if f"{group}_implicit" not in actuators:
+        return actuators
+    out = dict(actuators)
+    implicit, explicit = out.pop(f"{group}_implicit"), out[group]
+    joints = sorted([*explicit.joint_names_expr, *implicit.joint_names_expr], key=ARM_JOINT_NAMES.index)
+    armature = explicit.armature
+    if isinstance(armature, dict):
+        merged = {**armature, **implicit.armature}
+        armature = {j: merged[j] for j in joints}
+    out[group] = explicit.replace(joint_names_expr=joints, armature=armature)
+    return out
+
+
 def with_implicit_fast_joints(actuators: dict, physics_dt: float, group: str = "arms") -> dict:
     """actuators with the group's joints whose explicit PD would sign-flip at physics_dt (EXPLICIT_PD_MAX_DT) moved to
-    an implicit group (`<group>_implicit`) with their gains, limits and armatures; unchanged at 500 and 200 Hz."""
+    an implicit group (`<group>_implicit`) with their gains, limits and armatures; at 500 and 200 Hz none. Joints an
+    earlier call moved go back first, so the result follows physics_dt alone (sync_derived runs at the default rate,
+    then again after the command line's overrides)."""
     import os
     import re
     from isaaclab.actuators import ImplicitActuatorCfg
+    actuators = without_implicit_fast_joints(actuators, group)
     if os.environ.get("LMG_IMPLICIT_FAST_JOINTS", "1") == "0":
         return actuators
     explicit = actuators[group]
@@ -911,9 +933,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """The joint position limits: GolemSysID's measured stops (assets/h1_2_joint_limits.yaml) written over the USD's at
     load (LocoManipMarlEnv._set_measured_joint_limits); False: the USD's. The target clip and the e-stop follow the
     measured stops either way (golem_safety.py)."""
-    action_delay_range: tuple[int, int] | None = ACTION_DELAY_RANGE
-    """Physics substeps each env's joint targets reach the robot late, drawn at each reset; None: on time."""
-    action_delay_warm_start_range: tuple[int, int] | None = ACTION_DELAY_WARM_START_RANGE
+    action_delay_range: tuple[int, int] | None = (1, 3)
+    """ACTION_DELAY_RANGE_MS in physics steps (sync_physics_rate writes it for sim.dt): the steps each env's joint targets reach the robot late, drawn at each reset; None: on time."""
+    action_delay_warm_start_range: tuple[int, int] | None = (0, 0)
     """Physics-substep delay bounds during warm-start (ramped to action_delay_range via action_accel_scale); None: off."""
     legs_symmetry_loss_scale: float = 0.25
     """Weight of the left-right mirror equivariance loss on the legs actor (symmetry.py; 0: disabled)."""
@@ -982,8 +1004,8 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
         self.scene.contact_forces.update_period = self.sim.dt
         self.scene.contact_forces.history_length = self.decimation  # the last policy step's substeps, no older
         self.scene.imu.update_period = self.sim.dt
-        # the action delays and the contact-force window from their times, in this physics step's substeps (at 500 Hz:
-        # (4, 14), (0, 2) and 3, as ever)
+        # the action delays and the contact-force window from their times, in physics steps (100 Hz: (1, 3), (0, 0) and
+        # 1; 500 Hz: (4, 14), (0, 2) and 3)
         if self.action_delay_range is not None:
             self.action_delay_range = tuple(int(round(1e-3 * ms / self.sim.dt)) for ms in ACTION_DELAY_RANGE_MS)
         if self.action_delay_warm_start_range is not None:

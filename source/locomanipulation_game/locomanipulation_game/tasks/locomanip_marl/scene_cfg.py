@@ -19,7 +19,7 @@ from .terrain import KeptMeshTerrainImporter
 SELF_CONTACT_LINK_NAMES = COLLISION_LINK_NAMES[:-1]
 SELF_CONTACT_SENSOR_NAMES = [f"self_contact_{link}" for link in SELF_CONTACT_LINK_NAMES]
 # placeholder: LocoManipMarlEnvCfg.sync_physics_rate sets it to one slot per physics substep of a policy step
-CONTACT_HISTORY = 5
+CONTACT_HISTORY = 1
 
 
 @height_field_to_mesh
