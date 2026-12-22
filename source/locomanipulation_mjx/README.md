@@ -1,0 +1,18 @@
+# locomanipulation_mjx
+
+`LocoManip-Marl-Paper-v0` on MuJoCo Warp and JAX: an optional package, in progress. The Isaac Lab task is the
+reference; this package reads its values and Isaac-free modules rather than copying them.
+
+- `model.py`: the robot with Isaac's colliders (`"isaac"`, the default) or the MJCF's own (`"mjcf"`).
+- `data/colliders_isaac.json`: the 26 links' colliders from CL_Assets' `h1_2_magpie.usd`, in each link's frame. The hulls
+  are cut to 64 vertices, at most 4.3 mm inside the full ones (the torso). PhysX cooks its own 64, so the two differ by
+  a few mm.
+- `tests/`: `python -m pytest source/locomanipulation_mjx/tests`, no simulator needed.
+
+To renew the colliders, with Isaac Sim's pxr but without starting it:
+
+```bash
+E=$CONDA_PREFIX  # env_isaaclab
+L=$(find $E/lib/python3.11/site-packages -maxdepth 6 -type d -name 'omni.usd.libs*' | head -1)
+PYTHONPATH=$L LD_LIBRARY_PATH=$L/bin:$E/lib python source/locomanipulation_mjx/scripts/extract_colliders.py
+```
