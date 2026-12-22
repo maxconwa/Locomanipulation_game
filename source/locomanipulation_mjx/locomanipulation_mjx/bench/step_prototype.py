@@ -5,7 +5,6 @@ The terms stand in for the task's; this measures cost, it is not the task.
     python step_prototype.py [--envs 4096] [--hz 100] [--draws 64] [--steps 300]
 """
 import argparse
-import functools
 import re
 import time
 from pathlib import Path
@@ -14,6 +13,7 @@ import jax
 import jax.numpy as jp
 import mujoco
 import numpy as np
+import warp
 from mujoco import mjx
 
 REPO = Path(__file__).resolve().parents[4]
@@ -106,12 +106,15 @@ def main():
     ap.add_argument("--draws", type=int, default=64)
     ap.add_argument("--steps", type=int, default=300)
     ap.add_argument("--iters", type=int, default=20)
+    ap.add_argument("--graph", default="WARP_STAGED", choices=["WARP", "WARP_STAGED", "WARP_STAGED_EX"])
     ap.add_argument("--physics-only", action="store_true")
     a = ap.parse_args()
     N, sub = a.envs, a.hz // 100
     m, names = build(a.hz, a.iters, 30)
     nj = len(names)
-    mx = mjx.put_model(m, impl="warp")
+    # WARP (MJX's default) captures and keeps one CUDA graph per set of buffer addresses JAX passes, each with its own
+    # collision buffers: 4096 envs ran out of 16 GB within a few steps. The staged modes capture once.
+    mx = mjx.put_model(m, impl="warp", graph_mode=getattr(warp.JaxCallableGraphMode, a.graph))
     stance = jp.array([next((v for k, v in STANCE.items() if k in n), 0.0) for n in names])
     q0 = jp.concatenate([jp.array([0, 0, 0.98, 1, 0, 0, 0]), stance])
     cols = [i for i, n in enumerate(names) if re.search("torso|shoulder|elbow|wrist", n)]
@@ -197,7 +200,7 @@ def main():
         if i % 50 == 0:
             dn += float(out[2].mean())
     ts = np.array(ts) * 1e3
-    print(f"N={N} {a.hz} Hz draws={a.draws} iters={a.iters} physics_only={a.physics_only}: median {np.median(ts):.1f} ms, "
+    print(f"N={N} {a.hz} Hz draws={a.draws} iters={a.iters} graph={a.graph} physics_only={a.physics_only}: median {np.median(ts):.1f} ms, "
           f"mean {ts.mean():.1f}, p95 {np.percentile(ts, 95):.1f} ms per policy step; done/step {dn / (a.steps / 50):.4f}, "
           f"obs {out[0].shape}, finite {bool(jp.isfinite(out[0]).all())}, pelvis z {float(jp.median(s['d'].qpos[:, 2])):.2f}")
 
