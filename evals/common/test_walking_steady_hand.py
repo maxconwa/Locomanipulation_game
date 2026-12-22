@@ -68,6 +68,25 @@ def test_variants_differ_only_in_the_arms():
     assert np.allclose(ik, zero, atol=1e-9)  # no prediction: the base controller
     assert not np.allclose(ik, run("policy"), atol=1e-3)
     assert not np.allclose(ik, run("ik_prediction", {"lead_s": 0.05, "gait_gain": 0.1, "gait_lead_s": 0.05}), atol=1e-4)
+    assert not np.allclose(ik, run("ik_prediction", {"accel_gain": 1.0}), atol=1e-4)
+
+
+def test_the_acceleration_offset_cancels_a_steady_push():
+    """A pelvis accelerating at a feels gravity g - a: the offset is ik's for that gravity, and gravity itself is left alone."""
+    export = _export()
+    if export is None:
+        print("  [SKIP] no export on this machine")
+        return
+    sim, _ = V.make_sim(export, export, "ik_prediction", prediction={"accel_gain": 1.0})
+    sim.reset(np.random.default_rng(0))
+    g, R = sim.m.opt.gravity.copy(), np.eye(3)
+    for k in range(200):
+        sim.d.qvel[0:3] = [2.0 * k * sim.policy_dt, 0, 0]
+        out = sim._gravity_offset(R)
+    assert np.allclose(sim._accel, [2.0, 0, 0], atol=1e-3) and np.array_equal(sim.m.opt.gravity, g)
+    sim.prediction = {**V.PREDICTION}
+    sim.m.opt.gravity[:] = g - np.array([2.0, 0, 0])
+    assert np.allclose(out, sim._gravity_offset(R), atol=1e-6)
 
 
 if __name__ == "__main__":

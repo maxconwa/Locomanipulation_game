@@ -3,7 +3,11 @@
     policy            the export's arms as trained (its arm_residual_scales)
     ik                the base controller alone: the residual's scale 0
     ik_prediction     IKPlusPrediction, no learning: the base controller led by what the robot itself measures. The goal
-                      rides with the pelvis, so the hand is late by the pelvis's motion over the arm's delay. Two parts:
+                      rides with the pelvis, so the hand is late by the pelvis's motion over the arm's delay, and thrown off
+                      by its accelerations. Three parts:
+                        accel  the gravity offset for the gravity the arms feel in the moving pelvis, g - accel_gain a: a the
+                               pelvis's acceleration (its velocity at the policy rate, low-passed at ACCEL_HZ, differenced:
+                               a stand-in for the accelerometer /lowstate has)
                         lead   the pelvis's roll and pitch lead_s ahead, from the gyro /lowstate gives (its low-pass
                                included), used to place the goal the joint solve goes to
                         gait   the hand's error averaged over past strides per part of the gait cycle, corrected
@@ -24,7 +28,8 @@ import numpy as np
 from evals.mujoco import sim as S
 
 VARIANTS = ("policy", "ik", "ik_prediction")
-PREDICTION = {"lead_s": 0.0, "gait_gain": 0.0, "gait_lead_s": 0.0}
+ACCEL_HZ = 10.0
+PREDICTION = {"accel_gain": 0.0, "lead_s": 0.0, "gait_gain": 0.0, "gait_lead_s": 0.0}
 TUNING_SEED = 50_000
 BINS = 35  # of the gait cycle: 20 ms each at a 0.7 s period
 
@@ -35,7 +40,8 @@ class PredictedArms(S.MarlMujoco):
     prediction = dict(PREDICTION)
 
     def reset(self, rng):
-        self._table, self._seen = np.zeros((BINS, 2, 3)), 0
+        self._table = np.zeros((BINS, 2, 3))
+        self._accel, self._last_v, self._v_lowpass = np.zeros(3), None, S.GyroLowpass(ACCEL_HZ)
         super().reset(rng)
 
     def _bin(self, ahead_s: float = 0.0) -> int:
@@ -47,6 +53,19 @@ class PredictedArms(S.MarlMujoco):
         a = self.measured_q()[S.TORSO]
         w = self._gyro
         return np.array([math.cos(a) * w[0] - math.sin(a) * w[1], math.sin(a) * w[0] + math.cos(a) * w[1]])
+
+    def _gravity_offset(self, R_pelvis: np.ndarray) -> np.ndarray:
+        v = self._v_lowpass(self.d.qvel[0:3].copy(), self.policy_dt)
+        self._accel = np.zeros(3) if self._last_v is None else (v - self._last_v) / self.policy_dt
+        self._last_v = v
+        if self.prediction["accel_gain"] == 0.0:
+            return super()._gravity_offset(R_pelvis)
+        g = self.m.opt.gravity.copy()
+        try:
+            self.m.opt.gravity[:] = g - self.prediction["accel_gain"] * self._accel
+            return super()._gravity_offset(R_pelvis)
+        finally:
+            self.m.opt.gravity[:] = g
 
     def _update_arm_command(self):
         p, q = self.root()
