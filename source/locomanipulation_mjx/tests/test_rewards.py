@@ -16,7 +16,7 @@ from locomanipulation_mjx.shared import asset  # noqa: E402
 pytestmark = pytest.mark.skipif(not isaac_stub.available(), reason="needs an Isaac Lab checkout (ISAACLAB_PATH)")
 CFG = config.load(100)
 N, STEPS = 256, 90  # longer than the 70-step gait cycle
-T = lambda x: torch.as_tensor(np.array(x))  # noqa: E731
+T = lambda x: x.clone() if torch.is_tensor(x) else torch.as_tensor(np.array(x))  # noqa: E731
 NS = types.SimpleNamespace
 
 
