@@ -62,3 +62,28 @@ def self_contacts(m: mujoco.MjModel, d: mujoco.MjData) -> dict[tuple[str, str], 
         if "world" not in (a, b):
             out[tuple(sorted((a, b)))] = max(out.get(tuple(sorted((a, b))), 0.0), -float(c.dist))
     return out
+
+
+def training_spec(cfg: dict, colliders: str = "isaac") -> mujoco.MjSpec:
+    """spec() as the training plant: the free pelvis and 27 joints (the gripper hinges locked open, as Isaac's stiff drives
+    hold them), measured stops, nominal armatures, one torque motor per joint, a floor, implicit joint damping."""
+    from .actuation import nominal
+    from .shared import asset
+    s = spec(colliders)
+    for seq in (s.actuators, s.sensors, s.equalities):
+        for x in list(seq):
+            s.delete(x)
+    for j in list(s.joints):
+        if "hinge" in j.name:
+            s.delete(j)
+    joints = [j for j in s.joints if j.type != mujoco.mjtJoint.mjJNT_FREE]
+    names, stops = [j.name for j in joints], asset("h1_2_limits").load_stops()
+    armature = nominal(cfg, names)["armature"]
+    for j, a in zip(joints, armature):
+        j.range, j.limited, j.armature = stops[j.name], 1, a
+        s.add_actuator(name=j.name, target=j.name, trntype=mujoco.mjtTrn.mjTRN_JOINT)
+    if not any(g.type == mujoco.mjtGeom.mjGEOM_PLANE for g in s.geoms):
+        s.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05])
+    s.option.timestep = cfg["sim"]["dt"]
+    s.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    return s

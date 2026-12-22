@@ -9,6 +9,8 @@ reference; this package reads its values and Isaac-free modules rather than copy
   a few mm.
   SuperMimic (LMG 4090, mjlab) trains on this file too: tell them when it changes. They keep the MJCF's feet and wrist-yaw
   colliders and leave out pairs within two joints; here only parent and child are left out, as in PhysX.
+- `bodies.py`, `randomize.py`, `resets.py`: the links' poses and velocities in Isaac's conventions; the per-env masses,
+  payloads and friction; the starts, the gantry and the hands' pushes.
 - `observations.py`, `sensors.py`, `safety.py`: the observation groups, the IMU and encoder models, falls and e-stops.
 - `kinematics.py`, `arm_action.py`, `arm_goals.py`: the arms' kinematics and solver; their base controller and residual; the wrist goals, drawn from main's pool file (tests need one:
   `LMG_GOAL_POOL=<run>/arm_goal_pool.pt`, else they skip).
