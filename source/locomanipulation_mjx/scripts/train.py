@@ -150,10 +150,9 @@ for it in range(-(-steps // rollout)):
     log = jax.device_get(log)
     ms, at = 1e3 * (time.time() - t) / rollout, (it + 1) * rollout
     parts = {"simulate": 1e3 * (simulated - t) / rollout, "learn": 1e3 * (time.time() - simulated) / rollout}
-    if it == 0:
+    if it == 1:  # the first two iterations hold all the compilation
         compiled = time.time() - started
-        print(f"[TRAIN] ready after {compiled:.0f} s: start, compilation and the first iteration", flush=True)
-        began = time.time()
+        print(f"[TRAIN] at speed after {compiled:.0f} s: start, compilation and two iterations", flush=True)
     times.append((parts["simulate"], parts["learn"]))
     put = lambda k, v: writer.add_scalar(k, float(v), at)  # noqa: E731
     force = {f"p{q}": percentile(log["counts"], q / 100) for q in (50, 95, 99)}
@@ -206,7 +205,7 @@ if saved != at:
 writer.close()
 wall, x = time.time() - started, np.array(times[2:] or times)
 result = (f"| | |\n|---|---|\n| env steps per env | {at} of {steps} |\n| envs | {a.envs} |\n| wall time, all of it | {wall / 3600:.2f} h |\n"
-          f"| of it before the second iteration (start, compilation) | {compiled:.0f} s |\n| ms per env step, simulating and acting, median | {np.median(x[:, 0]):.1f} |\n"
+          f"| of it until the third iteration (start, compilation) | {compiled:.0f} s |\n| ms per env step, simulating and acting, median | {np.median(x[:, 0]):.1f} |\n"
           f"| ms per env step, learning, median | {np.median(x[:, 1]):.1f} |\n| ms per env step over the whole run | {1e3 * wall / at:.1f} |\n"
           f"| env steps per second, all envs, over the whole run | {at * a.envs / wall:,.0f} |\n| GPU memory in use on the card, peak seen | {memory_mb} MB |\n"
           f"| warm start over | {'yes' if log['enabled'] else 'no'} |\n| goal level at the end | {int(log['level'])} |\n")

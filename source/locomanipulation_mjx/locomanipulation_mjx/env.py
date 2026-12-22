@@ -64,7 +64,7 @@ class Env:
         self.arms = Arms(main_kinematics())
         self.arm = ArmAction(cfg, L, hard, self.arms)
         up = self.arm.i
-        self.goals = ArmGoals(cfg, pool, {joints[i]: tuple(soft[i]) for i in up}, default[up], self.step_dt, slots, self.arms)
+        self.goals = ArmGoals(cfg, pool, {joints[i]: tuple(soft[i]) for i in up}, default[up], self.step_dt, min(slots, n), self.arms)
         self.velocity = VelocityCommand(cfg, self.step_dt)
         self.rewards = {a: rewards.Rewards(cfg, a, L) for a in AGENTS}
         self.shared_terms = {a: [self.rewards[a].names.index(t) for t in cfg["reward_share_terms"][a]] for a in AGENTS}

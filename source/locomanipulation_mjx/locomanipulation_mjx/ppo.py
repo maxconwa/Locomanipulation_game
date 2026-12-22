@@ -107,7 +107,7 @@ class Learner:
     # ------------------------------------------------------------ state
 
     def init(self, key) -> dict:
-        out = {}
+        out, number = {}, jp.result_type(float)  # typed outright: a weakly typed start would compile the train step twice
         for k, a in zip(jax.random.split(key, 2), AGENTS):
             ks, n, h = iter(jax.random.split(k, 16)), self.sizes[a], self.hidden
             u = lambda *s: jax.random.uniform(next(ks), s, minval=-1 / math.sqrt(h), maxval=1 / math.sqrt(h))  # noqa: E731
@@ -117,12 +117,12 @@ class Learner:
                 net[-1] = {"weight": net[-1]["weight"] * self.init_scale[a], "bias": jp.zeros_like(net[-1]["bias"])}
             start = math.log(self.init_std[a]) if a in self.init_std else self.initial_log_std
             policy = {"lstm": {"weight_ih": u(4 * h, n), "weight_hh": u(4 * h, h), "bias_ih": u(4 * h), "bias_hh": u(4 * h)}, "net": net,
-                      "log_std": jp.clip(jp.full(self.actions[a], start), *self.bounds[a])}
+                      "log_std": jp.clip(jp.full(self.actions[a], start, number), *self.bounds[a])}
             wide = [self.sizes["critic"], *self.value_layers, 2]
             params = {"policy": policy, "value": [linear(next(ks), i, o) for i, o in zip(wide[:-1], wide[1:])]}
             zeros = lambda: jax.tree.map(jp.zeros_like, params)  # noqa: E731
             out[a] = {"params": params, "m": zeros(), "v": zeros(), "t": {"policy": jp.zeros(()), "value": jp.zeros(())},
-                      "lr": jp.asarray(float(self.c["learning_rate"])), "obs": scaler(n), "state": scaler(self.sizes["critic"])}
+                      "lr": jp.asarray(self.c["learning_rate"], number), "obs": scaler(n), "state": scaler(self.sizes["critic"])}
         return out
 
     def memory(self):
