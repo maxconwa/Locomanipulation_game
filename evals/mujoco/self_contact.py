@@ -104,7 +104,8 @@ def main() -> int:
     from evals.common import runs
     from evals.mujoco import colliders as K
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--checkpoint", required=True)
+    p.add_argument("--checkpoint")
+    p.add_argument("--export", help="Score an export folder instead (with --out).")
     p.add_argument("--colliders", default="isaac+palm", choices=K.COLLIDERS[1:])
     p.add_argument("--num_envs", type=int, default=60)
     p.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
@@ -117,8 +118,11 @@ def main() -> int:
     from evals.mujoco import runner as R
     from evals.mujoco.legs.get_scorecard import D
     from evals.mujoco.policy import combined_settings, export_for
-    checkpoint = os.path.abspath(a.checkpoint)
-    export = export_for(checkpoint, outputs.eval_dir(runs.name(runs.run_dir_of(checkpoint)), "mujoco", "exports"))
+    if bool(a.checkpoint) == bool(a.export) or (a.export and not a.out):
+        p.error("--checkpoint, or --export with --out")
+    checkpoint = os.path.abspath(a.checkpoint or a.export)
+    export = (Path(checkpoint) if a.export else
+              export_for(checkpoint, outputs.eval_dir(runs.name(runs.run_dir_of(checkpoint)), "mujoco", "exports")))
     settings = combined_settings(export, export)
     cmds, _ = L.program(a.num_envs, D["segments_per_env"], float(settings["control_dt"]), np.random.default_rng(a.seed),
                         R.command_edges(settings))
