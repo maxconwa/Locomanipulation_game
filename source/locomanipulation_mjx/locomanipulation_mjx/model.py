@@ -78,10 +78,18 @@ def training_spec(cfg: dict, colliders: str = "isaac") -> mujoco.MjSpec:
             s.delete(j)
     joints = [j for j in s.joints if j.type != mujoco.mjtJoint.mjJNT_FREE]
     names, stops = [j.name for j in joints], asset("h1_2_limits").load_stops()
-    armature = nominal(cfg, names)["armature"]
-    for j, a in zip(joints, armature):
+    motors = nominal(cfg, names)
+    for j, a in zip(joints, motors["armature"]):
         j.range, j.limited, j.armature = stops[j.name], 1, a
-        s.add_actuator(name=j.name, target=j.name, trntype=mujoco.mjtTrn.mjTRN_JOINT)
+        act = s.add_actuator(name=j.name, target=j.name, trntype=mujoco.mjtTrn.mjTRN_JOINT)
+        i = names.index(j.name)
+        if motors["implicit"][i]:  # its ctrl is the position target, its damping integrated implicitly (Isaac's drive)
+            act.gainprm[0], act.biastype = motors["kp"][i], mujoco.mjtBias.mjBIAS_AFFINE
+            act.biasprm[1], act.biasprm[2] = -motors["kp"][i], -motors["kd"][i]
+            act.forcelimited, act.forcerange = 1, [-motors["effort"][i], motors["effort"][i]]
+    for g in s.geoms:
+        if g.contype and g.parent.name != "world":
+            g.priority = 1  # the robot's friction, not the floor's (Isaac multiplies by the floor's 1.0)
     if not any(g.type == mujoco.mjtGeom.mjGEOM_PLANE for g in s.geoms):
         s.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05])
     s.option.timestep = cfg["sim"]["dt"]
