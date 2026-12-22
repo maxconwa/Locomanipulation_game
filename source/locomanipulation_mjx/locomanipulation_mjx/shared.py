@@ -29,3 +29,14 @@ def asset(name: str):
 def task(name: str):
     """tasks/locomanip_marl/<name>.py, e.g. task("mdp/joint_friction")."""
     return _load(TASK / f"{name}.py")
+
+
+def literal(path: str, name: str):
+    """A module-level constant of a task file that itself needs Isaac Lab, read from its source: literal("golem_safety",
+    "GOLEM_RATES")."""
+    import ast
+    for node in ast.parse((TASK / f"{path}.py").read_text()).body:
+        target = node.targets[0] if isinstance(node, ast.Assign) else getattr(node, "target", None)
+        if getattr(target, "id", None) == name:
+            return ast.literal_eval(node.value)
+    raise KeyError(f"{path}.py has no literal {name}")

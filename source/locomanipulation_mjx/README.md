@@ -7,7 +7,9 @@ reference; this package reads its values and Isaac-free modules rather than copy
 - `data/colliders_isaac.json`: the 26 links' colliders from CL_Assets' `h1_2_magpie.usd`, in each link's frame. The hulls
   are cut to 64 vertices, at most 4.3 mm inside the full ones (the torso). PhysX cooks its own 64, so the two differ by
   a few mm.
-- `tests/`: `python -m pytest source/locomanipulation_mjx/tests`, no simulator needed.
+- `rewards.py`: the 84 reward terms (46 legs, 38 arms), with their parameters from the config snapshot.
+- `tests/`: `python -m pytest source/locomanipulation_mjx/tests`, on the CPU, no simulator needed. `test_rewards.py` runs
+  main's own reward functions beside the port's; it needs torch 2.7 and an Isaac Lab checkout (`ISAACLAB_PATH`), else it skips.
 
 To renew the colliders, with Isaac Sim's pxr but without starting it:
 
