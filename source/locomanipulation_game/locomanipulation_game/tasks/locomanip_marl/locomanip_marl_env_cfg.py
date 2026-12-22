@@ -961,11 +961,11 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     joint_friction_scale_range: tuple[float, float] | None = JOINT_FRICTION_SCALE_RANGE
     """Each env's and joint's Coulomb & viscous friction x U(this), drawn independently at startup; None: nominal."""
     gait_period: float = 0.7
+    """s per full stride of the gait clock (mdp.leg_phase); the gait-cycle means of the tracking terms, sport_gait
+    and the velocity command's metrics span one."""
     # "full": every link collides (assets/h1_2_colliders.py), for all training (Max, 2026-12-22). "old": the USD's own
     # colliders; a run from before then is rebuilt with them (run_files.run_colliders)
     colliders: str = "full"
-    """s per full stride of the gait clock (mdp.leg_phase); the gait-cycle means of the tracking terms, sport_gait
-    and the velocity command's metrics span one."""
     zero_cmd_eps: float = 0.03
     """The stand/walk gate: a command whose norm over (vx, vy, wz) is under this counts as standing (gait phase 0,
     both feet down)."""
