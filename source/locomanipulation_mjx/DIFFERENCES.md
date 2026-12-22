@@ -41,3 +41,24 @@ from a start off by 0.003 rad and 0.03 rad/s.
 
 Landings are harder here at 100 Hz. Softer contacts (solref 0.03, 0.04) don't help: every gap grows. The recipe's terms are
 left as they are.
+
+## Isaac's policy in this environment (2026-12-21): OPEN
+
+`scripts/isaac_policy_here.py`, PaperV3_100Hz agent_124800, 4096 envs, 1100 steps after 900, sampled actions, training's
+randomization, against what the run logged at that step. The policy walks here but worse, so the two environments are
+not yet equivalent as a whole:
+
+| | Isaac | here |
+|---|---|---|
+| cos of the walking direction | 0.854 | 0.615 |
+| lin_err, m/s | 0.140 | 0.236 |
+| ang_err, rad/s | 0.181 | 0.294 |
+| `ang_vel_xy_standing`, per s | -0.13 | -0.45 |
+| `standing_ankle_vel`, per s | -0.015 | -0.132 |
+| `standing_action_rate`, per s | -0.09 | -0.22 |
+| `feet_impact_vel`, per s | -0.33 | -0.95 |
+
+Mostly jitter, standing above all. The nominal replay above agrees closely, so the randomized parts are the first suspects
+(one friction coefficient, the lower, instead of two; the hip-roll drive; delay; noise; payload). Two known flaws of this
+test: the envs' hip rolls start rigid (Isaac: 20 %), and the run predates 91a5567 (arm terms). To do before any run that
+counts: switch the parts on one at a time against an Isaac rollout.
