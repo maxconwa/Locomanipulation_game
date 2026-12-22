@@ -273,3 +273,14 @@ def test_slots_serve_everyone_in_turn():
     assert not e["waiting"][56:].any() and (e["age"][56:] == 0).all(), "new episodes go first"
     late = np.flatnonzero(e["left"] <= 0.0)
     assert len(late) == 30 - (slots - 4) and (e["goal_v"][late] == before[late]).all() and e["arm_mode"][late].all()
+
+
+def test_a_goal_waiting_for_a_slot_is_judged_once():
+    _, _, port = FOUND
+    n = 8
+    s, ones = port.init(n), jp.ones(n, bool)
+    s["env"].update(arm_mode=ones, waiting=~ones, left=jp.full(n, 0.005))
+    root, quat = jp.tile(jp.array([0.0, 0, 0.98]), (n, 1)), jp.tile(jp.array([1.0, 0, 0, 0]), (n, 1))
+    for _ in range(5):  # nobody is served
+        s = port.step(s, None, root, quat, jp.zeros(n), jp.tile(port.rest, (n, 1, 1)), ones, ~ones, True, 1.0, serve=lambda k, e, *_: e)
+    assert float(s["all"]["n"][0]) == n

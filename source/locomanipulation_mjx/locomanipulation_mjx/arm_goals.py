@@ -34,7 +34,7 @@ def rotation_angle(a, b):
 
 
 class ArmGoals:
-    def __init__(self, cfg: dict, pool: dict, soft_limits: dict, default_q: np.ndarray, step_dt: float, slots: int = 48,
+    def __init__(self, cfg: dict, pool: dict, soft_limits: dict, default_q: np.ndarray, step_dt: float, slots: int = 96,
                  arms: Arms | None = None):
         """pool: main's file. soft_limits: joint -> (low, high), main's soft_joint_pos_limits. default_q: (15,)."""
         self.c = c = cfg["commands"]["arm_targets"]
@@ -211,7 +211,9 @@ class ArmGoals:
         hold5 = jp.where(within(c["curriculum_reach_pos_tol"], c["curriculum_reach_rot_tol"]) & on, e["hold5"] + dt, 0.0)
         reached5 = e["reached5"] | ((hold5 >= c["curriculum_reach_hold_s"]) & on)
         walked = e["walked"] | (on & ~still)
-        counted = (e["left"] - dt <= 0.0) & on & ~e["rest"] & ~e["segment"]
+        # judged once, on the step the time runs out: an env waiting for a slot has none left already
+        ended = (e["left"] > 0.0) & (e["left"] - dt <= 0.0)
+        counted = ended & on & ~e["rest"] & ~e["segment"]
         kinds = jp.stack([counted, counted & e["needs_legs"], counted & ~e["needs_legs"], counted & ~walked])
         n, hit = a["n"] + kinds.sum(1), a["hit"] + (kinds & reached5).sum(1)
         full, share, level = n[0] >= c["curriculum_window"], hit[0] / jp.maximum(n[0], 1.0), a["level"]
