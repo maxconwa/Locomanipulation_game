@@ -59,7 +59,7 @@ try:
         print(f"[CHECK] {len(diff)} differences from main's config", *diff[:60], sep="\n  ")
         code = int(bool(diff))
     else:
-        path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+        path.write_text(json.dumps(data, indent=1) + "\n")
         print(f"[DUMP] {path}")
 except Exception:
     import traceback

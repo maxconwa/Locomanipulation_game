@@ -9,6 +9,7 @@ reference; this package reads its values and Isaac-free modules rather than copy
   a few mm.
   SuperMimic (LMG 4090, mjlab) trains on this file too: tell them when it changes. They keep the MJCF's feet and wrist-yaw
   colliders and leave out pairs within two joints; here only parent and child are left out, as in PhysX.
+- `observations.py`, `sensors.py`, `safety.py`: the observation groups, the IMU and encoder models, falls and e-stops.
 - `rewards.py`: the 84 reward terms (46 legs, 38 arms), with their parameters from the config snapshot.
 - `tests/`: `python -m pytest source/locomanipulation_mjx/tests`, on the CPU, no simulator needed. `test_rewards.py` runs
   main's own reward functions beside the port's; it needs torch 2.7 and an Isaac Lab checkout (`ISAACLAB_PATH`), else it skips.

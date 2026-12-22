@@ -13,7 +13,8 @@ from unittest.mock import MagicMock
 from locomanipulation_mjx.shared import GAME
 
 ISAACLAB = Path(os.environ.get("ISAACLAB_PATH", Path.home() / "IsaacLab")) / "source/isaaclab/isaaclab"
-REAL = {"isaaclab.utils.math": ISAACLAB / "utils/math.py", "isaaclab_real_rewards": ISAACLAB / "envs/mdp/rewards.py"}
+REAL = {"isaaclab.utils.math": ISAACLAB / "utils/math.py", "isaaclab_real_rewards": ISAACLAB / "envs/mdp/rewards.py",
+        "isaaclab_real_observations": ISAACLAB / "envs/mdp/observations.py"}
 STUBBED = ("isaaclab", "isaaclab_tasks", "isaacsim", "omni", "pxr", "carb", "warp", "trimesh")
 
 
@@ -57,8 +58,14 @@ class _Stub(types.ModuleType):
         if name.startswith("__"):
             raise AttributeError(name)
         real = {"ManagerTermBase": ManagerTermBase, "SceneEntityCfg": SceneEntityCfg}
-        made = (real[name] if name in real else _Marker() if name.isupper() else (lambda c=None, **k: c if c else (lambda x: x))
-                if name == "configclass" else _class(name))
+        if name in real:
+            made = real[name]
+        elif name.isupper():
+            made = _Marker()
+        elif name[0].islower():  # a decorator (configclass, generic_io_descriptor), with or without arguments
+            made = lambda f=None, **k: f if f else (lambda x: x)  # noqa: E731
+        else:
+            made = _class(name)
         setattr(self, name, made)
         return made
 
