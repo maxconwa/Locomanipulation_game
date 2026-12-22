@@ -32,12 +32,14 @@ def ramp_between(warm, target, ramp):
 class Env:
     def __init__(self, pool: dict, n: int = 4096, seed: int = 42, hz: int = 100, colliders: str = "isaac", slots: int = 96,
                  iterations: int = 20, ls_iterations: int = 30, ncon: int = 32, nccd: int = 32, njmax: int = 400, cfg: dict | None = None,
-                 friction: str = "static", cone: str = "elliptic", impratio: float = 20.0):
+                 friction: str = "static", cone: str = "elliptic", impratio: float = 20.0, inner: int = 1):
         self.cfg = cfg = cfg or config.load(hz)
         self.n, self.dec, self.dt = n, cfg["decimation"], cfg["sim"]["dt"]
         self.step_dt = self.dt * self.dec
         self.m = m = model.training_spec(cfg, colliders).compile()
         m.opt.iterations, m.opt.ls_iterations = iterations, ls_iterations
+        # inner: MuJoCo steps per physics step with the torques held, as PhysX's TGS divides one among its iterations
+        self.inner, m.opt.timestep = inner, self.dt / inner
         # as evals/mujoco/sim.py: with the pyramidal cone and impratio 1 a planted foot creeps
         m.opt.cone, m.opt.impratio = {"elliptic": mujoco.mjtCone.mjCONE_ELLIPTIC, "pyramidal": mujoco.mjtCone.mjCONE_PYRAMIDAL}[cone], impratio
         joints = [m.joint(j).name for j in range(1, m.njnt)]
@@ -241,8 +243,11 @@ class Env:
             drive, motor, spring = self.drive(drive, target[:, h], q[:, h], dq[:, h], mo["kp"][:, h], mo["kd"][:, h], mo["effort"][:, h])
             tau = tau.at[:, h].set(motor)
             ctrl = jp.where(self.implicit, target, tau).at[:, h].set(spring)
-            d = self.vstep(self.mx, d.replace(ctrl=ctrl, xfrc_applied=xfrc))
-            foot, ground, pair = self.contacts(d, n)
+            d, seen = d.replace(ctrl=ctrl, xfrc_applied=xfrc), []
+            for _ in range(self.inner):
+                d = self.vstep(self.mx, d)
+                seen.append(self.contacts(d, n))
+            foot, ground, pair = (sum(x) / self.inner for x in zip(*seen))
             feet.append(foot)
             pairs = jp.maximum(pairs, pair)
             hit = self.estop(d.qpos[:, 7:], d.qvel[:, 6:], target, e["fresh"] & (k == 0))
