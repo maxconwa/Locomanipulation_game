@@ -1,0 +1,109 @@
+"""Run a checkpoint here with parts of the task switched off or changed, on the CPU or GPU, to find what makes it behave
+unlike in Isaac Lab. Prints the tracking metrics and the terms that show jitter.
+
+    python probe_policy.py --checkpoint <run>/checkpoints/agent_124800.pt --off friction noise drive [--hz 500] [--seeds 0 1 2]
+
+--off: friction (one value, 0.8), mass, payload, joint_friction, gains, encoder, imu, obs_noise, prepose, pushes, drive
+(rigid hip rolls), sampling (mean actions); or all. --delay LOW HIGH in physics steps."""
+import argparse
+import time
+from pathlib import Path
+
+import jax
+import jax.numpy as jp
+import numpy as np
+import torch
+
+from locomanipulation_mjx import config, ppo
+from locomanipulation_mjx.env import Env
+
+PARTS = ("friction", "mass", "payload", "joint_friction", "gains", "encoder", "imu", "obs_noise", "prepose", "pushes", "drive", "sampling")
+ap = argparse.ArgumentParser()
+ap.add_argument("--checkpoint", required=True, type=Path)
+ap.add_argument("--off", nargs="*", default=[], choices=[*PARTS, "all"])
+ap.add_argument("--on", nargs="*", default=[], choices=PARTS, help="with --off all: these stay on")
+ap.add_argument("--hz", type=int, default=100)
+ap.add_argument("--delay", type=int, nargs=2, default=None)
+ap.add_argument("--iterations", type=int, default=20)
+ap.add_argument("--envs", type=int, default=64)
+ap.add_argument("--warmup", type=int, default=400)
+ap.add_argument("--steps", type=int, default=600)
+ap.add_argument("--seeds", type=int, nargs="*", default=[0])
+a = ap.parse_args()
+off = (set(PARTS) if "all" in a.off else set(a.off)) - set(a.on)
+cfg = config.load(100)
+e, dec = cfg["events"], a.hz // 100
+assert dec * 100 == a.hz
+if dec > 1:  # main's sync_physics_rate, from its times in ms
+    cfg["sim"]["dt"], cfg["decimation"] = 1.0 / a.hz, dec
+    cfg["action_delay_range"] = [round(8 * a.hz / 1000), round(28 * a.hz / 1000)]
+    cfg["rewards"]["legs"]["feet_contact_forces"]["params"]["window"] = max(1, min(dec, round(0.006 * a.hz)))
+    cfg["scene"]["robot"]["actuators"]["arms"]["joint_names_expr"] += cfg["scene"]["robot"]["actuators"].pop("arms_implicit")["joint_names_expr"]
+    cfg["scene"]["robot"]["actuators"]["arms"]["armature"].update({"left_wrist_roll_joint": 0.0045, "right_wrist_roll_joint": 0.0054})
+if a.delay:
+    cfg["action_delay_range"] = a.delay
+one = lambda name, **kw: e[name]["params"].update(kw)  # noqa: E731
+if "friction" in off:
+    one("physics_material", static_friction_range=[0.8, 0.8], dynamic_friction_range=[0.8, 0.8])
+if "mass" in off:
+    one("add_torso_mass", mass_distribution_params=[0.0, 0.0])
+    one("arm_link_mass", mass_distribution_params=[1.0, 1.0])
+if "payload" in off:
+    one("hand_payload", zero_prob=1.0)
+if "joint_friction" in off:
+    one("joint_friction", scale_range=[1.0, 1.0])
+if "gains" in off:
+    one("actuator_scales", gain_range=[1.0, 1.0], strength_range=[1.0, 1.0], joint_gain_ranges={})
+if "encoder" in off:
+    cfg["encoder_offset_rad"] = {k: 0.0 for k in cfg["encoder_offset_rad"]}
+if "imu" in off:
+    z = [0.0, 0.0]
+    cfg["lowstate_imu"].update(gyro_bias=[0.0] * 3, gyro_bias_center=[0.0] * 3, gyro_noise=0.0, quat_noise_deg=0.0, vibration_per_target_rate=0.0,
+                               quat_bias_deg={k: z for k in ("roll", "pitch", "yaw")})
+if "obs_noise" in off:
+    for g in ("legs", "arms"):
+        for t in cfg["observations"][g].values():
+            if isinstance(t, dict):
+                t["noise"] = None
+if "prepose" in off:
+    one("prepose", prob=0.0)
+if "pushes" in off:
+    one("wrist_contact", rate_per_min=0.0)
+cfg["hip_roll_drive"]["rigid_prob"] = 1.0 if "drive" in off else cfg["hip_roll_drive"]["rigid_prob"]
+
+run, at = a.checkpoint.parents[1], int(a.checkpoint.stem.split("_")[1])
+state = torch.load(run / f"curriculum/state_{at}.pt", map_location="cpu", weights_only=False)["env_state"]
+modules, pool = (torch.load(p, map_location="cpu", weights_only=False) for p in (a.checkpoint, run / "arm_goal_pool.pt"))
+held = lambda: ({k: jp.full((), int(state["base_velocity"][f"{k}_kernel_stage"]), jp.int32) for k in ("lin", "ang")},  # noqa: E731
+                jp.full((), int(state["arm_targets"]["curriculum_level"]), jp.int32))
+SHOW = ("ang_vel_xy_standing", "standing_ankle_vel", "standing_action_rate", "feet_impact_vel", "action_accel", "feet_swing_height_tracking")
+rows = []
+for seed in a.seeds:
+    t0 = time.time()
+    env = Env(pool, a.envs, seed=seed, cfg=cfg, slots=min(96, max(8, a.envs // 4)), iterations=a.iterations)
+    # the ramps are over from the first draw: the drive's share, the delays
+    S, out = env.init(jax.random.PRNGKey(seed), over=True)
+    S["velocity"]["all"]["stage"], S["goals"]["all"]["level"] = held()
+    obs = out["obs"]
+    learner = ppo.Learner(cfg, {k: v.shape[1] for k, v in obs.items()}, {"legs": 12, "arms": 15}, a.envs)
+    s = jax.tree.map(lambda x: x.astype(jp.float32), ppo.from_torch(learner.init(jax.random.PRNGKey(0)), modules))
+    memory = learner.memory()
+
+    def step(S, s, memory, obs, key):
+        act, new = learner.act(s, obs, memory, None if "sampling" in off else key)
+        S, out = env._step(S, act["action"], act["mean"])
+        S["velocity"]["all"]["stage"], S["goals"]["all"]["level"] = held()
+        return S, jax.tree.map(lambda x: x * ~(out["terminated"] | out["timeout"])[:, None], new), out["obs"], out["log"]
+    step, logs = env.jit(step, donate=(0,)), []
+    for i in range(a.warmup + a.steps):
+        S, memory, obs, log = step(S, s, memory, obs, jax.random.PRNGKey(10**6 * (seed + 1) + i))
+        if i >= a.warmup:
+            logs.append(log)
+    logs = jax.device_get(logs)
+    m, names = {k: float(v) for k, v in env.velocity.metrics(S["velocity"], 300).items()}, env.rewards["legs"].names
+    rows.append([m["cos"], m["lin_err"], m["ang_err"], m["turn_sense"], 100 * np.mean([x["fell"] for x in logs]), 100 * np.mean([x["pos_error"] for x in logs]),
+                 *(np.mean([x["terms"]["legs"][names.index(k)] for x in logs]) for k in SHOW)])
+    print(f"  seed {seed}: cos {m['cos']:.3f} lin_err {m['lin_err']:.3f} ({time.time() - t0:.0f} s)", flush=True)
+r = np.array(rows)
+print(f"[PROBE] off={sorted(off) if off != set(PARTS) else 'all'} hz={a.hz} delay={cfg['action_delay_range']} it={a.iterations} envs={a.envs} seeds={len(a.seeds)}: "
+      + ", ".join(f"{k} {v:.3f}+-{sd:.3f}" for k, v, sd in zip(("cos", "lin_err", "ang_err", "turn", "falls%", "wrist_cm", *SHOW), r.mean(0), r.std(0))), flush=True)

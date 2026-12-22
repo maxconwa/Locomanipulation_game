@@ -77,7 +77,8 @@ class Env:
         # each env's own masses, payload and friction, drawn once
         fields, self.drawn = randomize.startup(cfg, m, n, seed)
         f32 = lambda x: jp.asarray(x, jp.float32)  # noqa: E731
-        base = mjx.put_model(m, impl="warp", graph_mode=warp.JaxCallableGraphMode.WARP_STAGED_EX)
+        modes = warp.JaxCallableGraphMode  # one captured CUDA graph; the CPU has none
+        base = mjx.put_model(m, impl="warp", graph_mode=modes.WARP_STAGED_EX if jax.default_backend() == "gpu" else modes.NONE)
         self.mx = base.tree_replace({k: f32(v) for k, v in fields.items()})
         self.axes = jax.tree.map(lambda _: None, base).tree_replace({k: 0 for k in fields})
         self.blank = mjx.make_data(m, impl="warp", naconmax=ncon * n, naccdmax=nccd * n, njmax=njmax)
@@ -164,13 +165,14 @@ class Env:
         r = np.array([self.cfg["commands"]["reward_share"][f"lambda_{a}_range"] for a in AGENTS])
         return r[:, 0], r[:, 1] - r[:, 0]
 
-    def init(self, key):
-        """-> the state and the first observations, every env at a fresh start with its arm goal already drawn."""
+    def init(self, key, over: bool = False):
+        """-> the state and the first observations, every env at a fresh start with its arm goal already drawn. over: past the
+        warm start and its ramps (a trained policy's episodes)."""
         n, k = self.n, jax.random.split(key, 6)
         cfg, u = self.cfg["hip_roll_drive"], lambda i, r: jax.random.uniform(k[i], (n, 2), minval=r[0], maxval=r[1])  # noqa: E731
 
         def first(k):
-            w = {"step": jp.zeros((), jp.int32), "enabled": jp.zeros((), bool), "enabled_at": jp.zeros((), jp.int32), "streak": jp.zeros((), jp.int32),
+            w = {"step": jp.zeros((), jp.int32), "enabled": jp.full((), over), "enabled_at": jp.full((), -10**6 if over else 0, jp.int32), "streak": jp.zeros((), jp.int32),
                  "sport": {x: jp.full((), jp.nan, jp.float32) for x in ("lin_err", "ang_err", "cos", "speed_ratio", "turn_ratio", "turn_sense")}}
             e = self._episode(k[0], self._ramps(w))
             data = jax.vmap(lambda q, v: self.blank.replace(qpos=q, qvel=v))(e.pop("qpos"), e.pop("qvel"))
@@ -185,7 +187,7 @@ class Env:
         def serve(s, key):
             links = self.fk(s["data"].qpos, s["data"].qvel, self.com)
             hung = self.start.share(s["env"]["gantry"], 0.0) > 0
-            e = self.goals._serve(key, s["goals"]["env"], 1, 0.0, hung, links.pos[:, self.pelvis], links.quat[:, self.pelvis], jp.zeros(n))
+            e = self.goals._serve(key, s["goals"]["env"], 1, 1.0 if over else 0.0, hung, links.pos[:, self.pelvis], links.quat[:, self.pelvis], jp.zeros(n))
             return {**s, "goals": {"env": e, "all": s["goals"]["all"]}}
         serve = self.jit(serve)
         for i in range(-(-n // self.goals.slots) + 1):
