@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from locomanipulation_mjx import config, ppo
-from locomanipulation_mjx.env import Env
+from locomanipulation_mjx.env import FRICTIONS, Env
 from locomanipulation_mjx.maths import quat_apply_inverse
 from locomanipulation_mjx.safety import roll_pitch
 
@@ -27,7 +27,7 @@ ap.add_argument("--on", nargs="*", default=[], choices=PARTS, help="with --off a
 ap.add_argument("--hz", type=int, default=100)
 ap.add_argument("--delay", type=int, nargs=2, default=None)
 ap.add_argument("--iterations", type=int, default=20)
-ap.add_argument("--friction", default="static", choices=["static", "dynamic"])
+ap.add_argument("--friction", default="static", choices=FRICTIONS)
 ap.add_argument("--cone", default="elliptic", choices=["elliptic", "pyramidal"])
 ap.add_argument("--impratio", type=float, default=20.0)
 ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")

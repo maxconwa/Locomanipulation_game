@@ -20,6 +20,7 @@ from .velocity import VelocityCommand, where
 FEET = ["left_ankle_roll_link", "right_ankle_roll_link"]
 AGENTS = ("legs", "arms")
 FORCE_BINS = np.r_[0.0, np.arange(1.0, 3002.0, 25.0), 1e9]  # N, for the log's percentiles
+FRICTIONS = ("static", "dynamic", "stickslip")
 OTHER = {"legs": "arms", "arms": "legs"}
 
 
@@ -34,6 +35,9 @@ class Env:
                  iterations: int = 20, ls_iterations: int = 30, ncon: int = 32, nccd: int = 32, njmax: int = 400, cfg: dict | None = None,
                  friction: str = "static", cone: str = "elliptic", impratio: float = 20.0, inner: int = 1, soles: str = "mesh",
                  speed_cap: bool = False, grippers: str = "mjcf"):
+        # friction: which of Isaac's two coefficients holds a foot. "stickslip": the static one until it slips, then the dynamic
+        assert friction in FRICTIONS and (friction != "stickslip" or cone == "elliptic"), "stickslip reads the elliptic cone's state"
+        self.friction = friction
         self.cfg = cfg = cfg or config.load(hz)
         self.n, self.dec, self.dt = n, cfg["decimation"], cfg["sim"]["dt"]
         self.step_dt = self.dt * self.dec
@@ -83,8 +87,9 @@ class Env:
         self.contacts = contacts.Contacts(m, [model.mjcf_name(x) for x in links], [(model.mjcf_name(a), model.mjcf_name(b)) for a, b in L.pairs], FEET)
         self.motors, self.depth = randomize.MotorScales(cfg, L, motors["implicit"]), actuation.history_depth(cfg)
         # each env's own masses, payload and friction, drawn once
-        fields, self.drawn = randomize.startup(cfg, m, n, seed, friction)
+        fields, self.drawn = randomize.startup(cfg, m, n, seed, "dynamic" if friction == "dynamic" else "static")
         f32 = lambda x: jp.asarray(x, jp.float32)  # noqa: E731
+        self.sliding = f32(self.drawn["sliding"])
         modes = warp.JaxCallableGraphMode  # one captured CUDA graph; the CPU has none
         base = mjx.put_model(m, impl="warp", graph_mode=modes.WARP_STAGED_EX if jax.default_backend() == "gpu" else modes.NONE)
         self.mx = base.tree_replace({k: f32(v) for k, v in fields.items()})
@@ -105,10 +110,12 @@ class Env:
 
     def tables(self):
         """The per-env model fields, the goal pool: megabytes that would otherwise be written into every program."""
-        return {"mx": self.mx, "com": self.com, "weight": self.start.weight, "pool": self.goals.pool}
+        t = {"mx": self.mx, "com": self.com, "weight": self.start.weight, "pool": self.goals.pool}
+        return {**t, "sliding": self.sliding} if self.friction == "stickslip" else t
 
     def _use(self, t):
         self.mx, self.com, self.start.weight, self.goals.pool = t["mx"], t["com"], t["weight"], t["pool"]
+        self.sliding = t.get("sliding", self.sliding)
 
     def jit(self, f, donate=()):
         """jax.jit(f) for an f that uses the env, its tables passed in at every call."""
@@ -167,7 +174,7 @@ class Env:
                 "rigid": jax.random.uniform(k[6], (n,)) < 1.0 - ramps[0] * (1.0 - d["rigid_prob"]),
                 "smooth": jp.zeros((n, 27)), "smooth_prev": jp.zeros((n, 27)), "fresh": jp.ones(n, bool), "tripped": jp.zeros((n, 2), bool),
                 "share": jax.random.uniform(k[7], (n, 2)) * self._span()[1] + self._span()[0], "pushes": self.pushes.init(n),
-                "episode_return": jp.zeros((n, 2))}
+                "episode_return": jp.zeros((n, 2)), **({"slipping": jp.zeros((n, 2), jp.int32)} if self.friction == "stickslip" else {})}
 
     def _span(self):
         r = np.array([self.cfg["commands"]["reward_share"][f"lambda_{a}_range"] for a in AGENTS])
@@ -237,6 +244,7 @@ class Env:
             xfrc = xfrc.at[:, b].set(hands[:, i])
         drive = {**s["drive"], **e["rotor"], "rigid": e["rigid"]}
         imu, dq_filter, mo = e["imu"], e["dq_filter"], e["motors"]
+        slipping = e.get("slipping")
         trips, feet, pairs = {b: jp.zeros(n, bool) for b in AGENTS}, [], 0.0
         cuts = []
         for k in range(self.dec):
@@ -252,7 +260,11 @@ class Env:
             d, seen = d.replace(ctrl=ctrl, xfrc_applied=xfrc), []
             for _ in range(self.inner):
                 before = d.qpos
-                d = self.vstep(self.mx, d)
+                if self.friction == "stickslip":  # as the last MuJoCo step left each foot
+                    d = self.vstep(self.contacts.with_slip(self.mx, self.sliding, slipping), d)
+                    slipping = self.contacts.slipping(d, slipping)
+                else:
+                    d = self.vstep(self.mx, d)
                 if self.speed_cap is not None:
                     qpos, qvel, cut = actuation.cap_speed(before, d.qpos, d.qvel, self.speed_cap, self.dt / self.inner)
                     d = d.replace(qpos=qpos, qvel=qvel)
@@ -306,6 +318,9 @@ class Env:
         e = {**e, "history": history, "legs_target": legs, "prev_dq": d.qvel[:, 6:], "rotor": {x: drive[x] for x in ("pos", "vel")},
              "smooth": smooth, "smooth_prev": e["smooth"], "fresh": jp.zeros(n, bool), "tripped": jp.stack([trips[b] for b in AGENTS], 1),
              "episode_return": e["episode_return"] + jp.stack([reward[b] for b in AGENTS], 1)}
+        if self.friction == "stickslip":
+            e["slipping"] = slipping
+            log["slipping"] = ((slipping > 0) & log["down"]).sum() / jp.maximum(log["down"].sum(), 1)
         log["episode_return"] = (e["episode_return"] * done[:, None]).sum(0) / jp.maximum(done.sum(), 1)
         e = where(done, fresh, e)
         velocity = self.velocity.reset(s["velocity"], done, fell, self.velocity.draw(k_vel, n, jp.zeros(n, bool)))
