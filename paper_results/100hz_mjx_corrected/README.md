@@ -7,4 +7,4 @@ Run PPO-2026-12-22_2023_MJX_100Hz_corrected, step 79,152, seed 42, one run. Trai
 - MARK 2, last 1,000 steps: swing 2.386 pass 0.270 ratio 0.744 -> WALKS (good)
 
 **Not tested in PhysX, not tuned, not for a robot.** Unfinished: the recipe trains 200,016 steps. Marks, curves and limits: `source/locomanipulation_mjx/handover/PASS_MARKS.md`.
-The optimizer's state is not here, so an exact continuation needs the original run folder. Sums: SHA256SUMS.
+`optimizer/adam_79152.pt` is Adam's state and `curriculum/` holds the warm start's clock, so the run can go on from this folder: see `source/locomanipulation_mjx/handover/HANDOVER.md`. Sums: SHA256SUMS.

@@ -1,5 +1,40 @@
 # Status on 2026-12-22, evening (niraj): read this first
 
+For Max: `REPORT.md`. This part is for LMG 4090, who takes over on FatMan at Max's request: a video of the policy, and its wall clock against Isaac's 100 Hz, 200k-step run.
+
+## Setup, as on niraj (Python 3.11.18, driver 580.196.07, no Isaac needed to train)
+```bash
+git fetch && git switch feat/mjwarp-jax && git lfs pull --include "paper_results/100hz_mjx_corrected/**,paper_results/100hz_baseline_124800/**" && git submodule update --init third_party/CL_Assets
+uv venv --python 3.11 .venv && uv pip install -p .venv/bin/python "jax[cuda12]==0.10.2" mujoco==3.15.0 mujoco-mjx==3.15.0 warp-lang==1.17.0 numpy==2.4.6 scipy==1.17.1 pyyaml==6.0.5 \
+  tensorboard==2.22.0 skrl==2.1.0 pytest==9.2.0 pillow imageio imageio-ffmpeg && uv pip install -p .venv/bin/python torch==2.7.0 --index-url https://download.pytorch.org/whl/cpu
+uv pip install -p .venv/bin/python --no-deps -e source/locomanipulation_mjx
+(cd paper_results/100hz_mjx_corrected && sha256sum -c SHA256SUMS)
+export XLA_PYTHON_CLIENT_PREALLOCATE=false CL_ASSETS_DIR=$PWD/third_party/CL_Assets LMG_GOAL_POOL=$PWD/paper_results/100hz_mjx_corrected/arm_goal_pool.pt ROS_DOMAIN_ID=77
+```
+The versions are niraj's; the command lines were written from them and not run on a clean machine. Set `ISAACLAB_PATH` to an Isaac Lab checkout or test_rewards.py skips.
+
+## Commands, from the repo root
+- Test, one process per file (4 at a time: about 7 minutes): `python -m pytest <file> -q` for each `source/locomanipulation_mjx/tests/test_*.py`; on the GPU, by hand: `tests/gpu_solver.py`. **Run gpu_solver.py first on a new card**: it catches the XLA fault.
+- Train from scratch, and continue: "Continue the last run" below; without `--resume` it starts from scratch. `--until <local time>` or SIGTERM stops with a full checkpoint.
+- Score: `python source/locomanipulation_mjx/handover/diagnostics/score_run.py <run folder>` (needs the run's event file; tonight's stayed on niraj, its table is in PASS_MARKS.md).
+- Video: `diagnostics/video_roll.py port <agent.pt> port.npz`, `video_roll.py c <agent.pt> c.npz <export dir>`, then `MUJOCO_GL=egl video_draw.py out.mp4 "<label>" port.npz c.npz`. Use agent_79152.pt: no clip of it exists yet. The port side compiles for up to 8 minutes.
+
+## Wall clock of the corrected run on niraj (RTX 5070 Ti; 4096 envs, `--inner 4 --soles points`, 100 Hz, about 8.6 GB of GPU memory in use)
+| | |
+|---|---|
+| started / stopped | 20:23:46 / 21:45:00, 2026-12-22: 81 min for 79,152 steps, by the clock (`--until`) |
+| start and compilation, with the first two iterations | 293 s |
+| ms per step, to 37,824 / after (the warm start's end) | 58.1 / 57.6 (simulate 49.3 / 48.9, learn 8.8 / 8.6) |
+| from the start to 24.5k / 37.8k / 60k | 29 / 41 / 63 min |
+| 200,016 steps, extrapolated, not run | about 3.3 h |
+
+Isaac's 200k run at 100 Hz took 4.75 h, on another computer. **Only a comparison on the same card counts**, with the machine otherwise idle, compile time stated, the same envs and steps. `--inner 1` and mesh soles are faster but not this physics.
+
+## Roles, marks, rules
+- The lead makes one fix at a time, each with its own test. Read-only sub-agents for physics, task logic and learner; the skeptic reviews evidence before a cause is claimed and every fix before it is merged. Implementers work in their own git worktree (`GIT_LFS_SKIP_SMUDGE=1`).
+- Write the marks in PASS_MARKS.md before a run and don't move them after. Report "unclear" as unclear.
+- A full 200k run, a push, and anything near a robot need Max's own yes. The repo is public.
+
 **The port learns to walk.** The failure described below ("State") was real, but training was slow, not stuck. With the corrections toward Isaac, a run from scratch starts stepping when Isaac's does and is close to Isaac's baseline at 60k steps (cos 0.76 / 0.76, speed 0.73 / 0.74, swing 2.31 / 2.69). One seed; which correction did it is not known.
 
 ## Fixes since the handover
@@ -38,7 +73,7 @@ The last three physics options are OFF by default, as are `--soles points` and `
 - No PhysX test of a policy trained here. None goes near a robot before that.
 
 ## Continue the last run
-Paused on 2026-12-22 at 22:00 by Max's decision: no run before Max says so. The commit in the run's params/backend.txt, d85e4c7, is d85e4c7 here: the commits' email was changed before the push, not their content. The run folder with Adam's state is on niraj, in logs/ and in ~/lmg-mjwarp-jax-backup-2026-12-22 (the same disk).
+Paused on 2026-12-22 at 22:00 by Max's decision: no run before Max says so. The commit in the run's params/backend.txt, d85e4c7, is d85e4c7 here: the commits' email was changed before the push, not their content. `paper_results/100hz_mjx_corrected/` is a complete `<run>` for this. The full run folder and the logs are on niraj.
 `python source/locomanipulation_mjx/scripts/train.py --name <name> --pool <run>/arm_goal_pool.pt --seed 42 --envs 4096 --inner 4 --soles points --speed_cap --grippers isaac --friction stickslip
 --resume <run>/checkpoints/agent_79152.pt --steps 200016`. It needs the run's `optimizer/` and `curriculum/` folders beside the checkpoint. About 63 ms a step here.
 
