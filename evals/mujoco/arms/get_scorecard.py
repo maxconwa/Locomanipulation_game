@@ -56,6 +56,7 @@ from evals.common import arms_scorecard as A  # noqa: E402
 from evals.common import conditions as C  # noqa: E402
 from evals.common import legs_scorecard as L  # noqa: E402
 from evals.common import outputs, runs, scorecard  # noqa: E402
+from evals.common import seeding as S  # noqa: E402
 from evals.mujoco import colliders as COL  # noqa: E402
 
 D = C.DEFAULTS[("mujoco", "arms")]
@@ -72,8 +73,8 @@ def job(spec):
     coupled = legs_export is not None
     sim = R.make_sim(settings, legs_export, arms_export, plant, pinned=not coupled, share=share, drive=drive,
                      obs_delay_ms=obs_delay_ms)
-    rng = np.random.default_rng(seed + e)
-    pool, goal_rng = R.GoalPool(settings), np.random.default_rng(seed + 10_000 + e)
+    rng = S.rng(seed, "robot", e)
+    pool, goal_rng = R.GoalPool(settings), S.rng(seed, "goals", e)
     steps, lead = int(round(A.GOAL_S / sim.policy_dt)), int(round(A.WALK_LEAD_S / sim.policy_dt))
     out = []
     for cmds in [None] + ([walk_cmds] if coupled else []):
@@ -140,7 +141,7 @@ def conditions_suffix(checkpoint: str, a) -> str:
             suffix += f"_level{a.level}"
     return (suffix + ("_stands" if a.legs_checkpoint and a.walk_stands else "") + C.reward_share_suffix(a.reward_share)
             + C.drive_suffix(a.drive) + C.obs_delay_suffix(a.obs_delay_ms)
-            + C.colliders_suffix(a.colliders))
+            + C.colliders_suffix(a.colliders) + S.suffix())
 
 
 def out_base(checkpoint, a) -> str:
@@ -182,7 +183,7 @@ def score_one(a, checkpoint: str):
     if not settings["arm_goals"]:
         raise SystemExit("[evals] the arms' export never trained an arm goal (arm_goals: false)")
     share = R.reward_share(settings, a.reward_share)
-    rng = np.random.default_rng(a.seed)
+    rng = S.rng(a.seed, "commands")
     if a.walk_stands:
         walk = np.stack([L.training_commands(a.goals, rng, settings["command_sampler"]) for _ in range(a.num_envs)])
     else:
@@ -224,7 +225,8 @@ def score_one(a, checkpoint: str):
                          **({"level": a.level, "walk": "training_with_stands" if a.walk_stands else "training",
                              "standing": "riding"} if coupled else {}),
                          wrist_up_cone_deg=R.wrist_up_cone(settings), **R.reward_share_condition(share),
-                         **C.drive_condition(a.drive), **C.colliders_condition(a.colliders), **C.obs_delay_condition(a.obs_delay_ms)))
+                         **C.drive_condition(a.drive), **C.colliders_condition(a.colliders), **C.obs_delay_condition(a.obs_delay_ms),
+                         **S.condition()))
     ref_path = out_base(checkpoint, argparse.Namespace(**{**vars(a), "ik_only": True})) + ".json"
     ref = reference_for(res, ref_path)
     res["reference"] = ref_path if ref else None
@@ -258,6 +260,7 @@ def main():
     p.add_argument("--force", action="store_true")
     p.add_argument("--out")
     COL.add_argument(p)
+    S.add_argument(p)
     a = p.parse_args()
     if a.run:
         from evals.common import dispatch

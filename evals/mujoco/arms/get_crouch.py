@@ -46,6 +46,7 @@ from evals.common import arms_scorecard as A  # noqa: E402
 from evals.common import conditions as C  # noqa: E402
 from evals.common import outputs, runs, scorecard  # noqa: E402
 from evals.common.scorecard import Row  # noqa: E402
+from evals.common import seeding as S  # noqa: E402
 from evals.mujoco import colliders as COL  # noqa: E402
 
 D = C.DEFAULTS[("mujoco", "arms")]
@@ -66,8 +67,8 @@ def job(spec):
     torch.set_num_threads(1)
     e, settings, arms_export, legs_export, plant, drops, repeats, goal_s, seed, share = spec
     sim = R.make_sim(settings, legs_export, arms_export, plant, pinned=False, share=share)
-    rng = np.random.default_rng(seed + e)
-    pool, goal_rng = R.GoalPool(settings), np.random.default_rng(seed + 10_000 + e)
+    rng = S.rng(seed, "robot", e)
+    pool, goal_rng = R.GoalPool(settings), S.rng(seed, "goals", e)
     steps, last = int(round(goal_s / sim.policy_dt)), int(round(END_S / sim.policy_dt))
     held = int(round(A.REACH_HOLD_S / sim.policy_dt))
     order = goal_rng.permutation(np.repeat(np.asarray(drops, float), repeats))
@@ -239,7 +240,7 @@ def out_base(checkpoint: str, a) -> str:
         tail = f"_with_{runs.short(runs.run_dir_of(a.legs_checkpoint))}_{runs.step_of(a.legs_checkpoint)}"
     if a.plant != "isaac":
         tail += f"_{a.plant}"
-    tail += C.colliders_suffix(a.colliders)
+    tail += C.colliders_suffix(a.colliders) + S.suffix()
     return str(outputs.base(runs.name(runs.run_dir_of(checkpoint)), "mujoco", "arms", "crouch", runs.step_of(checkpoint), tail))
 
 
@@ -281,7 +282,7 @@ def score_one(a, checkpoint: str) -> int:
                **C.stamp("mujoco", "arms", test="crouch", standing="riding", num_envs=a.num_envs, repeats=a.repeats, goal_s=a.goal_s,
                          drops=drops, seed=a.seed, plant=a.plant, actions="mean", legs="policy",
                          wrist_up_cone_deg=R.wrist_up_cone(settings), **R.reward_share_condition(share),
-                         **C.colliders_condition(a.colliders)))
+                         **C.colliders_condition(a.colliders), **S.condition()))
     scorecard.write(base, res, rows(res), header(res))
     print(open(base + ".md").read())
     print(f"[evals] wrote {base}.json / .md")
@@ -304,6 +305,7 @@ def main():
     p.add_argument("--force", action="store_true")
     p.add_argument("--out")
     COL.add_argument(p)
+    S.add_argument(p)
     a = p.parse_args()
     if a.run:
         from evals.common import dispatch

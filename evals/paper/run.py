@@ -45,8 +45,8 @@ def share(legs: float, arms: float) -> str:
 
 def jobs(checkpoint: str, lambdas: list[float], base: str, kinds: set[str], quick: bool) -> list[tuple[str, list[str]]]:
     """(out base, command) per scorecard, the cheap ones first."""
-    # the paper's numbers are with the MJCF's own colliders
-    py, ck = sys.executable, ["--checkpoint", checkpoint, "--colliders", "old"]
+    # the paper's numbers are with the MJCF's own colliders and the earlier seeding
+    py, ck = sys.executable, ["--checkpoint", checkpoint, "--colliders", "old", "--seeding", "offset"]
     small_arms = ["--num_envs", "8", "--goals", "4"] if quick else []
     small_legs = ["--num_envs", "8", "--segments_per_env", "3"] if quick else []
     out = []

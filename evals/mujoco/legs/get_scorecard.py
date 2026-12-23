@@ -40,6 +40,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 from evals.common import conditions as C  # noqa: E402
 from evals.common import legs_scorecard as L  # noqa: E402
 from evals.common import outputs, runs, scorecard  # noqa: E402
+from evals.common import seeding as S  # noqa: E402
 from evals.mujoco import colliders as COL  # noqa: E402
 
 D = C.DEFAULTS[("mujoco", "legs")]
@@ -56,13 +57,13 @@ def job(spec):
     e, cmds, settings, legs_export, arms_export, plant, seed, share, drive, obs_delay_ms = spec
     sim = R.make_sim(settings, legs_export, arms_export, plant, hold_zero=arms_export is None, share=share,
                      drive=drive, obs_delay_ms=obs_delay_ms)
-    rng = np.random.default_rng(seed + e)
+    rng = S.rng(seed, "robot", e)
     sim.reset(rng)
     R.reset_actors(sim)
     torso = mujoco.mj_name2id(sim.m, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
     coupled = arms_export is not None
     if coupled:
-        pool, goal_rng = R.GoalPool(settings), np.random.default_rng(seed + 10_000 + e)
+        pool, goal_rng = R.GoalPool(settings), S.rng(seed, "goals", e)
         every = int(round(GOAL_EVERY_S / sim.policy_dt))
     T = len(cmds)
     rec = {"vel": np.zeros((T, 3), np.float32), "q": np.zeros((T, 12), np.float32), "rp": np.zeros((T, 2), np.float32),
@@ -113,7 +114,7 @@ def out_base(checkpoint, a) -> str:
         arms = checkpoint if a.arms_checkpoint == "same" else a.arms_checkpoint
         suffix += f"_with_{runs.short(runs.run_dir_of(arms))}_{runs.step_of(arms)}"
     suffix += C.reward_share_suffix(a.reward_share) + C.drive_suffix(a.drive) + C.obs_delay_suffix(a.obs_delay_ms)
-    suffix += C.colliders_suffix(a.colliders)
+    suffix += C.colliders_suffix(a.colliders) + S.suffix()
     return str(outputs.base(runs.name(run_dir), "mujoco", "legs", "scorecard", runs.step_of(checkpoint), suffix))
 
 
@@ -142,7 +143,7 @@ def score_one(a, checkpoint: str | None):
     dt = float(settings["control_dt"])
     full = R.command_edges(settings)
     share = R.reward_share(settings, a.reward_share)
-    rng = np.random.default_rng(a.seed)
+    rng = S.rng(a.seed, "commands")
     if a.training_commands:
         cmds, kinds = L.sampled_program(a.num_envs, a.segments_per_env, dt, rng, settings["command_sampler"])
     else:
@@ -171,7 +172,7 @@ def score_one(a, checkpoint: str | None):
                          **({"commands": "training"} if a.training_commands else {}),
                          **({"wrist_up_cone_deg": R.wrist_up_cone(settings)} if arms_export else {}),
                          **R.reward_share_condition(share), **C.drive_condition(a.drive), **C.colliders_condition(a.colliders),
-                         **C.obs_delay_condition(a.obs_delay_ms)))
+                         **C.obs_delay_condition(a.obs_delay_ms), **S.condition()))
     scorecard.write(base, out, L.rows(out), L.header(out), L.footer(out))
     print(open(base + ".md").read())
     print(f"[evals] wrote {base}.json / .md")
@@ -201,6 +202,7 @@ def main():
     p.add_argument("--force", action="store_true")
     p.add_argument("--out")
     COL.add_argument(p)
+    S.add_argument(p)
     a = p.parse_args()
     if a.run:
         from evals.common import dispatch
