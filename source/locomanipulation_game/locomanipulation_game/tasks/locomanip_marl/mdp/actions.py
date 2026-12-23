@@ -49,12 +49,13 @@ def position_bounds(asset, joint_ids, joint_names, margin: float, joint_limits: 
     return lower, upper
 
 
-def torque_bounds(asset, joint_ids, headroom: float) -> tuple[torch.Tensor, torch.Tensor]:
+def torque_bounds(asset, joint_ids, headroom: float, joint_vel=None) -> tuple[torch.Tensor, torch.Tensor]:
     """Per joint, the targets whose PD torque at the measured state stays within headroom x the motor's effort limit
     (hip_roll_drive.motor_effort_limits): [q + (-h tau + kd qd) / kp, q + (h tau + kd qd) / kp], with the configured
-    gains (explicit actuators zero the sim's)."""
+    gains (explicit actuators zero the sim's). joint_vel: qd over every robot joint as the encoders read it
+    (env.encoder_joint_vel), which is what lmg_deploy's bound uses; None: PhysX's."""
     data = asset.data
-    q, qd = data.joint_pos[:, joint_ids], data.joint_vel[:, joint_ids]
+    q, qd = data.joint_pos[:, joint_ids], (data.joint_vel if joint_vel is None else joint_vel)[:, joint_ids]
     kp, kd = data.default_joint_stiffness[:, joint_ids], data.default_joint_damping[:, joint_ids]
     tau = headroom * motor_effort_limits(asset)[:, joint_ids]
     return q + (kd * qd - tau) / kp, q + (kd * qd + tau) / kp
@@ -78,7 +79,8 @@ class _BoundedTargets(JointPositionAction):
     def _apply_bounds(self, target: torch.Tensor) -> torch.Tensor:
         """Bound the target, apply it; returns the position-bounded target (before the torque bound)."""
         bounded = torch.maximum(torch.minimum(target, self._upper), self._lower)
-        low, high = torque_bounds(self._asset, self._joint_ids, self.cfg.torque_headroom)
+        low, high = torque_bounds(self._asset, self._joint_ids, self.cfg.torque_headroom,
+                                  getattr(self._env, "encoder_joint_vel", None))
         self._applied = torch.maximum(torch.minimum(bounded, high), low)
         self._processed_actions = self._applied
         return bounded

@@ -189,3 +189,16 @@ def test_the_encoders_velocity_is_the_joints_movement():
     want = moved.clone()
     want[0, 1] = -1
     assert torch.equal(dq, want) and moved[0, 1] == 21  # the env's own reading is left as it was
+
+
+def test_the_torque_bound_reads_the_encoders_velocity(monkeypatch):
+    """The targets' torque bound uses the velocity the policy reads (as lmg_deploy's does), PhysX's when it gets none."""
+    actions = isaac_stub.load("mdp.actions")
+    ones = torch.ones(2, 4)
+    data = NS(joint_pos=0.1 * ones, joint_vel=2 * ones, default_joint_stiffness=100 * ones, default_joint_damping=5 * ones)
+    monkeypatch.setattr(actions, "motor_effort_limits", lambda asset: 40 * ones)
+    for vel, qd in ((None, 2.0), (3 * ones, 3.0)):
+        low, high = actions.torque_bounds(NS(data=data), [1, 3], 0.5, vel)
+        assert low.shape == (2, 2)
+        assert torch.allclose(low, torch.tensor(0.1 + (5 * qd - 20) / 100))
+        assert torch.allclose(high, torch.tensor(0.1 + (5 * qd + 20) / 100))
