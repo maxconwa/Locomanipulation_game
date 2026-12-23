@@ -52,3 +52,13 @@ Means over 44.5k-45.5k: swing 2.43/s (mark 1.39), feet_pass 0.229/s (0.217), spe
 2.1 steps/s, 70 % of robots stepping. The restart cost nothing visible (speed_ratio 0.34 over 25.5k-26.5k, 0.26 before it).
 So the port was slow, not stuck: its swing passes 1.65/s, which Isaac's baseline has at 20k, at about 42k, some 20k steps later. One seed, continued with a fresh Adam.
 The warm start was not over at 50k (Isaac's baseline: about 39.7k). Why it is slower is not known.
+
+## Written 2026-12-22, before the 30k run from scratch with the corrections
+Question: do the corrections toward Isaac remove the delay? In: joint speed cap, Isaac's gripper mass, sliding friction (only if it passes the skeptic's review; if it is
+left out, that is said with the result). Seed 42, 4096 envs, --inner 4 --soles points, the baseline's recipe, Adam from the start and saved, to 30k steps.
+Judged on feet_swing_height_tracking, mean over 24k-25k, against Isaac's five runs of this recipe (1.29, 1.66, 1.77, 2.20, 2.40) and the uncorrected port (0.62):
+- Delay gone: 1.29/s or more, with feet_pass 0.165/s or more (the lowest of the five).
+- No change: 0.75/s or less.
+- Faster but still late: anything between, or swing without feet_pass.
+speed_ratio, cos, steps per second, both feet down, falls and what the speed cap does are reported, not judged; 30k is reported beside Isaac's values there (swing 2.10-2.82).
+One seed: a small difference from the uncorrected run can't be told from chance (Isaac's own five differ by a factor of 1.9), and the three corrections are not separated.
