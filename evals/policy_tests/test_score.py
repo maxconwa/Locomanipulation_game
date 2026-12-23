@@ -94,3 +94,37 @@ def test_direction_and_miss_follow_the_heading():
     out = S.score(r, c)
     assert abs(out["walk"]["direction"]) < 1e-6 and out["moves"]["miss_cm"] == pytest.approx(10.0)
     assert not out["judged"]["walk.direction"]["pass"]
+
+
+def test_a_fall_never_improves_a_hand_error():
+    """The worst of two robots falls: the medians must not drop to the other's."""
+    c, r = made_up()
+    r["wrist"][3, 200:, :, 0] = r["wrist"][5, 300:, :, 0] = 0.2
+    before = S.score(r, c)
+    for i in (3, 5):
+        r["fell"][i] = 600
+    after = S.score(r, c)
+    assert before["reach"]["end_error_mm"] == pytest.approx(100.0) and before["reach_walk"]["error_mm"] == pytest.approx(100.0)
+    assert after["reach"]["end_error_mm"] == after["reach_walk"]["error_mm"] == np.inf
+    assert not after["judged"]["reach_walk.error_mm"]["pass"]
+
+
+def test_a_turn_not_made_shows():
+    """Asked to turn 1 rad, the robot stands still: 0 cm but 57 degrees off."""
+    c, r = made_up()
+    c["command"][7], c["direction"][7] = (0, 0, 0.5), 6
+    r["pelvis"][7, :, :2], r["cases"] = 0.0, K.digest(c)
+    m = S.score(r, c)["moves"]
+    assert m["turns"] == 1 and m["turns_miss_cm"] < 1e-6 and m["turns_miss_deg"] == pytest.approx(57.3, abs=0.1)
+
+
+def test_two_policies_are_not_put_in_one_table(tmp_path, monkeypatch):
+    c, r = made_up()
+    np.savez(tmp_path / "c.npz", **c)
+    r["cases"] = K.digest(K.load(tmp_path / "c.npz"))
+    for name, policy in (("a", "x/export_100"), ("b", "y/agent_200.pt")):
+        np.savez(tmp_path / f"{name}.npz", **{**r, "policy": policy})
+    monkeypatch.setattr("sys.argv", ["score", "--cases", str(tmp_path / "c.npz"), "--out", str(tmp_path / "o"),
+                                     str(tmp_path / "a.npz"), str(tmp_path / "b.npz")])
+    with pytest.raises(SystemExit, match="same checkpoint"):
+        S.main()

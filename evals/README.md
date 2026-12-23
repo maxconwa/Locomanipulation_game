@@ -35,9 +35,10 @@ training distribution (`cases.py`), so both simulators and every policy get the 
 the marks; a policy passes when both simulators meet all of them with the learned arm correction on (`result_on.md`; off is
 shown beside it, `result_off.md`). A mark not set yet gives MARKS MISSING, never PASS. Falls and trips of GOLEM's safety layer are counted in
 all 400. `cases_selection.npz` is a second draw (seed 3031, no goal or robot in common) for picking
-a checkpoint (`CASES=... OUT=...`), never reported as a result. Not the same in both: MuJoCo has one friction coefficient (the static one) and runs its physics at 500 Hz, and the
-sensor noise of each step is drawn by each simulator. The video is one program in both, side by side: MuJoCo's goals, commands
-and rope release replayed in Isaac, refused when the two traces differ. Results: `logs/evals/<run>/policy_tests/<N>/`.
+a checkpoint (`CASES=... OUT=...`), never reported as a result. Not the same in both: MuJoCo has one friction coefficient (the static one) and runs its physics at 500 Hz (so it
+looks at the safety limits more often), an IMU lag under half of Isaac's physics step is none there, the start heights and velocities
+differ slightly, and the sensor noise of each step is drawn by each simulator. The video is one program in both, side by side: MuJoCo's goals, commands
+and rope release replayed in Isaac (whose robot is one of training's draws, MuJoCo's the nominal one), refused when the two traces differ. Results: `logs/evals/<run>/policy_tests/<N>/`.
 
 ## Tasks
 

@@ -241,8 +241,7 @@ def main(env_cfg, agent_cfg: dict):
     origin[:, 2] = 0.0
     with torch.inference_mode():
         obs, _ = base.reset()
-        base._delay_steps[:] = tensor("delay_steps", dev, torch.long) if base.physics_dt == K.DT else torch.round(
-            tensor("delay_s", dev) / base.physics_dt).long()
+        base._delay_steps[:] = torch.round(tensor("delay_s", dev) / base.physics_dt).long()
         base._refresh_delay_back()
         states = base.state()
         for k in range(T):
@@ -251,10 +250,8 @@ def main(env_cfg, agent_cfg: dict):
             vel.is_standing_env[:] = False
             new = torch.nonzero(goal_at == k).flatten()
             if len(new):
-                arm.cfg.arm_goal_prob = 1.0
-                arm._resample(new)
-                arm.cfg.arm_goal_prob = 0.0
-                obs = base._get_observations()   # with the new command, as mujoco.py takes them
+                obs = E.new_goals(base, arm, new)
+                states = base.state()
             # a push set here acts from the next step's physics on (the event runs at the end of a step)
             pushed = (push_from <= k + 1) & (k + 1 < push_to)
             contact.active[:], contact.arm[:] = pushed, push_arm
@@ -278,7 +275,7 @@ def main(env_cfg, agent_cfg: dict):
             d = robot.data
             q = d.root_quat_w
             yaw = torch.atan2(2 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1 - 2 * (q[:, 2] ** 2 + q[:, 3] ** 2))
-            c, s, v = torch.cos(yaw), torch.sin(yaw), d.root_lin_vel_w
+            c, s, v = torch.cos(yaw), torch.sin(yaw), d.root_link_lin_vel_w
             target = arm.targets_w().clone()
             target[..., :3] -= origin.unsqueeze(1)
             now = {"pelvis": torch.cat([d.root_pos_w - origin, q], 1), "seen": vel.command[:, :3],

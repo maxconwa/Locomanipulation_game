@@ -4,7 +4,8 @@
 
 A recording is refused when it is of another case file, misses a case or misses the safety-layer data. A fall: the pelvis
 leaning over 0.8 rad or under 0.55 m; in Isaac also the episode's own end (the pelvis touching something), counted apart.
-A trip: a reported joint angle, speed or motor torque past GOLEM's safety-layer limits, from 0.5 s on.
+A fallen robot's hand errors and short-move miss count as infinite, so a fall never improves a median; the walking errors
+cover its steps up to the fall. A trip: a reported joint angle, speed or motor torque past GOLEM's safety-layer limits, from 0.5 s on.
 
 Marks (MARKS): Max's. A None is a mark Max has not set: the result is then never PASS."""
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -68,6 +70,9 @@ def score(rec: dict, c: dict) -> dict:
                 key = f"{CAUSES[k]} {c['joints'][x]}"
                 by[key] = by.get(key, 0) + 1
             trips[i] = True
+
+    def order(x, p):   # not np.percentile: a fall counts as infinite
+        return float(np.sort(x, axis=None)[max(math.ceil(p * np.size(x)) - 1, 0)]) if np.size(x) else math.nan
     test = lambda name: np.flatnonzero(c["test"] == K.TESTS.index(name))  # noqa: E731
     out = {"simulator": sim, "policy": str(rec["policy"]), "correction": str(rec["correction"]), "commit": str(rec["commit"]),
            "cases": str(rec["cases"]), "colliders": str(rec["colliders"]), "shapes": str(rec["shapes"]),
@@ -93,7 +98,8 @@ def score(rec: dict, c: dict) -> dict:
         out[name] = {"speed_error": t["lin_err_mean"], "speed_error_p95": t["lin_err_p95"], "turn_error": t["ang_err_mean"],
                      "turn_error_p95": t["ang_err_p95"], "direction": t["cos_mean"], "turn_sense": t["turn_sense"],
                      "after_1.5s": {"speed_error": late["lin_err_mean"], "turn_error": late["ang_err_mean"], "direction": late["cos_mean"]},
-                     "cases_in_direction": int((speed >= 0.1).sum())}
+                     "walks_only_speed_error": tracking(test(name)[speed >= 0.1])["lin_err_mean"] if (speed >= 0.1).any() else math.nan,
+                     "cases_in_direction": int((speed >= 0.1).sum()), "cases_cut_by_a_fall": int(fell[test(name)].sum())}
     d = rec["wrist"].astype(float) - rec["target"]
     pos, rot = np.linalg.norm(d[..., :3], axis=-1), quat_angle(rec["wrist"][..., 3:].astype(float), rec["target"][..., 3:].astype(float))
     held = int(1.0 / K.DT)
@@ -104,15 +110,14 @@ def score(rec: dict, c: dict) -> dict:
             inside = ((pos[i, g:e] < 0.05) & (rot[i, g:e] < math.radians(20))).all(-1).astype(int) if e > g else np.zeros(0, int)
             run = np.convolve(inside, np.ones(held, int), "valid").max() if len(inside) >= held else 0
             reached.append(run >= held and not fell[i])
-            ends.append(np.full(2, np.nan) if fell[i] else pos[i, e - int(END_S / K.DT):e].mean(0) * 1000)
-            late = pos[i, g + int(ARRIVE_S / K.DT):e]
-            during.append(late * 1000 if len(late) else np.zeros((0, 2)))
+            ends.append(np.full(2, np.inf) if fell[i] else pos[i, e - int(END_S / K.DT):e].mean(0) * 1000)
+            during.append(np.full(2, np.inf) if fell[i] else np.median(pos[i, g + int(ARRIVE_S / K.DT):e], axis=0) * 1000)
         reached, ends, low = np.array(reached), np.array(ends), c["goal_drop"][which] > 1e-6
         share = lambda m: float(reached[m].mean()) if m.any() else float("nan")  # noqa: E731
         out.setdefault(name, {}).update(
             reached=float(reached.mean()), reached_needs_legs=share(low), reached_standing_height=share(~low),
-            goals_needing_legs=int(low.sum()), end_error_mm=float(np.nanmedian(ends)), end_error_p90_mm=float(np.nanpercentile(ends, 90)),
-            error_mm=float(np.median(np.concatenate(during))), error_p90_mm=float(np.percentile(np.concatenate(during), 90)))
+            goals_needing_legs=int(low.sum()), end_error_mm=float(np.median(ends)), end_error_p90_mm=order(ends, 0.9),
+            error_mm=float(np.median(during)), error_p90_mm=order(during, 0.9))
     from evals.mujoco.legs.get_steps import DIRECTIONS
     miss, along, which = [], [], test("moves")
     for i in which:
@@ -129,12 +134,15 @@ def score(rec: dict, c: dict) -> dict:
         miss.append(100 * float(np.linalg.norm(got - asked)))
         along.append(float(got @ asked / (asked @ asked)) if asked @ asked > 0 else math.nan)
     miss, along, short = np.array(miss), np.array(along), np.linalg.norm(c["command"][which, :2], axis=1) * (c["off"] - c["on"])[which] * K.DT
-
-    def order(x, p):   # not np.percentile: a fall counts as an infinite miss
-        return float(np.sort(x)[max(math.ceil(p * len(x)) - 1, 0)]) if len(x) else math.nan
-    walks = (short > 0) & (short <= 0.35)
+    walks, turned = (short > 0) & (short <= 0.35), []
+    for i in which[short == 0]:   # the turns: the angle turned against the one asked (under half a turn each)
+        a, rest = heading(rec["pelvis"][i, int(c["on"][i]) - 1, 3:].astype(float)), rec["pelvis"][i, int(c["end"][i]) - int(REST_S / K.DT):int(c["end"][i]), 3:]
+        off = heading(rest[-1].astype(float)) - a - c["command"][i, 2] * (c["off"][i] - c["on"][i]) * K.DT
+        turned.append(math.inf if fell[i] else abs(math.degrees((off + math.pi) % (2 * math.pi) - math.pi)))
     names, way = list(DIRECTIONS), c["direction"][which]
     out["moves"] = {"miss_cm": order(miss, 0.5), "miss_p95_cm": order(miss, 0.95), "walks_up_to_35cm": int(walks.sum()),
+                    "walks_miss_cm": order(miss[short > 0], 0.5), "turns_miss_cm": order(miss[short == 0], 0.5),
+                    "turns_miss_deg": order(turned, 0.5), "turns": len(turned),
                     "miss_p95_up_to_35cm": order(miss[walks], 0.95),
                     "travelled_over_asked": {d: float(np.nanmedian(along[way == k])) for k, d in enumerate(names)
                                              if "turn" not in d and np.isfinite(along[way == k]).any()}}
@@ -175,6 +183,9 @@ def markdown(results: list[dict]) -> str:
             ("Reached while walking", lambda r: fmt(r["reach_walk"]["reached"])),
             ("Speed error / direction while reaching", lambda r: f"{fmt(r['reach_walk']['speed_error'])} / {fmt(r['reach_walk']['direction'])}"),
             ("Short moves up to 35 cm: 95 % miss less than (cm)", lambda r: fmt(r["moves"]["miss_p95_up_to_35cm"])),
+            ("Short moves, median miss: walks (cm) / turns in place (cm, degrees)", lambda r: " / ".join(
+                fmt(r["moves"][k]) for k in ("walks_miss_cm", "turns_miss_cm", "turns_miss_deg")) + f" ({r['moves']['turns']} turns)"),
+            ("Walking: speed error of the commands of 0.1 m/s or more", lambda r: f"{fmt(r['walk']['walks_only_speed_error'])} ({r['walk']['cases_in_direction']} cases)"),
             ("Travelled over asked", lambda r: ", ".join(f"{k} {v:.2f}" for k, v in r["moves"]["travelled_over_asked"].items())),
             ("Colliders", lambda r: f"{r['colliders']}, {r['shapes'].split(':')[0]}")]
     lines += ["", "| Not judged | " + " | ".join(head) + " |", "|---|" + "---|" * len(results)]
@@ -189,7 +200,12 @@ def main() -> int:
     p.add_argument("recordings", type=Path, nargs="+")
     a = p.parse_args()
     c = K.load(a.cases)
-    results = [score(K.load(r), c) for r in a.recordings]
+    recs = [K.load(r) for r in a.recordings]
+    # one table is one checkpoint (agent_<N>.pt, export_<N>) with one correction setting
+    for what, key in (("correction", lambda r: str(r["correction"])), ("checkpoint", lambda r: re.findall(r"\d+", Path(str(r["policy"])).name)[-1:])):
+        if any(key(r) != key(recs[0]) for r in recs):
+            raise SystemExit(f"the recordings are not of the same {what}: {[key(r) for r in recs]}")
+    results = [score(r, c) for r in recs]
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.with_suffix(".json").write_text(json.dumps(results, indent=1))
     a.out.with_suffix(".md").write_text(markdown(results))

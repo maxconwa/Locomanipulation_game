@@ -179,3 +179,21 @@ def give_goals(arm, pose, start, drop_of):
         return {"believed_b": believed, "goal_v": goal.clone(), "rest_goal": torch.zeros(len(arm_ids), dtype=torch.bool, device=dev),
                 "needs_legs": drop > 1e-6, "z_offset": -drop, "seed_q": seed}
     arm._draw_arm_goals = draw
+
+
+def new_goals(base, arm, ids):
+    """Draw envs ids' arm goals now (give_goals) and return the observations with them: one update of their joint solution,
+    as evals.mujoco.sim.set_arm_goal does. base._get_observations would also advance every env's command filter, IMU and
+    arm solve by a step."""
+    kept = {k: getattr(arm, k).clone() for k in ("believed_b", "seed_q", "seed_error")}
+    arm.cfg.arm_goal_prob = 1.0
+    arm._resample(ids)
+    arm.cfg.arm_goal_prob = 0.0
+    arm._update_command()
+    others = torch.ones(base.num_envs, dtype=torch.bool, device=base.device)
+    others[ids] = False
+    for k, v in kept.items():
+        getattr(arm, k)[others] = v[others]
+    for group in base._obs_buf:
+        base._obs_buf[group] = base.observation_manager.compute_group(group)
+    return {agent: base._obs_buf[agent] for agent in base.cfg.possible_agents}

@@ -71,7 +71,8 @@ class CaseSim(MarlMujoco):
         self.imu_bias_deg = dict(zip(("roll", "pitch", "yaw"), c["imu_bias_deg"]))
         self.NOISE = {**self.NOISE, "ang_vel": 0.0}  # the gyro's noise is in _raw_gyro
         self.delay, self.lag = (int(round(float(c[k]) / m.opt.timestep)) for k in ("delay_s", "imu_lag_s"))
-        self.imu_cfg = {"noise": 0.015, "vibration": 1.4, "axes": np.array([0.6, 1.0, 0.4])}  # LowstateImuCfg
+        self.imu_cfg = {"noise": 0.015 * math.sqrt(K.DT / m.opt.timestep), "vibration": 1.4, "axes": np.array([0.6, 1.0, 0.4])}
+        # (LowstateImuCfg; the noise as strong behind the gyro's low-pass as at training's one sample per policy step)
         self.t = 0.0
         self.target_rate, self.push = 0.0, None
         self.worst, self.worst_joint = np.full(3, -np.inf), np.zeros(3, int)
@@ -199,7 +200,7 @@ def job(spec):
     T, end = int(every["end"].max()), int(c["end"])
     rec = {k: np.full((T, *s), np.nan, np.float32) for k, s in
            (("pelvis", (7,)), ("vel", (3,)), ("seen", (3,)), ("wrist", (2, 7)), ("target", (2, 7)), ("trip", (3,)), ("trip_joint", (3,)))}
-    obs, fell = sim.observations(), -1
+    obs, fell, now = sim.observations(), -1, mujoco.MjData(sim.m)
     for k in range(end):
         sim.vel_cmd = c["command"] if c["on"] <= k < c["off"] else np.zeros(3)
         if k == c["goal_at"]:
@@ -210,7 +211,9 @@ def job(spec):
         p, q = sim.root()
         rec["pelvis"][k] = np.r_[p, q]
         rec["vel"][k], rec["seen"][k] = R.yaw_frame_velocity(sim), sim.observed_cmd()
-        rec["wrist"][k] = [np.r_[sim.d.xpos[w], sim.d.xquat[w]] for w in sim.wrists]
+        now.qpos[:] = sim.d.qpos   # after mj_step the body poses are still those before it
+        mujoco.mj_kinematics(sim.m, now)
+        rec["wrist"][k] = [np.r_[now.xpos[w], now.xquat[w]] for w in sim.wrists]
         rec["target"][k] = sim.targets_w()
         rec["trip"][k], rec["trip_joint"][k] = sim.worst, sim.worst_joint
         if p[2] < FALL_HEIGHT or qrot(q, np.array([0.0, 0.0, 1.0]))[2] < math.cos(FALL_TILT):
