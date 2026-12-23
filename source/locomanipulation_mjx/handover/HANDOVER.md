@@ -1,3 +1,49 @@
+# Status on 2026-12-22, evening (niraj): read this first
+
+**The port learns to walk.** The failure described below ("State") was real, but training was slow, not stuck. With the corrections toward Isaac, a run from scratch starts stepping when Isaac's does and is close to Isaac's baseline at 60k steps (cos 0.76 / 0.76, speed 0.73 / 0.74, swing 2.31 / 2.69). One seed; which correction did it is not known.
+
+## Fixes since the handover
+| Fix | Evidence | Where |
+|---|---|---|
+| Wrong arm kinematics on the GPU: an XLA fusion pass in jax 0.10.2 gave wrist positions up to 0.6 m off at some batch sizes; an optimization barrier avoids it | `tests/gpu_solver.py` fails without it and passes with it at 288, 768 and 4096 rows; the arm solution's one-step gap to Isaac fell from 0.34 to 0.002 of its spread. At 4096 rows the old median error was only 0.6 mm, so harm to training is not shown | 5377549 |
+| GPU matrix products at reduced precision | the arm solver's error at 4096 rows | 8690b27 |
+| The free pelvis had an armature of 0.1 | one step from Isaac's states: its turn-rate gap 0.34 to 0.11 rad/s | 92d0a39 |
+| Joint speed cap (`--speed_cap`) | Isaac's 27 limits, checked against its recordings; one step at the cap: ankle gap 1.25 to 0.92 rad/s, neighbours unchanged. The cut has no reaction on the other joints | 1957fe4, 5fee5ab |
+| Grippers' masses (`--grippers isaac`) | the port's pair weighs 1.01 kg, Isaac's 0.90. Neither looks measured: parity, not realism. Weigh a hand before any robot use | da31001 |
+| Friction of a sliding foot (`--friction stickslip`) | the right coefficient 79 % of the time against 60 %, by PhysX's rule from memory. NOT compared with PhysX; errs towards too little grip | 8895aab |
+| A run can be continued (`--resume`): Adam, curriculum, the warm start's clock and ramps | `test_a_saved_learner_goes_on_the_same`, `test_resume.py`; a resume at 50,016 went on with the same KL and learning rate | 8ec4afa, 949692a |
+
+The last three physics options are OFF by default, as are `--soles points` and `--inner 4`: name them all in a run.
+
+## Runs (seed 42, 4096 envs, `--inner 4 --soles points`; marks and results in PASS_MARKS.md)
+| Run | Setup | Result |
+|---|---|---|
+| PPO-2026-12-22_1742_MJX_100Hz_fixed_25k | first three fixes | unclear at 25k: speed 0.26, swing 0.62/s; stands and leans |
+| PPO-2026-12-22_1849_MJX_100Hz_fixed_25k_to_50k | continues it, Adam from zero | walks at 45k: speed 0.83, swing 2.43/s, feet_pass 0.229/s; about 20k steps later than Isaac's baseline. Without noise it walks in the port and in C MuJoCo, no falls; turns at half the command |
+| PPO-2026-12-22_2023_MJX_100Hz_corrected | from scratch, all fixes above | at 79,152 steps: swing 2.826 pass 0.234 -> DELAY GONE (24-25k); swing 2.386 pass 0.270 ratio 0.744 -> WALKS (good) (last 1,000 steps) |
+
+## What is not the cause of the delay, as far as tested
+- The rewards: walking earns 5.3/s more than standing in Isaac and 5.0/s in the port (finished policies, kernel stage 0). Whether a first clumsy step pays is not tested.
+- Falling: a policy neither side trained falls 34.0 times per robot-minute in Isaac and 33.5 in the port.
+- Link masses, centres of mass and inertias match (grippers aside). Every warm-start switch and all 5,774 shared config values match.
+- The learner: no difference found. Its match with Isaac's is in double precision; float32 on real rollouts was only compared with the port itself.
+
+## Open
+- Which correction removed the delay, and whether it holds with other seeds. First test: the same run without `--friction stickslip`. One seed each: Isaac's own runs of this recipe differ by a factor of 1.9 in swing at 24.5k.
+- Contacts are soft in the port, rigid in Isaac. Ankle roll moves less while walking (0.88 against 1.23 rad/s).
+- Constant drift with Isaac's policy, forward/right: 2.0/2.2 cm/s in Isaac, 4.0-4.4/4.1-4.3 in the port, 3.9/4.7 in C MuJoCo.
+- `near_goal_residual` penalties about 40 % smaller than Isaac's.
+- A recording in Isaac with different static and dynamic friction (a box pushed and left to slide) would check the stick-slip rule.
+- BEST's tracking was not measured again with the three newest options. The gate in PASS_MARKS.md is still not met.
+- No PhysX test of a policy trained here. None goes near a robot before that.
+
+## Continue the last run
+Paused on 2026-12-22 at 22:00 by Max's decision: no run before Max says so. The commit in the run's params/backend.txt, d85e4c7, is d85e4c7 here: the commits' email was changed before the push, not their content. The run folder with Adam's state is on niraj, in logs/ and in ~/lmg-mjwarp-jax-backup-2026-12-22 (the same disk).
+`python source/locomanipulation_mjx/scripts/train.py --name <name> --pool <run>/arm_goal_pool.pt --seed 42 --envs 4096 --inner 4 --soles points --speed_cap --grippers isaac --friction stickslip
+--resume <run>/checkpoints/agent_79152.pt --steps 200016`. It needs the run's `optimizer/` and `curriculum/` folders beside the checkpoint. About 63 ms a step here.
+
+---
+
 # The MuJoCo/JAX port: handover to its new lead (2026-12-22)
 
 **Goal.** Train the paper task (`LocoManip-Marl-Paper-v0`) faster by moving Isaac Lab + PyTorch to MuJoCo Warp + JAX, with the recipe

@@ -1,0 +1,3 @@
+locomanipulation_mjx (MuJoCo Warp + JAX)
+commit 50ce5804051d0d13b9b057990227ddf5c697acaa
+physics 100 Hz, MuJoCo steps in each 4, soles points, friction stickslip, joint speed cut to Isaac's limits after each MuJoCo step (no reaction on the other joints), gripper masses isaac, decimation 1, solver iterations 20 / 30, cone elliptic, impratio 20, arm goal slots 96
