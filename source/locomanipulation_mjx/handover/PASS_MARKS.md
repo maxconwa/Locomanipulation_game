@@ -46,3 +46,9 @@ the same evaluation).
 Changed before the start: the legs' learning rate starts at 0.0001, not 0.001. In a trial with 256 robots Adam from zero at 0.001 moved the legs' policy 8 times
 further than usual in its first update (KL 0.093 against about 0.012); the KL rule raises the rate again by itself. The arms' stays 0.001 (their actor is frozen, so the rule
 doesn't move it, and their critic uses it).
+
+### Result of the run to 50k, 2026-12-22: WALKS (PPO-2026-12-22_1849_MJX_100Hz_fixed_25k_to_50k)
+Means over 44.5k-45.5k: swing 2.43/s (mark 1.39), feet_pass 0.229/s (0.217), speed_ratio 0.83 (0.64); cos 0.47, not judged. 49k-50k: 2.98, 0.238, 0.82, cos 0.71,
+2.1 steps/s, 70 % of robots stepping. The restart cost nothing visible (speed_ratio 0.34 over 25.5k-26.5k, 0.26 before it).
+So the port was slow, not stuck: its swing passes 1.65/s, which Isaac's baseline has at 20k, at about 42k, some 20k steps later. One seed, continued with a fresh Adam.
+The warm start was not over at 50k (Isaac's baseline: about 39.7k). Why it is slower is not known.
