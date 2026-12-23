@@ -173,15 +173,17 @@ class Env:
         r = np.array([self.cfg["commands"]["reward_share"][f"lambda_{a}_range"] for a in AGENTS])
         return r[:, 0], r[:, 1] - r[:, 0]
 
-    def init(self, key, over: bool = False):
+    def init(self, key, over: bool = False, clock: dict | None = None, level: int = 1):
         """-> the state and the first observations, every env at a fresh start with its arm goal already drawn. over: past the
-        warm start and its ramps (a trained policy's episodes)."""
+        warm start and its ramps (a trained policy's episodes). clock: a continued run's step, enabled, enabled_at and streak,
+        so that the first episodes are drawn where its ramps stood; level: its arm goals' level."""
         n, k = self.n, jax.random.split(key, 6)
         cfg, u = self.cfg["hip_roll_drive"], lambda i, r: jax.random.uniform(k[i], (n, 2), minval=r[0], maxval=r[1])  # noqa: E731
 
         def first(k):
             w = {"step": jp.zeros((), jp.int32), "enabled": jp.full((), over), "enabled_at": jp.full((), -10**6 if over else 0, jp.int32), "streak": jp.zeros((), jp.int32),
                  "sport": {x: jp.full((), jp.nan, jp.float32) for x in ("lin_err", "ang_err", "cos", "speed_ratio", "turn_ratio", "turn_sense")}}
+            w = {**w, **{x: jp.asarray(v, w[x].dtype) for x, v in (clock or {}).items()}}
             e = self._episode(k[0], self._ramps(w))
             data = jax.vmap(lambda q, v: self.blank.replace(qpos=q, qvel=v))(e.pop("qpos"), e.pop("qvel"))
             velocity = self.velocity.init(n)
@@ -195,8 +197,8 @@ class Env:
         def serve(s, key):
             links = self.fk(s["data"].qpos, s["data"].qvel, self.com)
             hung = self.start.share(s["env"]["gantry"], 0.0) > 0
-            e = self.goals._serve(key, s["goals"]["env"], 1, 1.0 if over else 0.0, hung, links.pos[:, self.pelvis], links.quat[:, self.pelvis], jp.zeros(n))
-            return {**s, "goals": {"env": e, "all": s["goals"]["all"]}}
+            e = self.goals._serve(key, s["goals"]["env"], level, self._ramps(s["warm"])[0] if clock else 1.0 if over else 0.0, hung, links.pos[:, self.pelvis], links.quat[:, self.pelvis], jp.zeros(n))
+            return {**s, "goals": {"env": e, "all": {**s["goals"]["all"], "level": jp.full_like(s["goals"]["all"]["level"], level)}}}
         serve = self.jit(serve)
         for i in range(-(-n // self.goals.slots) + 1):
             s = serve(s, jax.random.fold_in(k[5], i))

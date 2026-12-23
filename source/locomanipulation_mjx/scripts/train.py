@@ -59,8 +59,9 @@ if a.resume:
     adam = a.resume.parents[1] / f"optimizer/adam_{start}.pt"
     if adam.exists() == bool(a.resume_lr):
         raise SystemExit(f"{adam} {'exists: leave --resume_lr out' if adam.exists() else 'is missing: give --resume_lr'}")
-    if start % rollout or start >= steps or resumed["env"]["arm_goals_enabled"]:
-        raise SystemExit("--resume takes a checkpoint at the end of a rollout, before --steps, and from inside the warm start (the ramps' clocks are not saved)")
+    clock = {"step": start, **resumed["env"].get("clock", {})}
+    if start % rollout or start >= steps or clock["step"] != start or (resumed["env"]["arm_goals_enabled"] and "enabled_at" not in clock):
+        raise SystemExit("--resume takes a checkpoint at the end of a rollout, before --steps; one from after the warm start needs its clock in curriculum/")
 run = a.logs / f"{a.family}-{datetime.now():%Y-%m-%d_%H%M}_{a.name}"
 if run.exists():
     raise SystemExit(f"{run} exists: a run of this name started this minute")
@@ -88,7 +89,7 @@ def readme(result=""):
 
 readme()
 key = jax.random.PRNGKey(a.seed)
-S, out = env.init(jax.random.fold_in(key, 1))
+S, out = env.init(jax.random.fold_in(key, 1 if not a.resume else 10**8 + start), **({"clock": clock, "level": int(resumed["env"]["arm_targets"]["curriculum_level"])} if a.resume else {}))
 obs, lam = out["obs"], out["lambda_next"]
 sizes = {k: v.shape[1] for k, v in obs.items()}
 learner = ppo.Learner(cfg, sizes, {"legs": 12, "arms": 15}, a.envs)
@@ -99,11 +100,8 @@ if a.resume:
         s = ppo.with_adam(s, torch.load(adam, map_location="cpu", weights_only=False))
     else:
         s = {b: {**s[b], "lr": jp.full_like(s[b]["lr"], lr)} for b, lr in zip(AGENTS, a.resume_lr)}
-    S["warm"]["step"] = jp.full_like(S["warm"]["step"], start)
     stage = S["velocity"]["all"]["stage"]
     S["velocity"]["all"]["stage"] = {k: jp.full_like(stage[k], int(resumed["env"]["base_velocity"][f"{k}_kernel_stage"])) for k in stage}
-    level = S["goals"]["all"]["level"]
-    S["goals"]["all"]["level"] = jp.full_like(level, int(resumed["env"]["arm_targets"]["curriculum_level"]))
     with open(run / "params/backend.txt", "a") as f:
         f.write(f"continues {a.resume.resolve()} from step {start}, {'its Adam state' if adam.exists() else f'Adam from zero, learning rates {a.resume_lr}'}\n")
 cut = {"legs": slice(0, 12), "arms": slice(12, 27)}
@@ -172,7 +170,8 @@ def save(at, S):
     torch.save(ppo.adam_of(jax.device_get(s)), run / f"optimizer/adam_{at}.pt")
     w, stage = S["warm"], S["velocity"]["all"]["stage"]
     state = {"base_velocity": {f"{k}_kernel_stage": torch.tensor(int(stage[k])) for k in ("lin", "ang")}, "arm_goals_enabled": bool(w["enabled"]),
-             "action_accel_started": bool(w["enabled"]), "arm_targets": {"curriculum_level": torch.tensor(int(S["goals"]["all"]["level"])), "goal_widen": None}}
+             "action_accel_started": bool(w["enabled"]), "arm_targets": {"curriculum_level": torch.tensor(int(S["goals"]["all"]["level"])), "goal_widen": None},
+             "clock": {"step": int(w["step"]), "enabled": bool(w["enabled"]), "enabled_at": int(w["enabled_at"]), "streak": int(w["streak"])}}
     for name in (f"state_{at}.pt", "state_latest.pt"):
         torch.save({"env_state": state}, run / "curriculum" / name)
 
