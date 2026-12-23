@@ -8,8 +8,7 @@ numpy, scipy, pyyaml, matplotlib and tensorboard; the gate's GOLEM run needs doc
 ```
 evals/
   common/    no simulator: the metric code, the scorecard format, the command programs, run discovery, plots
-  isaac/     get_video.py, reward_share_sweep.py, env.py; legs/ and arms/: get_scorecard.py, get_plot.py
-             (arms/ also get_height_plot.py)
+  isaac/     get_video.py, env.py; legs/ and arms/: get_scorecard.py, get_plot.py
   mujoco/    get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py (arms/ also get_crouch.py,
              get_skill_replay.py); sim.py (the
              policy loop in MuJoCo); almi.py (the ALMI baseline's legs in the same scorecards)
@@ -113,8 +112,7 @@ scores it again.
   what differs (`isaac/env.py`, `mujoco/policy.py`).
 - **The reward share.** `--reward_share v` pins both lambdas at v (`L/A`: the legs' and the arms' apart); the arms
   eval then runs the run's own legs on the free pelvis. It is stamped into the conditions and the file name
-  (`_share<v>`). `python -m evals.isaac.reward_share_sweep --checkpoint <ckpt>` scores both bodies at 0, 0.5 and 1
-  (the arms with their IK-only reference at each). `common/test_reward_share.py` checks the learner's split-critic
+  (`_share<v>`). `common/test_reward_share.py` checks the learner's split-critic
   targets (CPU).
 - **Conditions** are pinned in `common/conditions.py` (Isaac: the legs 84 envs, 6 segments each, seed 7, nominal
   motors, mean actions; the arms 64 envs, 8 goals, the run's motors. MuJoCo, the paper's sizes: the legs 125 robots x
@@ -218,15 +216,6 @@ The run's plain scorecards (`scorecard_<N>.json`) against the newest prior runs 
 shaded; and the runs' training curves the same two ways (`plot_training_*.png`). Seeds of one run are one series
 with their range as a band. Points scored under other conditions are hollow. Plots never score anything.
 
-```bash
-python -m evals.isaac.arms.get_height_plot --run <run> [--step N] [--bin 0.1] [--reach 5cm_20deg|5mm_5deg|1mm_5deg|env]
-```
-
-The arms' success rate by goal height (`plot_success_by_height_<N>.png`): one checkpoint's arms scorecards (one
-series per set of conditions), the share of goals reached (a fall is a miss) in 10 cm bins of the goal's height above
-the ground, its offset included, standing and walking, the IK-only references dashed and the goal heights before the
-offset shaded. It reads the scorecards' per-goal records.
-
 ## Videos
 
 ```bash
@@ -264,7 +253,7 @@ The paper's evals (`evals/paper/run.py`) use `old`. Checks: `evals/common/test_c
 In the MuJoCo scorecards and the crouch test no two seeds share commands, robots or goals (`independent`, since 2026-12-23;
 in the conditions and the file name, `_ind`). Before, robot e was drawn from seed + e, so of 125 robots the seeds 7 and 8
 shared 124: their agreement says little. `--seeding offset` reproduces those results; the paper's evals use it. An error bar
-counts independent robots, not goals or seeds. `get_stand_drift` and `get_skill_replay` still draw robot e from seed + e.
+counts independent robots, not goals or seeds. `get_skill_replay` still draws robot e from seed + e.
 Code and checks: `evals/common/seeding.py`, `test_seeding.py`.
 
 ## The hip-roll drive model (`--drive on`)

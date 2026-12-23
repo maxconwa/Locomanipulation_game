@@ -29,7 +29,6 @@ Setup: no pushes, nominal starts (no pre-pose), the run's domain randomization w
 
 --reward_share v: both reward-share lambdas pinned at v (commands.reward_share's ranges (v, v)), or L/A: lambda_legs
 L, lambda_arms A (file suffix _share<L>-<A>); stamped into the conditions and the file name.
-evals/isaac/reward_share_sweep.py runs v = 0, 0.5, 1.
 
 Writes logs/evals/<run>/isaac/legs/scorecard_<N>[_traincmd][_sampled][_with_<arms run>_<M>][_share<v>].{json,md} (or
 --out).

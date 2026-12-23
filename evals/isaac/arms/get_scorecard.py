@@ -31,12 +31,12 @@ column from that file only, and only if its conditions match.
 
 --reward_share v: both reward-share lambdas pinned at v (commands.reward_share's ranges (v, v)), or L/A: lambda_legs
 L, lambda_arms A; stamped into the conditions and the file name. It implies --legs_checkpoint same unless one is
-given. evals/isaac/reward_share_sweep.py runs v = 0, 0.5, 1.
+given.
 
 Each scorecard's json also keeps every goal's record ("per_goal"; "walk"'s too), env-major: its height (m above the
 ground, the offset included), its height offset and whether it needs the legs, its reached
 flags (5 cm / 20 deg, 5 mm / 5 deg, 1 mm / 5 deg, the env's own; False with a fall) and whether its env reset during
-it; evals/isaac/arms/get_height_plot.py reads them.
+it.
 
 Writes logs/evals/<run>/isaac/arms/scorecard_<N>[_sampled]<conditions>.{json,md}, and the reference
 scorecard_ik_only<conditions>.{json,md}; <conditions> is empty pinned, and coupled
