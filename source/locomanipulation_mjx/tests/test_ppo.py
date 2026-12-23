@@ -152,3 +152,34 @@ def test_fresh_weights_are_torchs():
         assert np.abs(w).max() <= n**-0.5 and abs(float(w.std()) * np.sqrt(3 * n) - 1) < 0.03
     assert np.abs(arms["policy"]["net"][-1]["weight"]).max() <= 0.01 * 64**-0.5 and (arms["policy"]["net"][-1]["bias"] == 0).all()
     assert np.allclose(np.exp(arms["policy"]["log_std"]), 0.1) and np.allclose(legs["policy"]["log_std"], -0.51)
+
+
+def test_a_saved_learner_goes_on_the_same(tmp_path):
+    """train.py --resume: networks and scalers through agent_<step>.pt, Adam through optimizer/adam_<step>.pt; the next update is the
+    unsaved learner's to the checkpoint's float32, and without Adam's state it isn't."""
+    learner, rng = ppo.Learner(config.load(100), SIZES, ACTIONS, N), np.random.default_rng(1)
+    pair = lambda f: {a: f() for a in AGENTS}  # noqa: E731
+    act, update = jax.jit(learner.act), jax.jit(learner.update)
+
+    def rollout(s):
+        rows, memory = [], learner.memory()
+        for _ in range(T):
+            obs = {k: jp.asarray(rng.normal(0, 1, (N, n))) for k, n in SIZES.items()}
+            out, new = act(s, obs, memory, jax.random.PRNGKey(rng.integers(1 << 30)))
+            none = {"own": pair(lambda: rng.normal(0.05, 0.1, N)), "track": pair(lambda: rng.random(N) * 0.1), "lambda": pair(lambda: np.zeros(N)), "timeout": np.zeros(N)}
+            rows.append({"obs": obs, "action": {"legs": out["action"][:, :12], "arms": out["action"][:, 12:]}, "log_prob": out["log_prob"], "value": out["value"],
+                         "streams": learner.streams(s, none, obs["critic"]), "lambda": none["lambda"], "terminated": np.zeros(N), "truncated": np.zeros(N)})
+            memory = new
+        return {**jax.tree.map(lambda *x: jp.stack([jp.asarray(v) for v in x]), *rows), "memory": learner.memory()}, obs["critic"], none["lambda"], False
+    s = learner.init(jax.random.PRNGKey(0))
+    for _ in range(3):
+        s, _ = update(s, *rollout(s))
+    torch.save(ppo.to_torch(s, learner.cap), tmp_path / "agent.pt")
+    torch.save(ppo.adam_of(s), tmp_path / "adam.pt")
+    load = lambda f: torch.load(tmp_path / f, map_location="cpu", weights_only=False)  # noqa: E731
+    bare = ppo.from_torch(learner.init(jax.random.PRNGKey(5)), load("agent.pt"))
+    data = rollout(s)
+    want, full, fresh = (update(x, *data)[0] for x in (s, ppo.with_adam(bare, load("adam.pt")), bare))
+    far = lambda x: max(float(jp.abs(p - q).max()) for a in AGENTS for p, q in zip(jax.tree.leaves(x[a]["params"]), jax.tree.leaves(want[a]["params"])))  # noqa: E731
+    assert float(want["legs"]["t"]["policy"]) == float(full["legs"]["t"]["policy"]) > float(fresh["legs"]["t"]["policy"])
+    assert far(full) < 1e-4 < far(fresh), (far(full), far(fresh))

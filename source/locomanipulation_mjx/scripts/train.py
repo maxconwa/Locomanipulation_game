@@ -36,6 +36,9 @@ ap.add_argument("--until", default=None, help="stop at this local time, 2026-12-
 ap.add_argument("--note", default="", help="what a reader of the run must know; goes into its README.md")
 ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")
 ap.add_argument("--soles", default="mesh", choices=["mesh", "points"], help="what the floor meets under the feet")
+ap.add_argument("--resume", type=Path, default=None, help="continue from this run's checkpoints/agent_<step>.pt, in a new run folder: --steps stays the total. "
+                "Episodes, the tracking windows and the arm goals' counts start afresh")
+ap.add_argument("--resume_lr", type=float, nargs=2, default=None, metavar=("LEGS", "ARMS"), help="the learning rates to go on with where the checkpoint has no optimizer/ file (Adam then starts at zero)")
 ap.add_argument("--family", default="PPO")
 ap.add_argument("--logs", type=Path, default=REPO / "logs/skrl/locomanip_marl")
 a = ap.parse_args()
@@ -45,10 +48,20 @@ cfg = config.load(100)
 agent, rollout = cfg["agent"]["agent"], cfg["agent"]["agent"]["rollouts"]
 steps = a.steps or cfg["agent"]["trainer"]["timesteps"]
 every = a.checkpoint_every or agent["experiment"]["checkpoint_interval"]
+start = 0
+if a.resume:
+    start = int(a.resume.stem.rsplit("_", 1)[1])
+    resumed = {"nets": torch.load(a.resume, map_location="cpu", weights_only=False),
+               "env": torch.load(a.resume.parents[1] / f"curriculum/state_{start}.pt", map_location="cpu", weights_only=False)["env_state"]}
+    adam = a.resume.parents[1] / f"optimizer/adam_{start}.pt"
+    if adam.exists() == bool(a.resume_lr):
+        raise SystemExit(f"{adam} {'exists: leave --resume_lr out' if adam.exists() else 'is missing: give --resume_lr'}")
+    if start % rollout or start >= steps or resumed["env"]["arm_goals_enabled"]:
+        raise SystemExit("--resume takes a checkpoint at the end of a rollout, before --steps, and from inside the warm start (the ramps' clocks are not saved)")
 run = a.logs / f"{a.family}-{datetime.now():%Y-%m-%d_%H%M}_{a.name}"
 if run.exists():
     raise SystemExit(f"{run} exists: a run of this name started this minute")
-for d in ("params", "checkpoints", "curriculum"):
+for d in ("params", "checkpoints", "curriculum", "optimizer"):
     (run / d).mkdir(parents=True)
 shutil.copy(a.pool, run / "arm_goal_pool.pt")
 full = json.loads(json.dumps(cfg).replace("<repo>", str(REPO)))
@@ -77,6 +90,19 @@ obs, lam = out["obs"], out["lambda_next"]
 sizes = {k: v.shape[1] for k, v in obs.items()}
 learner = ppo.Learner(cfg, sizes, {"legs": 12, "arms": 15}, a.envs)
 s, memory = learner.init(jax.random.fold_in(key, 2)), learner.memory()
+if a.resume:
+    s = ppo.from_torch(s, resumed["nets"])
+    if adam.exists():
+        s = ppo.with_adam(s, torch.load(adam, map_location="cpu", weights_only=False))
+    else:
+        s = {b: {**s[b], "lr": jp.full_like(s[b]["lr"], lr)} for b, lr in zip(AGENTS, a.resume_lr)}
+    S["warm"]["step"] = jp.full_like(S["warm"]["step"], start)
+    stage = S["velocity"]["all"]["stage"]
+    S["velocity"]["all"]["stage"] = {k: jp.full_like(stage[k], int(resumed["env"]["base_velocity"][f"{k}_kernel_stage"])) for k in stage}
+    level = S["goals"]["all"]["level"]
+    S["goals"]["all"]["level"] = jp.full_like(level, int(resumed["env"]["arm_targets"]["curriculum_level"]))
+    with open(run / "params/backend.txt", "a") as f:
+        f.write(f"continues {a.resume.resolve()} from step {start}, {'its Adam state' if adam.exists() else f'Adam from zero, learning rates {a.resume_lr}'}\n")
 cut = {"legs": slice(0, 12), "arms": slice(12, 27)}
 
 
@@ -138,6 +164,7 @@ def percentile(counts, q):
 
 def save(at, S):
     torch.save(ppo.to_torch(jax.device_get(s), learner.cap), run / f"checkpoints/agent_{at}.pt")
+    torch.save(ppo.adam_of(jax.device_get(s)), run / f"optimizer/adam_{at}.pt")
     w, stage = S["warm"], S["velocity"]["all"]["stage"]
     state = {"base_velocity": {f"{k}_kernel_stage": torch.tensor(int(stage[k])) for k in ("lin", "ang")}, "arm_goals_enabled": bool(w["enabled"]),
              "action_accel_started": bool(w["enabled"]), "arm_targets": {"curriculum_level": torch.tensor(int(S["goals"]["all"]["level"])), "goal_widen": None}}
@@ -149,14 +176,15 @@ writer, stop = SummaryWriter(str(run)), []
 signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 signal.signal(signal.SIGINT, lambda *_: stop.append(1))
 print(f"[TRAIN] {run}\n[TRAIN] {steps} steps x {a.envs} envs, observations {sizes}", flush=True)
-began, saved, enabled, times, memory_mb, compiled = time.time(), 0, False, [], 0, 0.0
-for it in range(-(-steps // rollout)):
+began, saved, enabled, times, memory_mb, compiled = time.time(), start, False, [], 0, 0.0
+first_it = start // rollout
+for it in range(first_it, -(-steps // rollout)):
     t = time.time()
     S, s, memory, obs, lam, log, roll, simulated = iteration(S, s, memory, obs, lam, jax.random.fold_in(key, 100 + it), roll)
     log = jax.device_get(log)
     ms, at = 1e3 * (time.time() - t) / rollout, (it + 1) * rollout
     parts = {"simulate": 1e3 * (simulated - t) / rollout, "learn": 1e3 * (time.time() - simulated) / rollout}
-    if it == 1:  # the first two iterations hold all the compilation
+    if it == first_it + 1:  # the first two iterations hold all the compilation
         compiled = time.time() - started
         print(f"[TRAIN] at speed after {compiled:.0f} s: start, compilation and two iterations", flush=True)
     times.append((parts["simulate"], parts["learn"]))
@@ -198,7 +226,7 @@ for it in range(-(-steps // rollout)):
     if log["enabled"] and not enabled:
         enabled = True
         print(f"[TRAIN] warm start over by step {at}", flush=True)
-    if it % 10 == 0 or it < 3:
+    if it % 10 == 0 or it < first_it + 3:
         m = log["sport"]
         print(f"[TRAIN] {at:7d} {ms:5.1f} ms/step  reward {log['reward']['legs']:+.4f} {log['reward']['arms']:+.4f}  episode {log['episode_s']:6.1f} s  falls {100 * log['fell']:.3f} %/step"
               f"  lin_err {m['lin_err']:.2f} cos {m['cos']:.2f} ang_err {m['ang_err']:.2f} turn {m['turn_sense']:.2f}  wrist {100 * log['pos_error']:.1f} cm  foot p99 {force['p99']:.0f} N"

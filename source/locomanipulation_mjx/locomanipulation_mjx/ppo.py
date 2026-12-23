@@ -318,3 +318,13 @@ def from_torch(s, modules):
         get = lambda d: {"mean": x(d["running_mean"]), "var": x(d["running_variance"]), "count": x(d["current_count"])}  # noqa: E731
         out[a] = {**s[a], "params": params, "obs": get(m["observation_preprocessor"]), "state": get(m["state_preprocessor"])}
     return out
+
+
+def adam_of(s):
+    """What to_torch leaves out: Adam's moments and counts and the learning rate, as numpy arrays in the learner's own layout."""
+    return {a: jax.tree.map(np.asarray, {k: s[a][k] for k in ("m", "v", "t", "lr")}) for a in AGENTS}
+
+
+def with_adam(s, saved):
+    """The reverse: adam_of's into the learner's state s."""
+    return {a: {**s[a], **jax.tree.map(lambda x, old: jp.asarray(x, old.dtype), saved[a], {k: s[a][k] for k in saved[a]})} for a in AGENTS}

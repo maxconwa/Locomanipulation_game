@@ -29,3 +29,17 @@ Judged on Metrics/sport/speed_ratio and feet_swing_height_tracking, means over 2
 One run, whatever comes out. No second run here without the Orchestrator. One seed cannot show how often training succeeds, only that it can.
 Also reported at the baseline's same steps: Feet/steps_per_s (a foot off the ground for 0.1 s after contact; 5 N) and robots_stepping, every leg term,
 Reward_floor/legs (share of robot steps with the legs' reward cut to 0), action std, the warm start's state, wrist error, ms per step.
+
+## Addendum, 2026-12-22, written before continuing the 25k run to 50k (the marks and the 25k result, "unclear", stand)
+Question: is the port slow to start walking, or does it stay standing? Asked by the Orchestrator, because Isaac's PaperV2_SysID looked almost the same at 24.5k
+(speed 0.30, swing 0.65, feet_pass 0.083; the port 0.26, 0.62, 0.089) and walked by 45k. The table of Isaac's runs is in the Orchestrator's message; its values are means over
++-500 steps. Judged on the port's means over 44.5k-45.5k:
+- Walks: swing 1.39/s or more AND feet_pass 0.217/s or more AND speed_ratio 0.64 or more (at or just under the lowest of Isaac's seven walking runs: 1.39, 0.217, 0.67).
+- Stands: swing 0.70/s or less AND feet_pass 0.11/s or less (Isaac's three standing runs: up to 0.58 and 0.048; PaperV2_SysID at 30k, before it walked: 0.70 and 0.109).
+- Unclear: everything else, with the trend given. 50k is reported too, but Isaac's table stops at 45k, so it does not decide.
+cos is reported and not judged: two walking Isaac runs have it below 0.
+Limits, known beforehand: not an exact continuation. The 25k run didn't save Adam's moments, so they start at zero (learning rates 0.001, as at the end); episodes and
+the tracking windows start afresh; networks, scalers, kernel stages (lin 2, ang 1), step count and robots carry over. If the first 1,000 steps are far worse than the
+end of the 25k run, the restart did it. One seed. "Walks" would mean a slowdown against Isaac's same-recipe runs (swing 1.29 or more at 24.5k), not that the port is right.
+No physics change goes in. If it stands: the swapped start, with the skeptic's changes (from 19,200, the same restart in Isaac as control, both ends measured by
+the same evaluation).
