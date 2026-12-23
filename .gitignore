@@ -20,3 +20,7 @@
 **/logs/*
 **/outputs/*
 *.tmp
+
+# Motion capture data and what derives from it (AMASS, LAFAN1): licensed, never in this public repo
+data/amass/
+data/lafan1*/
