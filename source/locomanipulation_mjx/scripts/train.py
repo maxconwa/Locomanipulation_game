@@ -37,6 +37,7 @@ ap.add_argument("--note", default="", help="what a reader of the run must know; 
 ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")
 ap.add_argument("--soles", default="mesh", choices=["mesh", "points"], help="what the floor meets under the feet")
 ap.add_argument("--speed_cap", action="store_true", help="PhysX's joint speed limits (ankles 9, knees 14, hips 23 rad/s); without it none")
+ap.add_argument("--grippers", default="mjcf", choices=["mjcf", "isaac"], help="whose gripper masses: the MJCF's, 0.51 kg a hand, or the ones Isaac trains with, 0.45")
 ap.add_argument("--resume", type=Path, default=None, help="continue from this run's checkpoints/agent_<step>.pt, in a new run folder: --steps stays the total. "
                 "Episodes, the tracking windows and the arm goals' counts start afresh")
 ap.add_argument("--resume_lr", type=float, nargs=2, default=None, metavar=("LEGS", "ARMS"), help="the learning rates to go on with where the checkpoint has no optimizer/ file (Adam then starts at zero)")
@@ -73,10 +74,10 @@ full = json.loads(json.dumps(cfg).replace("<repo>", str(REPO)))
 git = lambda *c: subprocess.run(["git", "-C", str(REPO), *c], capture_output=True, text=True).stdout.strip()  # noqa: E731
 (run / "params/backend.txt").write_text(f"locomanipulation_mjx (MuJoCo Warp + JAX)\ncommit {git('rev-parse', 'HEAD')}{' with local changes' if git('status', '--porcelain') else ''}\n")
 
-env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap)
+env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap, grippers=a.grippers)
 with open(run / "params/backend.txt", "a") as f:
     o = env.m.opt
-    f.write(f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, joint speed limits {'as PhysX' if a.speed_cap else 'none'}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
+    f.write(f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, joint speed limits {'as PhysX' if a.speed_cap else 'none'}, gripper masses {a.grippers}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
             f" impratio {o.impratio:g}, arm goal slots {env.goals.slots}\n")
 
 

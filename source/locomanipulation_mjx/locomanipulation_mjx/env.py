@@ -33,11 +33,11 @@ class Env:
     def __init__(self, pool: dict, n: int = 4096, seed: int = 42, hz: int = 100, colliders: str = "isaac", slots: int = 96,
                  iterations: int = 20, ls_iterations: int = 30, ncon: int = 32, nccd: int = 32, njmax: int = 400, cfg: dict | None = None,
                  friction: str = "static", cone: str = "elliptic", impratio: float = 20.0, inner: int = 1, soles: str = "mesh",
-                 speed_cap: bool = False):
+                 speed_cap: bool = False, grippers: str = "mjcf"):
         self.cfg = cfg = cfg or config.load(hz)
         self.n, self.dec, self.dt = n, cfg["decimation"], cfg["sim"]["dt"]
         self.step_dt = self.dt * self.dec
-        self.m = m = model.training_spec(cfg, colliders, soles).compile()
+        self.m = m = model.training_spec(cfg, colliders, soles, grippers).compile()
         m.opt.iterations, m.opt.ls_iterations = iterations, ls_iterations
         # inner: MuJoCo steps per physics step with the torques held, as PhysX's TGS divides one among its iterations
         self.inner, m.opt.timestep = inner, self.dt / inner

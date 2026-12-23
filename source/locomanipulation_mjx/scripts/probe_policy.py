@@ -33,6 +33,7 @@ ap.add_argument("--impratio", type=float, default=20.0)
 ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")
 ap.add_argument("--soles", default="mesh", choices=["mesh", "points"], help="what the floor meets under the feet")
 ap.add_argument("--speed_cap", action="store_true", help="PhysX's joint speed limits")
+ap.add_argument("--grippers", default="mjcf", choices=["mjcf", "isaac"], help="whose gripper masses: the MJCF's, 0.51 kg a hand, or the ones Isaac trains with, 0.45")
 ap.add_argument("--stale_hips", action="store_true", help="the rigid hip rolls read one physics step late, as before 79c610b")
 ap.add_argument("--dump", default=None, help="per robot and step: height, roll, pitch, command, velocity (.npz), and every term's mean")
 ap.add_argument("--one_plant", action="store_true", help="compile once: every seed on the first seed's startup draws (nothing lost where they are off)")
@@ -91,7 +92,7 @@ SHOW = ("ang_vel_xy_standing", "standing_ankle_vel", "standing_action_rate", "fe
 rows, env = [], None
 for seed in a.seeds:
     t0, fresh = time.time(), env is None or not a.one_plant
-    env = env if not fresh else Env(pool, a.envs, seed=seed, cfg=cfg, slots=min(96, max(8, a.envs // 4)), iterations=a.iterations, friction=a.friction, cone=a.cone, impratio=a.impratio, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap)
+    env = env if not fresh else Env(pool, a.envs, seed=seed, cfg=cfg, slots=min(96, max(8, a.envs // 4)), iterations=a.iterations, friction=a.friction, cone=a.cone, impratio=a.impratio, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap, grippers=a.grippers)
     if a.stale_hips:
         env.drive.reported = lambda s, q, dq: (s["pos"], s["vel"])
     # the ramps are over from the first draw: the drive's share, the delays
