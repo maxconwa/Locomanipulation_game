@@ -237,6 +237,14 @@ without the setting: `old`; `env.colliders=...` overrides it, and the scorecard'
 `full` is in the conditions and the file name (`_full`), `old` adds nothing, so earlier results keep their hash and file.
 The paper's evals (`evals/paper/run.py`) use `old`. Checks: `evals/common/test_colliders.py`.
 
+## Seeds (`--seeding`)
+
+In the MuJoCo scorecards and the crouch test no two seeds share commands, robots or goals (`independent`, since 2026-12-23;
+in the conditions and the file name, `_ind`). Before, robot e was drawn from seed + e, so of 125 robots the seeds 7 and 8
+shared 124: their agreement says little. `--seeding offset` reproduces those results; the paper's evals use it. An error bar
+counts independent robots, not goals or seeds. `get_stand_drift` and `get_skill_replay` still draw robot e from seed + e.
+Code and checks: `evals/common/seeding.py`, `test_seeding.py`.
+
 ## The hip-roll drive model (`--drive on`)
 
 GOLEM's RoboCasa sim models the robot's hip rolls as series-elastic drives by default (`golem_robocasa/h12_drive.py`);

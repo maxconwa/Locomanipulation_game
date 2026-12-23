@@ -233,9 +233,9 @@ def figures(res: dict, base: str) -> list[str]:
 def _training_scorecards(run: str) -> dict:
     """{"legs": [(step, json)], "arms": [(step, json)]}: a run's training-time MuJoCo scorecards at the default
     lambdas (the legs' on training's commands; the arms' with the run's own legs, not the IK-only reference). One set of
-    colliders per run, never mixed: "old", the paper's, or "full" (_full) if the run has no old ones."""
+    colliders and seeding per run, never mixed: the paper's ("old", "offset"), else the first that the run has."""
     name = runs.name(runs.resolve(run))
-    for full in ("", "_full"):
+    for full in ("", "_full", "_ind", "_full_ind"):
         out = {"legs": [], "arms": []}
         for path in glob.glob(str(outputs.eval_dir(name, "mujoco", "legs") / f"scorecard_*_traincmd{full}.json")):
             m = re.fullmatch(rf"scorecard_(\d+)_traincmd{full}\.json", os.path.basename(path))
@@ -247,7 +247,7 @@ def _training_scorecards(run: str) -> dict:
                 out["arms"].append((int(m.group(1)), json.load(open(path))))
         if out["legs"] or out["arms"]:
             if full:
-                print(f"[report] {name}: scorecards with the full colliders, not the paper's")
+                print(f"[report] {name}: scorecards taken as {full}, not as the paper's")
             break
     return {k: sorted(v, key=lambda x: x[0]) for k, v in out.items()}
 
