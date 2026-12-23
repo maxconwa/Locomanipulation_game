@@ -1,8 +1,9 @@
 """Steps: does the robot end up where it was told to, and stay there? The moves of GOLEM's step skill and navigation.
 
     python -m evals.mujoco.legs.get_steps --export <dir> --out <base> [--colliders full|old] [--tau 0.25] [--mirrored]
+        [--arms goal|rest]
 
-Each robot stands for SETTLE_S holding one arm goal within standing reach, then does PER_EPISODE moves: one velocity command
+Each robot stands for SETTLE_S holding one arm goal within standing reach (--arms rest: the arms at their rest pose), then does PER_EPISODE moves: one velocity command
 (DIRECTIONS x SPEEDS) held for one of HOLDS seconds, then zero for STOP_S. Every move of the grid is done --repeats times, in
 an order drawn per repeat.
 
@@ -13,7 +14,9 @@ settings with different filters compare fairly.
 Per move, the pelvis's pose over the last REST_S of the stop against that point: x (along the pelvis's heading at the start),
 y (left) and yaw. `miss` is the horizontal distance. Also the travel after the command's end (walk-on), the travel along the
 command over what was asked (ratio) and the pelvis's rms speed at rest. bias_right / bias_right_turn: minus the mean y / yaw
-over all moves, whose directions are mirrored pairs: 0 for a robot without a side.
+over all moves, whose directions are mirrored pairs: 0 for a robot without a side. Holds of at least STEADY_S also give the
+steady velocity after SKIP_S (in the heading at each step) less the command: `steady`, forward, left and yaw rate. `phase` is
+the gait clock's when the low-passed command falls under the standing gate.
 
 --tau: another time constant of the command low-pass than the run's (s; 0: none). --mirrored: the legs' action is the mean of
 the policy's and of its mirror image's (symmetry.LegsMirrorSpec, each with its own LSTM state): a policy without a side.
@@ -32,8 +35,9 @@ S = math.sqrt(0.5)
 DIRECTIONS = {"forward": (1, 0, 0), "back": (-1, 0, 0), "left": (0, 1, 0), "right": (0, -1, 0), "forward_left": (S, S, 0),
               "forward_right": (S, -S, 0), "turn_left": (0, 0, 1), "turn_right": (0, 0, -1)}
 SPEEDS = ((0.12, 0.2), (0.22, 0.3), (0.30, 0.5))  # m/s for the walks, rad/s for the turns
-HOLDS = (0.7, 1.5, 3.0)
+HOLDS = (0.7, 1.5, 3.0, 5.0)
 SETTLE_S, STOP_S, REST_S, PER_EPISODE = 4.0, 3.0, 0.5, 6
+STEADY_S, SKIP_S = 3.0, 1.5
 GRID = [(d, s, h) for d in DIRECTIONS for s in range(len(SPEEDS)) for h in HOLDS]
 
 
@@ -59,6 +63,14 @@ def relative(start: np.ndarray, pose: np.ndarray) -> np.ndarray:
     """pose (..., 3: x, y, yaw) in start's (3,) horizontal frame."""
     d, c, s = pose[..., :2] - start[:2], math.cos(start[2]), math.sin(start[2])
     return np.stack([c * d[..., 0] + s * d[..., 1], -s * d[..., 0] + c * d[..., 1], wrap(pose[..., 2] - start[2])], -1)
+
+
+def steady(track: np.ndarray, cmd: np.ndarray, dt: float) -> list[float]:
+    """The mean velocity over track (T, 3: x, y, yaw) in the heading at each step, less the command."""
+    d, yaw = np.diff(track[:, :2], axis=0) / dt, track[:-1, 2]
+    v = np.stack([np.cos(yaw) * d[:, 0] + np.sin(yaw) * d[:, 1], -np.sin(yaw) * d[:, 0] + np.cos(yaw) * d[:, 1],
+                  wrap(np.diff(track[:, 2])) / dt], -1)
+    return (v.mean(0) - cmd).tolist()
 
 
 class Mirrored:
@@ -99,16 +111,21 @@ def job(spec):
     sim.reset(np.random.default_rng(a["seed"] + e))
     R.reset_actors(sim)
     pool = R.GoalPool(settings)
-    sim.set_arm_goal(*pool.draw(np.random.default_rng(a["seed"] + 10_000 + e), where=[(m & 1) != 0 for m in pool.masks]))
+    if a["arms"] == "goal":
+        sim.set_arm_goal(*pool.draw(np.random.default_rng(a["seed"] + 10_000 + e), where=[(m & 1) != 0 for m in pool.masks]))
     n = lambda s: int(round(s / sim.policy_dt))  # noqa: E731
-    obs = sim.observations()
+    obs, phase = sim.observations(), None
 
     def run(cmd, steps):
         nonlocal obs
+        nonlocal phase
         out = np.zeros((steps, 3))
         sim.vel_cmd = np.asarray(cmd, float)
         for k in range(steps):
+            before = math.atan2(*(float(x[0]) for x in sim.gait()))
             obs = sim.step(obs)
+            if phase is None and not np.any(cmd) and np.linalg.norm(sim.observed_cmd()) < sim.zero_cmd_eps:
+                phase = before
             if R.fell(sim):
                 return None
             p, q = sim.root()
@@ -124,6 +141,7 @@ def job(spec):
             continue
         row["made"], start, cmd = True, last[-1], command(move)
         walk = run(cmd, n(move[2]))
+        phase = None
         last = None if walk is None else run((0, 0, 0), n(STOP_S))
         if last is None:
             continue
@@ -136,6 +154,7 @@ def job(spec):
         on = relative(walk[-1], rest).mean(0)
         row.update(fell=False, error=error.tolist(), miss=float(np.hypot(*error[:2])), walk_on=float(np.hypot(*on[:2])),
                    ratio=float(end @ asked / (asked @ asked)),
+                   phase=phase, steady=steady(walk[n(SKIP_S):], cmd, sim.policy_dt) if move[2] >= STEADY_S else None,
                    rest_speed=float(np.sqrt((np.diff(rest[:, :2], axis=0) ** 2).sum(1).mean()) / sim.policy_dt))
     return rows
 
@@ -152,6 +171,8 @@ def summary(rows: list[dict]) -> dict:
            "walk_on_median": p([r["walk_on"] for r in ok], 50), "walk_on_p90": p([r["walk_on"] for r in ok], 90),
            "rest_speed_p95": p([r["rest_speed"] for r in ok], 95),
            "bias_forward": float(E[:, 0].mean()), "bias_right": float(-E[:, 1].mean()), "bias_right_turn": float(-E[:, 2].mean())}
+    V = np.array([r["steady"] for r in ok if r["steady"] is not None])
+    out["steady_bias"] = {"forward": float(V[:, 0].mean()), "right": float(-V[:, 1].mean()), "turn_right": float(-V[:, 2].mean())}
     out["directions"] = {}
     for d in DIRECTIONS:
         k = [i for i, r in enumerate(ok) if r["direction"] == d]
@@ -164,7 +185,7 @@ def summary(rows: list[dict]) -> dict:
 def markdown(res: dict) -> str:
     s, a = res["summary"], res["conditions"]
     head = (f"# Steps (mujoco): {a['export']}\n\n{s['moves']} moves, command filter {a['tau_used']:g} s, mirrored {a['mirrored']},"
-            f" colliders {a['colliders']}, plant {a['plant']}, drive {a['drive']}, seed {a['seed']}.\n\n| | |\n|---|---|\n")
+            f" colliders {a['colliders']}, plant {a['plant']}, drive {a['drive']}, arms {a['arms']}, seed {a['seed']}.\n\n| | |\n|---|---|\n")
     cm = lambda x: f"{100 * x:.1f} cm"  # noqa: E731
     body = [("Distance from the asked stop point, median / p95", f"{cm(s['miss_median'])} / {cm(s['miss_p95'])}"),
             ("Heading error, median / p95", f"{s['yaw_median']:.3f} / {s['yaw_p95']:.3f} rad"),
@@ -173,6 +194,9 @@ def markdown(res: dict) -> str:
             ("Travel after the command's end, median / p90", f"{cm(s['walk_on_median'])} / {cm(s['walk_on_p90'])}"),
             ("Mean error over mirrored moves: forward, right, turned right",
              f"{cm(s['bias_forward'])}, {cm(s['bias_right'])}, {s['bias_right_turn']:.3f} rad"),
+            ("Steady velocity less the command, mean over mirrored moves: forward, right, turning right",
+             f"{100 * s['steady_bias']['forward']:.1f}, {100 * s['steady_bias']['right']:.1f} cm/s,"
+             f" {s['steady_bias']['turn_right']:.3f} rad/s"),
             ("Falls (moves never made after one)", f"{s['falls']} ({s['not_made']})")]
     rows = ["", "| Direction | p95 miss | mean error x / y / yaw | sd | travelled / asked per speed |", "|---|---|---|---|---|"]
     for d, v in s["directions"].items():
@@ -197,6 +221,7 @@ def main() -> int:
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--tau", type=float)
     p.add_argument("--mirrored", action="store_true")
+    p.add_argument("--arms", default="goal", choices=["goal", "rest"])
     p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"])
     p.add_argument("--drive", default="on", choices=["on", "off"])
     p.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
