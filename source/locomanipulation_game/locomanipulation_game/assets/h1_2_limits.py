@@ -27,7 +27,7 @@ ESTOP_INSET_DEG, CLIP_INSET_DEG = 1.0, 2.0
 # wider than the 2 deg clip; the alignment session's rollout keeps it)
 ARM_PATTERN = r".*_(shoulder_(pitch|roll|yaw)|elbow|wrist_(roll|pitch|yaw))_joint"
 ARM_TARGET_MIN_INSET = 0.101
-TABLE_SHA256 = "3c516256c45fa72c3fd5df1fce924e01108783800abc6fdb261388c45908631b"  # the copy beside this file
+TABLE_SHA256 = "38998d95ae2f4710e5cfa74026dd56ff8533d60f33ab90585c1544f84d50cb70"  # the copy beside this file
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 CL_ASSETS_DIR = Path(os.environ.get("CL_ASSETS_DIR", _REPO_ROOT / "third_party" / "CL_Assets"))
