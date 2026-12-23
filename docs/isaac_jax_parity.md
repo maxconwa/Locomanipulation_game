@@ -104,7 +104,7 @@ poor walk stops neither. A restart is from scratch with the same settings, and i
 1. Candidates, the same for both runs: 86,400, 105,600, 124,800, 144,000, 163,200, 182,400 and 200,016. If one run ends early, the other's are cut to the same steps. The result says
    how many each had.
 2. Cases: `evals/policy_tests/cases_selection.npz` (seed 3031, digest 2301ea349fc7b5db), 100 per test, never reported as a result. Each candidate runs them in Isaac AND in MuJoCo.
-3. Out first: a candidate whose share of fallen robots, in either simulator, is 3 points or more above the best candidate's of the same run.
+3. Out first: a candidate whose share of fallen robots, in either simulator, is 3 points or more (12 of 400 robots) above the best candidate's of the same run.
 4. Then the most marks passed, counted over both simulators. Only marks Max has set: speed error, direction match, hands standing (share reached, end error), hands walking, short moves.
 5. A tie goes to the fewest falls, then the fewest safety-layer trips, both summed over both simulators, then the lowest mean of speed error / 0.15 m/s + (1 - direction match) / 0.20
    + turn error / 0.15 rad/s + standing hand error / 40 mm + walking hand error / 80 mm + short-move miss / 25 cm. (The turn error's 0.15 is a scale here, not a mark.)
@@ -122,6 +122,7 @@ fix. It runs the final cases first, to set the marks still missing (falls, trips
 - Shares: with 100 cases each, two policies near 75 % must differ by about 12 points to stand out (a little less, as the cases are paired). Falls are counted over all 400 robots of a
   simulator: 0 against 6 is about the smallest gap that does, and 0 of 400 still allows a true rate of about 0.75 %.
 - Median errors: the 95 % range is reported with each; no size is promised beforehand.
+- A fallen robot counts as an infinite hand error and short-move miss, so a fall can't improve a median. Walking errors cover the steps up to the fall only.
 - One seed each: the spread between seeds is not measured here, and Isaac's earlier runs show it can be large. The result says which of these two policies is better, not which
   simulator trains better.
 
