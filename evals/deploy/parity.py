@@ -225,6 +225,7 @@ def main(env_cfg, agent_cfg: dict):
         ctrl.cmd_vel = vel.vel_command_b[i, :3].double().cpu().numpy().copy()
         ctrl.cmd_filtered = vel.command[i, :3].double().cpu().numpy().copy()
         ctrl.steps = int(base.episode_length_buf[i])
+        ctrl.gait_clock = float(ctrl.steps)  # the gait clock, apart from the steps since GOLEM #157; unused before it
         ctrl.reward_share = {agent: float(base.reward_share.lambda_of(agent)[i]) for agent in base.possible_agents}
         ctrl.legs_last = legs_term.applied_actions[i].double().cpu().numpy().copy()
         ctrl.arms_last = arms_term.applied_actions[i].double().cpu().numpy().copy()
