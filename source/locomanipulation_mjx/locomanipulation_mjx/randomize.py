@@ -2,8 +2,9 @@
 MuJoCo model, and the per-reset draws of the motors' gains.
 
 - Friction: PhysX has a static and a dynamic coefficient per collider, multiplied by the ground's 1.0; MuJoCo one per
-  pair. A planted foot is held by the static one, so it is that one here (`coefficient`); a foot that slides is held more
-  than in PhysX. The robot's colliders have priority over the floor's.
+  pair. `coefficient`: "static" holds a planted foot as PhysX does and a sliding one more, "dynamic" the reverse; env.py's
+  friction="stickslip" starts from the static and gives a foot the dynamic one (`drawn["sliding"]`) while it slips. The robot's
+  colliders have priority over the floor's.
 - The head camera, IMU, lidar and logo (0.01 kg each in Isaac) have no mass here."""
 import re
 
@@ -17,7 +18,8 @@ FIELDS = ("body_mass", "body_inertia", "body_ipos", "geom_friction", "dof_fricti
 
 
 def startup(cfg: dict, m: mujoco.MjModel, n: int, seed: int, coefficient: str = "static") -> tuple[dict, dict]:
-    """-> the model's batched fields (n, ...), and what was drawn: payload (n, 2) kg, friction, com_shift (n, 2, 3)."""
+    """-> the model's batched fields (n, ...), and what was drawn: payload (n, 2) kg, friction, com_shift (n, 2, 3), sliding
+    (n, ngeom): the dynamic coefficients."""
     e, rng, bodies = cfg["events"], np.random.default_rng(seed), [m.body(i).name for i in range(m.nbody)]
     mass, inertia, ipos = (np.repeat(getattr(m, f)[None], n, 0) for f in ("body_mass", "body_inertia", "body_ipos"))
     ids = lambda t: [i for i, b in enumerate(bodies) if any(re.fullmatch(p, b) for p in np.atleast_1d(e[t]["params"]["asset_cfg"]["body_names"]))]  # noqa: E731
@@ -45,12 +47,16 @@ def startup(cfg: dict, m: mujoco.MjModel, n: int, seed: int, coefficient: str = 
     p = e["physics_material"]["params"]
     assert p["restitution_range"] == [0.0, 0.0] and p["make_consistent"]
     static, dynamic = (rng.uniform(*p[f"{k}_friction_range"], p["num_buckets"]) for k in ("static", "dynamic"))
+    dynamic = np.minimum(static, dynamic)
     friction = np.repeat(m.geom_friction[None], n, 0)
+    sliding = friction[:, :, 0].copy()
     robot = np.flatnonzero((m.geom_bodyid > 0) & (m.geom_contype > 0))
-    friction[:, robot, 0] = {"static": static, "dynamic": np.minimum(static, dynamic)}[coefficient][rng.integers(0, p["num_buckets"], (n, len(robot)))]
+    bucket = rng.integers(0, p["num_buckets"], (n, len(robot)))
+    friction[:, robot, 0], sliding[:, robot] = {"static": static, "dynamic": dynamic}[coefficient][bucket], dynamic[bucket]
     for g in robot:  # model.points_under_soles: a foot's points share its collider's draw
         if m.geom(g).name.startswith("sole_"):
-            friction[:, g] = friction[:, m.geom(f"col_{m.body(m.geom_bodyid[g]).name}").id]
+            mesh = m.geom(f"col_{m.body(m.geom_bodyid[g]).name}").id
+            friction[:, g], sliding[:, g] = friction[:, mesh], sliding[:, mesh]
     # the measured joint friction, Coulomb and viscous scaled apart
     p, loss, damping = e["joint_friction"]["params"], np.zeros((n, m.nv)), np.zeros((n, m.nv))
     for name, coulomb in p["coulomb_nm"].items():
@@ -72,7 +78,7 @@ def startup(cfg: dict, m: mujoco.MjModel, n: int, seed: int, coefficient: str = 
         getattr(m, f)[:] = v
     mujoco.mj_setConst(m, d)
     out.update({k: np.stack(v) for k, v in derived.items()})
-    return out, {"payload": payload, "com_shift": shift, "friction": friction[:, robot, 0]}
+    return out, {"payload": payload, "com_shift": shift, "friction": friction[:, robot, 0], "sliding": sliding}
 
 
 class MotorScales:

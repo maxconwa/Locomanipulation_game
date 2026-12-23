@@ -7,7 +7,7 @@ For the comparison with the Isaac-trained policies. Measured numbers are marked;
 | A new episode's first arm goal | age 0.01 s at its first observation | age 0 | 1 step |
 | Envs that need an arm goal | all served at once | at most `slots` (96) a step, new episodes first | measured with random actions: none waited in 200 steps at 20 falls a step (58 at most); a learning policy is still to be measured |
 | Leaving the terrain | a time-out near its edge | the floor has no edge | rare in Isaac |
-| Ground friction | a static and a dynamic coefficient per collider | one, the static | a sliding foot is held more |
+| Ground friction | a static and a dynamic coefficient per collider | one, the static (default), or `friction="stickslip"` (`train.py --friction stickslip`): the static until the foot's contacts reach the friction limit, then the dynamic until they no longer do | default: a sliding foot is held more, by static / dynamic of its collider (means 0.675 / 0.483; half of the draws have the two equal). stickslip: see below |
 | Friction between two links | the coefficients multiplied | the larger one | self-contacts only |
 | Gripper hinges | stiff drives (100 N m/rad) | locked | - |
 | Joint speed limits | PhysX: ankles 9, knees 14, hips 23 rad/s | none | rarely reached in trained walking |
@@ -19,6 +19,12 @@ For the comparison with the Isaac-trained policies. Measured numbers are marked;
 | Sole on the floor | PhysX hull | vertices within 1 mm of the deepest; `soles="points"` as an option | see the handover |
 | Head camera, IMU, lidar, logo | 0.01 kg each | massless | 0.04 kg |
 | Self-contacts | PhysX | MuJoCo, same 26 colliders, hulls cut to 64 vertices | measured on 4096 poses: same verdict in 99.2 %; more pairs and larger forces per contact |
+
+**`friction="stickslip"`.** The verdict comes from the last MuJoCo step, so a foot that starts to slide, or lands sliding, has one step of the static
+coefficient. Measured on a sliding block of 34 kg shoved at 0.5-1 m/s (CPU, `tests/test_friction.py`), friction from the stopping distance over the dynamic coefficient: already sliding 1.00-1.02 with
+`inner=4`, 1.02-1.11 with `inner=1`; holding when shoved 1.09-1.16 and 1.5-1.9: with `inner=1` most of the static's excess stays. PhysX decides within the step, and also catches a slow
+slide under a load between the two limits; here it slides on. A sliding contact hops in MuJoCo with any coefficient (`inner=1`: centimetres under a steady push), so an unloaded foot
+slips on for 0.1 s; hops can be longer above about 1 m/s with `inner=1`. Links other than the feet keep the static coefficient.
 
 **Waiting for an arm goal.** A new episode waits on the rest pose without an arm goal, as main's envs do while the pre-pose
 gantry holds them. An env whose timer ran out keeps its old goal and is still paid for tracking it; the goal is judged

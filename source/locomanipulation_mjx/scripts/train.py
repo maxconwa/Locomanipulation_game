@@ -21,7 +21,7 @@ import yaml
 from torch.utils.tensorboard import SummaryWriter
 
 from locomanipulation_mjx import config, ppo
-from locomanipulation_mjx.env import AGENTS, FORCE_BINS, Env
+from locomanipulation_mjx.env import AGENTS, FORCE_BINS, FRICTIONS, Env
 from locomanipulation_mjx.shared import REPO
 
 ap = argparse.ArgumentParser()
@@ -36,6 +36,7 @@ ap.add_argument("--until", default=None, help="stop at this local time, 2026-12-
 ap.add_argument("--note", default="", help="what a reader of the run must know; goes into its README.md")
 ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")
 ap.add_argument("--soles", default="mesh", choices=["mesh", "points"], help="what the floor meets under the feet")
+ap.add_argument("--friction", default="static", choices=FRICTIONS, help="which of Isaac's two coefficients holds a foot; stickslip: the static one until it slips, then the dynamic")
 ap.add_argument("--family", default="PPO")
 ap.add_argument("--logs", type=Path, default=REPO / "logs/skrl/locomanip_marl")
 a = ap.parse_args()
@@ -59,10 +60,10 @@ full = json.loads(json.dumps(cfg).replace("<repo>", str(REPO)))
 git = lambda *c: subprocess.run(["git", "-C", str(REPO), *c], capture_output=True, text=True).stdout.strip()  # noqa: E731
 (run / "params/backend.txt").write_text(f"locomanipulation_mjx (MuJoCo Warp + JAX)\ncommit {git('rev-parse', 'HEAD')}{' with local changes' if git('status', '--porcelain') else ''}\n")
 
-env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles)
+env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, friction=a.friction)
 with open(run / "params/backend.txt", "a") as f:
     o = env.m.opt
-    f.write(f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
+    f.write(f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, friction {env.friction}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
             f" impratio {o.impratio:g}, arm goal slots {env.goals.slots}\n")
 
 
@@ -175,6 +176,8 @@ for it in range(-(-steps // rollout)):
         if b == "legs":
             paid = sum(max(v, 0.0) for v in terms.values())
             put("Foot_force/term_share_of_positive", terms["feet_contact_forces"] / max(paid, 1e-9))
+    if "slipping" in log:
+        put("Feet/slipping", log["slipping"])
     for k, v in log["feet"].items():
         put(f"Feet/{k}", v)
     for k, v in force.items():
