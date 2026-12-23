@@ -133,13 +133,14 @@ different computers (RTX 4090; RTX 5070 Ti), start-up and compilation shown apar
 ## Checks before the JAX launch
 | Check | Result |
 |---|---|
-| Unit tests of main and of the port, CPU | pass, except `test_limits_parity`'s comparison with GOLEM, whose change for the new wrist limits has not landed |
+| Unit tests of main and of the port, CPU | pass, except `test_limits_parity`'s comparison with GOLEM's main, which has the old wrist yaw stops; 4 of 4 against GOLEM's files with the new ones |
 | Policy: the port's network against the exported one, 1,000 steps; keys and shapes against an Isaac checkpoint | pass: largest difference 1.7e-6, limit 1e-3 |
 | Self-contacts against Isaac on the same poses | done, see D4 |
-| Arm solver on the GPU | passed with the old limits; to be repeated |
-| Contact buffers with the full colliders | open |
-| A known policy walking with the full colliders | open |
-| ms per step with the full colliders | open |
+| Arm solver on the GPU, 288 to 4,096 rows; contact forces against C MuJoCo | pass |
+| Contact buffers, 4,096 walking robots | no overflow: at most 6.0 contacts per env on average (room for 32), 96 constraint rows in the worst env (room for 400). The solver reaches its limit of 20 iterations now and then, in some env |
+| A known policy (79,152 steps, old colliders) resumed for 2,400 steps with the full ones and the new limits | keeps walking: direction 0.81, speed ratio 0.76, falls 0.005 % of steps (before, with the old ones: 0.78, 0.76, 0.006 %) |
+| ms per step on the RTX 4090 | 45.1 simulating + 8.0 learning (43.7 + 7.9 with the old ones); at speed after 195 s |
+| The arms' controller after an unreachable goal | open: in one clip the port's right wrist stayed 17-30 cm off for the next goals, in C MuJoCo it did not |
 
 ## Signed
 - LMG 4090 (JAX): not yet
