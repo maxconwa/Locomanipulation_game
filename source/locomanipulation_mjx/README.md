@@ -5,7 +5,8 @@ reference; this package reads its values and Isaac-free modules rather than copy
 
 **Start with `handover/HANDOVER.md`** (for Max: `handover/REPORT.md`): what works, what does not yet, and what to do next.
 
-- `model.py`: the robot with Isaac's colliders (`"isaac"`, the default) or the MJCF's own (`"mjcf"`).
+- `model.py`: the robot's colliders, chosen by the task's `colliders` setting: `"full"`, main's default (the USD's shapes plus those main adds in
+  `assets/h1_2_colliders.py`, on 32 links, less its excluded pairs), or main's `"old"` (`"isaac"` here: the USD's own 26 links). `"mjcf"`: the MJCF's own.
 - `data/colliders_isaac.json`: the 26 links' colliders from CL_Assets' `h1_2_magpie.usd`, in each link's frame. The hulls
   are cut to 64 vertices, at most 4.3 mm inside the full ones (the torso). PhysX cooks its own 64, so the two differ by
   a few mm.

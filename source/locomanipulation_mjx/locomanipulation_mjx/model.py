@@ -1,6 +1,8 @@
 """The H1-2 as a MuJoCo model for training: CL_Assets' MJCF with one of these collider sets.
 
-    "isaac"  the 26 links' colliders Isaac trains with (data/colliders_isaac.json, scripts/extract_colliders.py)
+    "full"   every link collides, as in Isaac's training since 2026-12-22: the USD's own shapes and the ones main adds, with
+             main's excluded pairs (assets/h1_2_colliders.py)
+    "isaac"  main's "old": the USD's own shapes, 26 links (data/colliders_isaac.json, scripts/extract_colliders.py)
     "mjcf"   the MJCF's own: feet, pelvis sphere, left hip pitch, wrists and grippers only
 
 MuJoCo leaves out pairs of a link and its parent, as PhysX does for links that share a joint."""
@@ -11,10 +13,11 @@ import mujoco
 import numpy as np
 
 from .config import DATA
-from .shared import CL_ASSETS
+from .shared import CL_ASSETS, REPO, asset
 
 MJCF = CL_ASSETS / "mujoco_assets" / "h1_2_magpie.xml"
-COLLIDERS = ("isaac", "mjcf")
+COLLIDERS = ("full", "isaac", "mjcf")
+OF_CFG = {"full": "full", "old": "isaac"}  # main's env cfg colliders -> the set here
 URDF = CL_ASSETS / "ros_assets" / "h1_2_magpie.urdf"  # the USD Isaac trains with was converted from it
 GRIPPERS = ("mjcf", "isaac")  # whose masses the grippers have: the MJCF's (its meshes at 1000 kg/m^3, visual and collision both) or the URDF's, as the USD
 # the USD's names for the links the MJCF names differently
@@ -31,10 +34,19 @@ def mjcf_name(link: str) -> str:
     return MJCF_NAME.get(link, link)
 
 
-def spec(colliders: str = "isaac") -> mujoco.MjSpec:
+def _original(s: mujoco.MjSpec) -> mujoco.MjSpec:
+    """The MJCF's colliders as before CL_Assets c2f4475 put GOLEM's on it (evals/mujoco/colliders.py, which refuses any other change)."""
+    import sys
+    if str(REPO) not in sys.path:
+        sys.path.append(str(REPO))
+    from evals.mujoco import colliders
+    return colliders._original(s)
+
+
+def spec(colliders: str = "full") -> mujoco.MjSpec:
     if colliders not in COLLIDERS:
         raise ValueError(f"colliders {colliders!r}: one of {COLLIDERS}")
-    s = mujoco.MjSpec.from_file(str(MJCF))
+    s = _original(mujoco.MjSpec.from_file(str(MJCF)))
     if colliders == "mjcf":
         return s
     for g in s.geoms:
@@ -42,17 +54,27 @@ def spec(colliders: str = "isaac") -> mujoco.MjSpec:
             g.contype = g.conaffinity = 0
     for pair in list(s.excludes):  # the MJCF leaves out torso - shoulder roll; the USD filters no pair
         s.delete(pair)
-    for link, shapes in isaac_colliders()["colliders"].items():
-        body = s.body(mjcf_name(link))
+    usd, more = isaac_colliders()["colliders"], asset("h1_2_colliders")
+    added, replaced, excluded = (more.ADDED, more.REPLACED, more.EXCLUDED) if colliders == "full" else ({}, (), {})
+    for link in dict.fromkeys([*usd, *added]):
+        body, shapes = s.body(mjcf_name(link)), [*([] if link in replaced else usd.get(link, [])), *added.get(link, [])]
         for i, c in enumerate(shapes):
             name = f"col_{link}" + (f"_{i}" if i else "")
             # massless (the links keep their inertials), group 3: hidden by default
             kw = dict(name=name, contype=1, conaffinity=1, mass=0.0, group=3)
-            if c["type"] == "cylinder":
-                body.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, fromto=c["fromto"], size=[c["radius"], 0, 0], **kw)
+            if c["type"] == "cylinder":  # Isaac has the added ones as 16-sided prisms inside them, at most 1.3 mm thinner
+                ends = c.get("fromto")
+                if ends is None:
+                    half = np.eye(3)["XYZ".index(c["axis"])] * c["length"] / 2
+                    ends = [*(np.array(c["center"]) - half), *(np.array(c["center"]) + half)]
+                body.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, fromto=ends, size=[c["radius"], 0, 0], **kw)
+            elif c["type"] == "box":
+                body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, pos=c["center"], size=c["half_sizes"], **kw)
             else:
                 s.add_mesh(name=name, uservert=np.asarray(c["vertices"]).ravel())
                 body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name, **kw)
+    for a, b in excluded:
+        s.add_exclude(bodyname1=mjcf_name(a), bodyname2=mjcf_name(b))
     return s
 
 
@@ -102,14 +124,13 @@ def isaac_grippers(s: mujoco.MjSpec):
         b.inertia = [I["ixx"], I["iyy"], I["izz"]]
 
 
-def training_spec(cfg: dict, colliders: str = "isaac", soles: str = "mesh", grippers: str = "mjcf") -> mujoco.MjSpec:
+def training_spec(cfg: dict, colliders: str | None = None, soles: str = "mesh", grippers: str = "mjcf") -> mujoco.MjSpec:
     """spec() as the training plant: the free pelvis and 27 joints (the gripper hinges locked open, as Isaac's stiff drives
     hold them), measured stops, nominal armatures, one torque motor per joint, a floor, implicit joint damping."""
     from .actuation import nominal
-    from .shared import asset
     if grippers not in GRIPPERS:
         raise ValueError(f"grippers {grippers!r}: one of {GRIPPERS}")
-    s = spec(colliders)
+    s = spec(colliders or OF_CFG[cfg["colliders"]])
     if grippers == "isaac":
         isaac_grippers(s)
     for seq in (s.actuators, s.sensors, s.equalities):

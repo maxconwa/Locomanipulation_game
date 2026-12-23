@@ -15,6 +15,7 @@ class Contacts:
         index = {n: i for i, n in enumerate(links)}
         self.link = np.array([index.get(b, -1) for b in body])       # -1: the world
         self.floor = np.array([m.geom_type[g] == mujoco.mjtGeom.mjGEOM_PLANE for g in range(m.ngeom)])
+        self.outside = np.array([b == "world" for b in body])  # not the robot's
         self.foot = np.array([feet.index(b) if b in feet else -1 for b in body])
         self.pelvis, self.n_pairs = index[pelvis], len(pairs)
         self.pair = np.full((len(links) + 1, len(links) + 1), -1)
@@ -39,10 +40,11 @@ class Contacts:
         geom = jp.where(live[:, None], geom, 0)
         links, feet = jp.asarray(self.link)[geom], jp.asarray(self.foot)[geom]
         out, ground = jp.zeros((n, 2, 3), force.dtype), jp.zeros((n, 3), force.dtype)
+        world_geom = jp.asarray(self.outside)[geom]
         for side, sign in ((0, -1.0), (1, 1.0)):
             f, i = sign * force, feet[:, side]
             out = out.at[world, i].add(jp.where((live & (i >= 0))[:, None], f, 0.0))
-            outer = live & (links[:, side] == self.pelvis) & (links[:, 1 - side] < 0)
+            outer = live & (links[:, side] == self.pelvis) & world_geom[:, 1 - side]
             ground = ground.at[world].add(jp.where(outer[:, None], f, 0.0))
         k = jp.asarray(self.pair)[links[:, 0], links[:, 1]]
         # one direction per pair: from the lower link index to the higher

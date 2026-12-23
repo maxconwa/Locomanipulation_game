@@ -1,9 +1,9 @@
-"""Self-contacts of the same poses in PhysX and in MuJoCo with the "isaac" colliders (CPU, one thread, no simulator).
+"""Self-contacts of the same poses in PhysX and in MuJoCo with the same colliders (CPU, one thread, no simulator).
 
     python source/locomanipulation_mjx/scripts/compare_contacts.py <contacts.npz>
 
-contacts.npz is LMG 5070's (logs/notes/2026-12-21_self_contact): q (poses, joints), force (poses, links, links) in N,
-upper triangle, joint_names, link_names. Each pose floats with the legs at default; a pair counts above 0.1 N after
+contacts.npz is record_contacts.py's: q (poses, joints), force (poses, links, links) in N,
+upper triangle, joint_names, link_names, colliders. Each pose floats; a pair counts above 0.1 N after
 one 10 ms step, the task's threshold. The same is done here, and each pair's penetration at the pose itself is kept:
 a disagreement a few mm deep is the hulls' difference, a deep one is a wrong or missing collider."""
 import argparse
@@ -27,7 +27,7 @@ def main():
     links = [model.mjcf_name(str(n)) for n in data["link_names"]]
     index = {n: i for i, n in enumerate(links)}
 
-    m = model.spec("isaac").compile()
+    m = model.spec(model.OF_CFG[str(data["colliders"]) if "colliders" in data else "old"]).compile()
     m.opt.timestep = 0.01
     d = mujoco.MjData(m)
     cols = [m.joint(str(n)).qposadr[0] for n in data["joint_names"]]

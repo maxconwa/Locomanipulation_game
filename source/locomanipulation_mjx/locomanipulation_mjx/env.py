@@ -31,7 +31,7 @@ def ramp_between(warm, target, ramp):
 
 
 class Env:
-    def __init__(self, pool: dict, n: int = 4096, seed: int = 42, hz: int = 100, colliders: str = "isaac", slots: int = 96,
+    def __init__(self, pool: dict, n: int = 4096, seed: int = 42, hz: int = 100, colliders: str | None = None, slots: int = 96,
                  iterations: int = 20, ls_iterations: int = 30, ncon: int = 32, nccd: int = 32, njmax: int = 400, cfg: dict | None = None,
                  friction: str = "static", cone: str = "elliptic", impratio: float = 20.0, inner: int = 1, soles: str = "mesh",
                  speed_cap: bool = False, grippers: str = "mjcf"):

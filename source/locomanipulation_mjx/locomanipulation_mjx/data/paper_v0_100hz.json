@@ -83,7 +83,7 @@
    "class_type": "isaaclab.assets.articulation.articulation:Articulation",
    "prim_path": "{ENV_REGEX_NS}/Robot",
    "spawn": {
-    "func": "isaaclab.sim.spawners.from_files.from_files:spawn_from_usd",
+    "func": "locomanipulation_game.assets.h1_2:spawn_h1_2",
     "visible": true,
     "semantic_tags": null,
     "copy_from_source": true,
@@ -139,7 +139,8 @@
      "opacity": 1.0
     },
     "usd_path": "<repo>/third_party/CL_Assets/isaac_assets/robots/h1_2_magpie/h1_2_magpie.usd",
-    "variants": null
+    "variants": null,
+    "colliders": "full"
    },
    "init_state": {
     "pos": [
@@ -754,13 +755,17 @@
    "track_air_time": false,
    "force_threshold": 1.0,
    "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/left_hip_yaw_link",
     "{ENV_REGEX_NS}/Robot/left_hip_pitch_link",
     "{ENV_REGEX_NS}/Robot/left_hip_roll_link",
     "{ENV_REGEX_NS}/Robot/left_knee_link",
+    "{ENV_REGEX_NS}/Robot/left_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/left_ankle_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_hip_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_hip_roll_link",
     "{ENV_REGEX_NS}/Robot/right_knee_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
     "{ENV_REGEX_NS}/Robot/torso_link",
     "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
@@ -769,12 +774,124 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
+    "{ENV_REGEX_NS}/Robot/lg_left_finger",
+    "{ENV_REGEX_NS}/Robot/lg_right_finger",
+    "{ENV_REGEX_NS}/Robot/rg_left_finger",
+    "{ENV_REGEX_NS}/Robot/rg_right_finger"
+   ],
+   "visualizer_cfg": {
+    "prim_path": "/Visuals/ContactSensor",
+    "markers": {
+     "contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": true,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     },
+     "no_contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": false,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        0.0,
+        1.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     }
+    }
+   }
+  },
+  "self_contact_left_hip_yaw_link": {
+   "class_type": "isaaclab.sensors.contact_sensor.contact_sensor:ContactSensor",
+   "prim_path": "{ENV_REGEX_NS}/Robot/left_hip_yaw_link",
+   "update_period": 0.01,
+   "history_length": 1,
+   "debug_vis": false,
+   "track_pose": false,
+   "track_contact_points": false,
+   "track_friction_forces": false,
+   "max_contact_data_count_per_prim": 4,
+   "track_air_time": false,
+   "force_threshold": 1.0,
+   "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/left_hip_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_hip_roll_link",
+    "{ENV_REGEX_NS}/Robot/left_knee_link",
+    "{ENV_REGEX_NS}/Robot/left_ankle_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_ankle_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_knee_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
+    "{ENV_REGEX_NS}/Robot/torso_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_roll_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_yaw_link",
+    "{ENV_REGEX_NS}/Robot/left_elbow_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_elbow_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -861,10 +978,13 @@
    "filter_prim_paths_expr": [
     "{ENV_REGEX_NS}/Robot/left_hip_roll_link",
     "{ENV_REGEX_NS}/Robot/left_knee_link",
+    "{ENV_REGEX_NS}/Robot/left_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/left_ankle_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_hip_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_hip_roll_link",
     "{ENV_REGEX_NS}/Robot/right_knee_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
     "{ENV_REGEX_NS}/Robot/torso_link",
     "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
@@ -873,12 +993,14 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -964,10 +1086,13 @@
    "force_threshold": 1.0,
    "filter_prim_paths_expr": [
     "{ENV_REGEX_NS}/Robot/left_knee_link",
+    "{ENV_REGEX_NS}/Robot/left_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/left_ankle_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_hip_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_hip_roll_link",
     "{ENV_REGEX_NS}/Robot/right_knee_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
     "{ENV_REGEX_NS}/Robot/torso_link",
     "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
@@ -976,12 +1101,14 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -1066,10 +1193,13 @@
    "track_air_time": false,
    "force_threshold": 1.0,
    "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/left_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/left_ankle_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_hip_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_hip_roll_link",
     "{ENV_REGEX_NS}/Robot/right_knee_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
     "{ENV_REGEX_NS}/Robot/torso_link",
     "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
@@ -1078,12 +1208,120 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
+    "{ENV_REGEX_NS}/Robot/lg_left_finger",
+    "{ENV_REGEX_NS}/Robot/lg_right_finger",
+    "{ENV_REGEX_NS}/Robot/rg_left_finger",
+    "{ENV_REGEX_NS}/Robot/rg_right_finger"
+   ],
+   "visualizer_cfg": {
+    "prim_path": "/Visuals/ContactSensor",
+    "markers": {
+     "contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": true,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     },
+     "no_contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": false,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        0.0,
+        1.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     }
+    }
+   }
+  },
+  "self_contact_left_ankle_pitch_link": {
+   "class_type": "isaaclab.sensors.contact_sensor.contact_sensor:ContactSensor",
+   "prim_path": "{ENV_REGEX_NS}/Robot/left_ankle_pitch_link",
+   "update_period": 0.01,
+   "history_length": 1,
+   "debug_vis": false,
+   "track_pose": false,
+   "track_contact_points": false,
+   "track_friction_forces": false,
+   "max_contact_data_count_per_prim": 4,
+   "track_air_time": false,
+   "force_threshold": 1.0,
+   "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/left_ankle_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_knee_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
+    "{ENV_REGEX_NS}/Robot/torso_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_roll_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_yaw_link",
+    "{ENV_REGEX_NS}/Robot/left_elbow_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_elbow_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -1168,9 +1406,11 @@
    "track_air_time": false,
    "force_threshold": 1.0,
    "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/right_hip_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_hip_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_hip_roll_link",
     "{ENV_REGEX_NS}/Robot/right_knee_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
     "{ENV_REGEX_NS}/Robot/torso_link",
     "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
@@ -1179,12 +1419,118 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
+    "{ENV_REGEX_NS}/Robot/lg_left_finger",
+    "{ENV_REGEX_NS}/Robot/lg_right_finger",
+    "{ENV_REGEX_NS}/Robot/rg_left_finger",
+    "{ENV_REGEX_NS}/Robot/rg_right_finger"
+   ],
+   "visualizer_cfg": {
+    "prim_path": "/Visuals/ContactSensor",
+    "markers": {
+     "contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": true,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     },
+     "no_contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": false,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        0.0,
+        1.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     }
+    }
+   }
+  },
+  "self_contact_right_hip_yaw_link": {
+   "class_type": "isaaclab.sensors.contact_sensor.contact_sensor:ContactSensor",
+   "prim_path": "{ENV_REGEX_NS}/Robot/right_hip_yaw_link",
+   "update_period": 0.01,
+   "history_length": 1,
+   "debug_vis": false,
+   "track_pose": false,
+   "track_contact_points": false,
+   "track_friction_forces": false,
+   "max_contact_data_count_per_prim": 4,
+   "track_air_time": false,
+   "force_threshold": 1.0,
+   "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/right_hip_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_hip_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_knee_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
+    "{ENV_REGEX_NS}/Robot/torso_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_roll_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_yaw_link",
+    "{ENV_REGEX_NS}/Robot/left_elbow_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_elbow_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -1271,6 +1617,7 @@
    "filter_prim_paths_expr": [
     "{ENV_REGEX_NS}/Robot/right_hip_roll_link",
     "{ENV_REGEX_NS}/Robot/right_knee_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
     "{ENV_REGEX_NS}/Robot/torso_link",
     "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
@@ -1279,12 +1626,14 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -1370,6 +1719,7 @@
    "force_threshold": 1.0,
    "filter_prim_paths_expr": [
     "{ENV_REGEX_NS}/Robot/right_knee_link",
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
     "{ENV_REGEX_NS}/Robot/torso_link",
     "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
@@ -1378,12 +1728,14 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -1468,6 +1820,7 @@
    "track_air_time": false,
    "force_threshold": 1.0,
    "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
     "{ENV_REGEX_NS}/Robot/torso_link",
     "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
@@ -1476,12 +1829,114 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
+    "{ENV_REGEX_NS}/Robot/lg_left_finger",
+    "{ENV_REGEX_NS}/Robot/lg_right_finger",
+    "{ENV_REGEX_NS}/Robot/rg_left_finger",
+    "{ENV_REGEX_NS}/Robot/rg_right_finger"
+   ],
+   "visualizer_cfg": {
+    "prim_path": "/Visuals/ContactSensor",
+    "markers": {
+     "contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": true,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     },
+     "no_contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": false,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        0.0,
+        1.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     }
+    }
+   }
+  },
+  "self_contact_right_ankle_pitch_link": {
+   "class_type": "isaaclab.sensors.contact_sensor.contact_sensor:ContactSensor",
+   "prim_path": "{ENV_REGEX_NS}/Robot/right_ankle_pitch_link",
+   "update_period": 0.01,
+   "history_length": 1,
+   "debug_vis": false,
+   "track_pose": false,
+   "track_contact_points": false,
+   "track_friction_forces": false,
+   "max_contact_data_count_per_prim": 4,
+   "track_air_time": false,
+   "force_threshold": 1.0,
+   "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/right_ankle_roll_link",
+    "{ENV_REGEX_NS}/Robot/torso_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_roll_link",
+    "{ENV_REGEX_NS}/Robot/left_shoulder_yaw_link",
+    "{ENV_REGEX_NS}/Robot/left_elbow_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_elbow_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -1573,12 +2028,14 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -1669,12 +2126,14 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -1764,12 +2223,14 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -1858,12 +2319,14 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -1951,12 +2414,14 @@
     "{ENV_REGEX_NS}/Robot/left_elbow_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -2043,12 +2508,14 @@
    "filter_prim_paths_expr": [
     "{ENV_REGEX_NS}/Robot/left_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -2134,12 +2601,14 @@
    "force_threshold": 1.0,
    "filter_prim_paths_expr": [
     "{ENV_REGEX_NS}/Robot/left_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -2224,12 +2693,105 @@
    "track_air_time": false,
    "force_threshold": 1.0,
    "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
     "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
+    "{ENV_REGEX_NS}/Robot/lg_left_finger",
+    "{ENV_REGEX_NS}/Robot/lg_right_finger",
+    "{ENV_REGEX_NS}/Robot/rg_left_finger",
+    "{ENV_REGEX_NS}/Robot/rg_right_finger"
+   ],
+   "visualizer_cfg": {
+    "prim_path": "/Visuals/ContactSensor",
+    "markers": {
+     "contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": true,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     },
+     "no_contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": false,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        0.0,
+        1.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     }
+    }
+   }
+  },
+  "self_contact_left_wrist_yaw_link": {
+   "class_type": "isaaclab.sensors.contact_sensor.contact_sensor:ContactSensor",
+   "prim_path": "{ENV_REGEX_NS}/Robot/left_wrist_yaw_link",
+   "update_period": 0.01,
+   "history_length": 1,
+   "debug_vis": false,
+   "track_pose": false,
+   "track_contact_points": false,
+   "track_friction_forces": false,
+   "max_contact_data_count_per_prim": 4,
+   "track_air_time": false,
+   "force_threshold": 1.0,
+   "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/right_shoulder_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_shoulder_yaw_link",
+    "{ENV_REGEX_NS}/Robot/right_elbow_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -2319,6 +2881,7 @@
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -2407,6 +2970,7 @@
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -2494,6 +3058,7 @@
     "{ENV_REGEX_NS}/Robot/right_elbow_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -2580,6 +3145,7 @@
    "filter_prim_paths_expr": [
     "{ENV_REGEX_NS}/Robot/right_wrist_roll_link",
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -2665,6 +3231,7 @@
    "force_threshold": 1.0,
    "filter_prim_paths_expr": [
     "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
     "{ENV_REGEX_NS}/Robot/lg_left_finger",
     "{ENV_REGEX_NS}/Robot/lg_right_finger",
     "{ENV_REGEX_NS}/Robot/rg_left_finger",
@@ -2739,6 +3306,91 @@
   "self_contact_right_wrist_pitch_link": {
    "class_type": "isaaclab.sensors.contact_sensor.contact_sensor:ContactSensor",
    "prim_path": "{ENV_REGEX_NS}/Robot/right_wrist_pitch_link",
+   "update_period": 0.01,
+   "history_length": 1,
+   "debug_vis": false,
+   "track_pose": false,
+   "track_contact_points": false,
+   "track_friction_forces": false,
+   "max_contact_data_count_per_prim": 4,
+   "track_air_time": false,
+   "force_threshold": 1.0,
+   "filter_prim_paths_expr": [
+    "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
+    "{ENV_REGEX_NS}/Robot/lg_left_finger",
+    "{ENV_REGEX_NS}/Robot/lg_right_finger",
+    "{ENV_REGEX_NS}/Robot/rg_left_finger",
+    "{ENV_REGEX_NS}/Robot/rg_right_finger"
+   ],
+   "visualizer_cfg": {
+    "prim_path": "/Visuals/ContactSensor",
+    "markers": {
+     "contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": true,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     },
+     "no_contact": {
+      "func": "isaaclab.sim.spawners.shapes.shapes:spawn_sphere",
+      "visible": false,
+      "semantic_tags": null,
+      "copy_from_source": true,
+      "mass_props": null,
+      "rigid_props": null,
+      "collision_props": null,
+      "activate_contact_sensors": false,
+      "visual_material_path": "material",
+      "visual_material": {
+       "func": "isaaclab.sim.spawners.materials.visual_materials:spawn_preview_surface",
+       "diffuse_color": [
+        0.0,
+        1.0,
+        0.0
+       ],
+       "emissive_color": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roughness": 0.5,
+       "metallic": 0.0,
+       "opacity": 1.0
+      },
+      "physics_material_path": "material",
+      "physics_material": null,
+      "radius": 0.02
+     }
+    }
+   }
+  },
+  "self_contact_right_wrist_yaw_link": {
+   "class_type": "isaaclab.sensors.contact_sensor.contact_sensor:ContactSensor",
+   "prim_path": "{ENV_REGEX_NS}/Robot/right_wrist_yaw_link",
    "update_period": 0.01,
    "history_length": 1,
    "debug_vis": false,
@@ -4167,8 +4819,8 @@
      0.3872
     ],
     "left_wrist_yaw_joint": [
-     -1.127,
-     1.1289
+     -1.1217,
+     1.1178000000000001
     ],
     "right_shoulder_pitch_joint": [
      -3.0587,
@@ -4195,8 +4847,8 @@
      0.396
     ],
     "right_wrist_yaw_joint": [
-     -1.1142,
-     1.1763000000000001
+     -1.1076,
+     1.1502000000000001
     ]
    },
    "reach_random_starts": 12,
@@ -4480,8 +5132,8 @@
      0.3872
     ],
     "left_wrist_yaw_joint": [
-     -1.127,
-     1.1289
+     -1.1217,
+     1.1178000000000001
     ],
     "right_shoulder_pitch_joint": [
      -3.0587,
@@ -4508,8 +5160,8 @@
      0.396
     ],
     "right_wrist_yaw_joint": [
-     -1.1142,
-     1.1763000000000001
+     -1.1076,
+     1.1502000000000001
     ]
    },
    "torque_headroom": 0.85,
@@ -4654,8 +5306,8 @@
      0.3872
     ],
     "left_wrist_yaw_joint": [
-     -1.127,
-     1.1289
+     -1.1217,
+     1.1178000000000001
     ],
     "right_shoulder_pitch_joint": [
      -3.0587,
@@ -4682,8 +5334,8 @@
      0.396
     ],
     "right_wrist_yaw_joint": [
-     -1.1142,
-     1.1763000000000001
+     -1.1076,
+     1.1502000000000001
     ]
    },
    "torque_headroom": 0.85,
@@ -6730,13 +7382,17 @@
     "params": {
      "sensor_names": [
       "self_contact_pelvis",
+      "self_contact_left_hip_yaw_link",
       "self_contact_left_hip_pitch_link",
       "self_contact_left_hip_roll_link",
       "self_contact_left_knee_link",
+      "self_contact_left_ankle_pitch_link",
       "self_contact_left_ankle_roll_link",
+      "self_contact_right_hip_yaw_link",
       "self_contact_right_hip_pitch_link",
       "self_contact_right_hip_roll_link",
       "self_contact_right_knee_link",
+      "self_contact_right_ankle_pitch_link",
       "self_contact_right_ankle_roll_link",
       "self_contact_torso_link",
       "self_contact_left_shoulder_pitch_link",
@@ -6745,25 +7401,31 @@
       "self_contact_left_elbow_link",
       "self_contact_left_wrist_roll_link",
       "self_contact_left_wrist_pitch_link",
+      "self_contact_left_wrist_yaw_link",
       "self_contact_right_shoulder_pitch_link",
       "self_contact_right_shoulder_roll_link",
       "self_contact_right_shoulder_yaw_link",
       "self_contact_right_elbow_link",
       "self_contact_right_wrist_roll_link",
       "self_contact_right_wrist_pitch_link",
+      "self_contact_right_wrist_yaw_link",
       "self_contact_lg_left_finger",
       "self_contact_lg_right_finger",
       "self_contact_rg_left_finger"
      ],
      "sensor_link_names": [
       "pelvis",
+      "left_hip_yaw_link",
       "left_hip_pitch_link",
       "left_hip_roll_link",
       "left_knee_link",
+      "left_ankle_pitch_link",
       "left_ankle_roll_link",
+      "right_hip_yaw_link",
       "right_hip_pitch_link",
       "right_hip_roll_link",
       "right_knee_link",
+      "right_ankle_pitch_link",
       "right_ankle_roll_link",
       "torso_link",
       "left_shoulder_pitch_link",
@@ -6772,25 +7434,31 @@
       "left_elbow_link",
       "left_wrist_roll_link",
       "left_wrist_pitch_link",
+      "left_wrist_yaw_link",
       "right_shoulder_pitch_link",
       "right_shoulder_roll_link",
       "right_shoulder_yaw_link",
       "right_elbow_link",
       "right_wrist_roll_link",
       "right_wrist_pitch_link",
+      "right_wrist_yaw_link",
       "lg_left_finger",
       "lg_right_finger",
       "rg_left_finger"
      ],
      "filter_link_names": [
       "pelvis",
+      "left_hip_yaw_link",
       "left_hip_pitch_link",
       "left_hip_roll_link",
       "left_knee_link",
+      "left_ankle_pitch_link",
       "left_ankle_roll_link",
+      "right_hip_yaw_link",
       "right_hip_pitch_link",
       "right_hip_roll_link",
       "right_knee_link",
+      "right_ankle_pitch_link",
       "right_ankle_roll_link",
       "torso_link",
       "left_shoulder_pitch_link",
@@ -6799,12 +7467,14 @@
       "left_elbow_link",
       "left_wrist_roll_link",
       "left_wrist_pitch_link",
+      "left_wrist_yaw_link",
       "right_shoulder_pitch_link",
       "right_shoulder_roll_link",
       "right_shoulder_yaw_link",
       "right_elbow_link",
       "right_wrist_roll_link",
       "right_wrist_pitch_link",
+      "right_wrist_yaw_link",
       "lg_left_finger",
       "lg_right_finger",
       "rg_left_finger",
@@ -7769,13 +8439,17 @@
     "params": {
      "sensor_names": [
       "self_contact_pelvis",
+      "self_contact_left_hip_yaw_link",
       "self_contact_left_hip_pitch_link",
       "self_contact_left_hip_roll_link",
       "self_contact_left_knee_link",
+      "self_contact_left_ankle_pitch_link",
       "self_contact_left_ankle_roll_link",
+      "self_contact_right_hip_yaw_link",
       "self_contact_right_hip_pitch_link",
       "self_contact_right_hip_roll_link",
       "self_contact_right_knee_link",
+      "self_contact_right_ankle_pitch_link",
       "self_contact_right_ankle_roll_link",
       "self_contact_torso_link",
       "self_contact_left_shoulder_pitch_link",
@@ -7784,25 +8458,31 @@
       "self_contact_left_elbow_link",
       "self_contact_left_wrist_roll_link",
       "self_contact_left_wrist_pitch_link",
+      "self_contact_left_wrist_yaw_link",
       "self_contact_right_shoulder_pitch_link",
       "self_contact_right_shoulder_roll_link",
       "self_contact_right_shoulder_yaw_link",
       "self_contact_right_elbow_link",
       "self_contact_right_wrist_roll_link",
       "self_contact_right_wrist_pitch_link",
+      "self_contact_right_wrist_yaw_link",
       "self_contact_lg_left_finger",
       "self_contact_lg_right_finger",
       "self_contact_rg_left_finger"
      ],
      "sensor_link_names": [
       "pelvis",
+      "left_hip_yaw_link",
       "left_hip_pitch_link",
       "left_hip_roll_link",
       "left_knee_link",
+      "left_ankle_pitch_link",
       "left_ankle_roll_link",
+      "right_hip_yaw_link",
       "right_hip_pitch_link",
       "right_hip_roll_link",
       "right_knee_link",
+      "right_ankle_pitch_link",
       "right_ankle_roll_link",
       "torso_link",
       "left_shoulder_pitch_link",
@@ -7811,25 +8491,31 @@
       "left_elbow_link",
       "left_wrist_roll_link",
       "left_wrist_pitch_link",
+      "left_wrist_yaw_link",
       "right_shoulder_pitch_link",
       "right_shoulder_roll_link",
       "right_shoulder_yaw_link",
       "right_elbow_link",
       "right_wrist_roll_link",
       "right_wrist_pitch_link",
+      "right_wrist_yaw_link",
       "lg_left_finger",
       "lg_right_finger",
       "rg_left_finger"
      ],
      "filter_link_names": [
       "pelvis",
+      "left_hip_yaw_link",
       "left_hip_pitch_link",
       "left_hip_roll_link",
       "left_knee_link",
+      "left_ankle_pitch_link",
       "left_ankle_roll_link",
+      "right_hip_yaw_link",
       "right_hip_pitch_link",
       "right_hip_roll_link",
       "right_knee_link",
+      "right_ankle_pitch_link",
       "right_ankle_roll_link",
       "torso_link",
       "left_shoulder_pitch_link",
@@ -7838,12 +8524,14 @@
       "left_elbow_link",
       "left_wrist_roll_link",
       "left_wrist_pitch_link",
+      "left_wrist_yaw_link",
       "right_shoulder_pitch_link",
       "right_shoulder_roll_link",
       "right_shoulder_yaw_link",
       "right_elbow_link",
       "right_wrist_roll_link",
       "right_wrist_pitch_link",
+      "right_wrist_yaw_link",
       "lg_left_finger",
       "lg_right_finger",
       "rg_left_finger",
@@ -8443,6 +9131,7 @@
   1.5
  ],
  "gait_period": 0.7,
+ "colliders": "full",
  "zero_cmd_eps": 0.03,
  "agent": {
   "seed": 42,
@@ -8572,15 +9261,16 @@
   }
  },
  "sources": {
-  "assets/h1_2.py": "77843efa1653691e",
+  "assets/h1_2.py": "eea9cef4d88d6a56",
+  "assets/h1_2_colliders.py": "e6e7e380a65b31d9",
   "assets/h1_2_dynamics.py": "d19bb35d7374126d",
-  "assets/h1_2_limits.py": "806052a738416937",
+  "assets/h1_2_limits.py": "79b46fa0b620d3b7",
   "tasks/locomanip_marl/golem_safety.py": "dcc1658131df2169",
   "tasks/locomanip_marl/hip_roll_drive.py": "25d3f5c4fc0ac13b",
   "tasks/locomanip_marl/imu_filter.py": "83647d95608354e4",
   "tasks/locomanip_marl/joint_noise.py": "871b3915891b4357",
   "tasks/locomanip_marl/locomanip_marl_env.py": "8c04e612112810ef",
-  "tasks/locomanip_marl/locomanip_marl_env_cfg.py": "e30deda25f7be53e",
+  "tasks/locomanip_marl/locomanip_marl_env_cfg.py": "f96c61d59acc7d12",
   "tasks/locomanip_marl/lowstate_imu.py": "9e815ed0599cab44",
   "tasks/locomanip_marl/mdp/actions.py": "c8229072fe4151d1",
   "tasks/locomanip_marl/mdp/arm_kinematics.py": "a95de366a26d4d2d",

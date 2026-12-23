@@ -19,7 +19,7 @@ For the comparison with the Isaac-trained policies. Measured numbers are marked;
 | Contact solves per 10 ms | PhysX TGS, 4 position iterations | 1; `inner=4` as an option | see the handover |
 | Sole on the floor | PhysX hull | vertices within 1 mm of the deepest; `soles="points"` as an option | see the handover |
 | Head camera, IMU, lidar, logo | 0.01 kg each | massless | 0.04 kg |
-| Self-contacts | PhysX | MuJoCo, same 26 colliders, hulls cut to 64 vertices | measured on 4096 poses: same verdict in 99.2 %; more pairs and larger forces per contact |
+| Self-contacts | PhysX | MuJoCo, same colliders, hulls cut to 64 vertices; the cylinders main adds are cylinders, in Isaac 16-sided prisms inside them; a hand's fingers are one body with its wrist | with the old 26 colliders, on 4096 poses: same verdict in 99.2 %; more pairs and larger forces per contact. With the full ones: `docs/isaac_jax_parity.md` |
 
 **What stickslip is not checked against.** PhysX's rule (static until a foot slips, then dynamic) is from memory, and no Isaac recording has two different coefficients.
 By that rule, over loaded feet whose coefficients differ and with the port's 50k walking policy: stickslip has the right one 79 % of the time, is too strong 5 % and too weak

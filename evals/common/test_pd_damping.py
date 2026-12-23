@@ -44,11 +44,12 @@ def _load_h1_2():
 
     for mname, attrs in (
         ("isaaclab", {}),
-        ("isaaclab.sim", {"UsdFileCfg": _Cfg, "PreviewSurfaceCfg": _Cfg,
+        ("isaaclab.sim", {"clone": lambda f: f, "UsdFileCfg": _Cfg, "PreviewSurfaceCfg": _Cfg,
                           "RigidBodyPropertiesCfg": _Cfg, "ArticulationRootPropertiesCfg": _Cfg}),
         ("isaaclab.actuators", {"IdealPDActuator": type("IdealPDActuator", (), {}),
                                 "IdealPDActuatorCfg": _Cfg, "ImplicitActuatorCfg": _Cfg}),
         ("isaaclab.assets", {"ArticulationCfg": type("ArticulationCfg", (_Cfg,), {"InitialStateCfg": _Cfg})}),
+        ("isaaclab.utils", {"configclass": lambda cls: cls}),
     ):
         mod = types.ModuleType(mname)
         for k, v in attrs.items():
@@ -65,6 +66,7 @@ def _load_h1_2():
     hd = _load("locomanipulation_game.assets.h1_2_dynamics", PKG / "assets" / "h1_2_dynamics.py")
     lmg = types.ModuleType("locomanipulation_game")
     assets = types.ModuleType("locomanipulation_game.assets")
+    assets.__path__ = [str(PKG / "assets")]
     assets.h1_2_dynamics = hd
     sys.modules["locomanipulation_game"] = lmg
     sys.modules["locomanipulation_game.assets"] = assets
