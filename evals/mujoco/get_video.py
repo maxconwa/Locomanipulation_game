@@ -3,7 +3,11 @@
     python -m evals.mujoco.get_video --legs <ckpt or export dir> [--arms <ckpt or export dir>]
     python -m evals.mujoco.get_video --arms <ckpt or export dir>                  (the pelvis pinned)
         [--plant isaac|robocasa] [--reward_share <v>|<legs>/<arms>] [--seed 0] [--every 2] [--squat_offset -0.3]
-        [--out <mp4>]
+        [--out <mp4>] [--save_program]
+
+--save_program (legs and arms, without --elbows_out, a bias only this simulator's controller has): the program as run,
+its goals with it, into <out>.program.json for evals.isaac.get_video --program, and a trace of every step into
+<out>.trace.npz; evals.policy_tests.side_by_side joins the two videos.
 
 Legs active: hung on the hoist with the feet off the ground, lowered onto its feet, the rope released (training's
 rope model: a spring-damper at a hook on the torso carrying the program's share of the weight), then the moves,
@@ -95,10 +99,13 @@ def main():
                     help="m: with --upright or --elbows_out, a goal is redrawn until both elbows are at least this far"
                          " out and its joint solution reaches it.")
     ap.add_argument("--out")
+    ap.add_argument("--save_program", action="store_true", help="Save the program and its goals for the Isaac video.")
     COL.add_argument(ap)
     a = ap.parse_args()
     if not (a.legs or a.arms):
         ap.error("--legs and/or --arms")
+    if a.save_program and (not (a.legs and a.arms) or a.elbows_out > 0.0):
+        ap.error("--save_program needs --legs, --arms and --elbows_out 0")
 
     import cv2
     import imageio
@@ -145,6 +152,7 @@ def main():
         where = {"low": (pool.levels, [pool.lowest_drops(arm) >= need - 1e-6 for arm in range(2)]),
                  "high": (1, [p[:, 2] >= z_high for p in pool.poses])}
     goal_at = set(int(round(t / sim.policy_dt)) for t in program.goal_times(segs, legs)) if arms else set()
+    goals, trace = [], {k: [] for k in ("t", "cmd", "share", "pelvis", "wrist_mm", "falls")}  # --save_program
     goal_note = ""  # the last goal's natural-goal note, for the overlay
 
     def turned_upright(poses: np.ndarray) -> tuple[np.ndarray, int]:
@@ -164,6 +172,7 @@ def main():
     def set_goal(level: int = 1, rows=None):
         """An arm goal from the pool (level, rows: as pool.draw), natural (module doc) unless both biases are off."""
         nonlocal goal_note
+        step = k
         for tries in range(1, GOAL_TRIES + 1):
             poses, q = pool.draw(goal_rng, level, rows)
             turned = 0
@@ -175,6 +184,8 @@ def main():
             # the branch chosen for the goal as reached (the pelvis lowered by its drop): within reach, elbows out
             if a.elbows_out > 0.0 and sim.branch_error <= REACH_TOL and sim.branch_elbows.min() >= a.min_elbow:
                 break
+        goals.append({"step": step, "poses": np.asarray(poses, float).tolist(),
+                      "start_q": np.asarray(q, float).reshape(-1).tolist(), "drop": float(pool.drop)})
         if natural:
             out = sim.branch_elbows if a.elbows_out > 0.0 else sim.elbow_offsets(sim.seed_q)
             goal_note = (f"natural goal (video only): draw {tries}, {turned} gripper(s) turned upright,"
@@ -302,6 +313,10 @@ def main():
                 sim.reset(rng)
                 R.reset_actors(sim)
                 obs = sim.observations()
+        for key, v in (("t", t), ("cmd", seg.cmd), ("share", program.rope_share(t) if legs else 0.0), ("falls", falls),
+                       ("pelvis", np.concatenate(sim.root())),
+                       ("wrist_mm", 1000 * np.asarray(R.wrist_errors(sim)[0]) if arms and sim.arm_mode else [np.nan] * 2)):
+            trace[key].append(v)
         if k % a.every:
             continue
         pos, q = sim.root()
@@ -354,6 +369,9 @@ def main():
             tiles.append(img)
         writer.append_data(np.concatenate(tiles, axis=1))
     writer.close()
+    if a.save_program:
+        program.save(out.with_suffix(".program.json"), segs, goals, dt, sim.reward_share)
+        np.savez(out.with_suffix(".trace.npz"), **{key: np.array(v) for key, v in trace.items()})
     print(f"[evals] wrote {out}: {program.duration(segs):.0f} s, falls {falls}")
     if shutil.which("ffmpeg"):
         small = out.with_name(out.stem + "_small.mp4")

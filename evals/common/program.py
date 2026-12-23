@@ -15,7 +15,9 @@ Arms only (pelvis pinned): no hoist, no moves: ARMS_ONLY_GOALS goals of GOAL_EVE
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 HANG_S, LOWER_S, SETTLE_S, RELEASE_S, STAND_S = 3.0, 3.0, 1.5, 1.0, 3.0
 HANG_LIFT, HANG_SLACK = 0.06, 0.10   # m: the feet off the ground while hung; the hoist lowers lift + slack
@@ -66,6 +68,19 @@ def segments(legs: bool, full: tuple[float, float, float]) -> list[Segment]:
         add(name, "move", MOVE_S, (vx * full[0], vy * full[1], wz * full[2]))
         add("stop", "stop", STOP_S)
     return out
+
+
+def save(path, segs: list[Segment], goals: list[dict], dt: float, share: dict):
+    """The program a video ran, for the other simulator to run the same (get_video --program). goals: step, kind, poses
+    (2, 7) in the stance frame, start_q (the solve's start), drop (m). share: each actor's observed lambda."""
+    Path(path).write_text(json.dumps({"dt": dt, "share": share, "segments": [asdict(s) for s in segs], "goals": goals}, indent=1))
+
+
+def load(path) -> dict:
+    """save's file, its segments as Segment."""
+    p = json.loads(Path(path).read_text())
+    p["segments"] = [Segment(**{**s, "cmd": tuple(s["cmd"])}) for s in p["segments"]]
+    return p
 
 
 def duration(segs: list[Segment]) -> float:

@@ -4,6 +4,11 @@ following the robot.
     python -m evals.isaac.get_video --legs <run>/checkpoints/agent_<N>.pt [--arms <ckpt>|same]
     python -m evals.isaac.get_video --arms <ckpt>                                  (the pelvis pinned)
         [--every 2] [--squat_offset -0.3] [--out <mp4>] [env.<field>=... overrides]
+    python -m evals.isaac.get_video --legs <ckpt> --arms same --program <mujoco video>.program.json --out <mp4>
+
+--program: the program a MuJoCo video ran (evals.mujoco.get_video --save_program): its segments, its arm goals (the solve's
+starts with them) and its reward share, the camera on the same side; no goal of this env's own. After a fall the robot
+starts again on its feet, not on the hoist, as MuJoCo's does. Writes a trace of every step into <out>.trace.npz.
 
 Legs active: the env's own hoist (the pre-pose reset event, mdp/prepose.py) on the program's fixed schedule: hung with
 the feet HANG_LIFT off the ground, lowered onto its feet, the rope released; then the moves, each followed by a stop
@@ -39,12 +44,15 @@ parser.add_argument("--out")
 parser.add_argument("--squat_offset", type=float, default=-0.3,
                     help="Legs and arms: the pelvis drop (m, as a negative offset) the closing squat goal needs at"
                          " least; 0 = no squat goal.")
+parser.add_argument("--program", help="A MuJoCo video's program (.program.json) to run exactly.")
 from isaaclab.app import AppLauncher  # noqa: E402
 
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 if not (args_cli.legs or args_cli.arms):
     parser.error("--legs and/or --arms")
+if args_cli.program and not (args_cli.legs and args_cli.arms):
+    parser.error("--program needs --legs and --arms")
 args_cli.headless, args_cli.enable_cameras = True, True
 simulation_app = AppLauncher(args_cli).app
 
@@ -69,6 +77,7 @@ ARMS = args_cli.arms is not None
 legs_ckpt = os.path.abspath(args_cli.legs) if LEGS else None
 arms_ckpt = (legs_ckpt if args_cli.arms == "same" else os.path.abspath(args_cli.arms)) if ARMS else None
 main_ckpt = legs_ckpt or arms_ckpt
+GIVEN = program.load(args_cli.program) if args_cli.program else None
 task = E.coupled_task(main_ckpt) if (LEGS and ARMS) else (None if LEGS else E.PINNED_TASK)
 extra = list(C.NOMINAL_MOTORS) + hydra_args
 checkpoint, run_dir, task, replayed = replay_run(main_ckpt, task, extra)
@@ -126,6 +135,10 @@ def main(env_cfg, agent_cfg: dict):
     reset_base.params["pose_range"] = {**reset_base.params["pose_range"], "yaw": (0.0, 0.0)}
     env_cfg.viewer.eye, env_cfg.viewer.lookat = (2.2, 2.6, 0.5), (0.0, 0.0, -0.2)
     env_cfg.viewer.resolution = (1280, 720)
+    if GIVEN:  # mujoco/get_video.py's first camera: 3.2 m off, azimuth 135, 15 deg down
+        env_cfg.viewer.eye, env_cfg.viewer.lookat = (2.19, -2.19, 0.83), (0.0, 0.0, 0.0)
+        arm_cfg.arm_goal_prob = arm_cfg.segment_prob = 0.0
+        E.pin_reward_share(env_cfg, GIVEN["share"])
 
     env = SkrlVecEnvWrapper(gym.make(task, cfg=env_cfg, render_mode="rgb_array"))
     base = env.unwrapped
@@ -144,8 +157,17 @@ def main(env_cfg, agent_cfg: dict):
     segs = program.segments(LEGS, full)
     dt = base.step_dt
     goal_at = set(int(round(t / dt)) for t in program.goal_times(segs, LEGS)) if ARMS else set()
+    given = {}
+    if GIVEN:
+        if abs(GIVEN["dt"] - dt) > 1e-9:
+            raise SystemExit(f"the program is for a policy step of {GIVEN['dt']} s, this run's is {dt}")
+        segs, goal_at, given = GIVEN["segments"], set(), {g["step"]: g for g in GIVEN["goals"]}
+        pose, start_q = (torch.zeros(1, *shape, device=base.device) for shape in ((2, 7), (len(GIVEN["goals"][0]["start_q"]),)))
+        drop = torch.zeros(1, device=base.device)
+        E.give_goals(arm, pose, start_q, drop)
+    trace = {key: [] for key in ("t", "cmd", "share", "pelvis", "wrist_mm", "falls")}
     squat_at = None  # the closing squat goal: lowered past the standing reach
-    if LEGS and ARMS and args_cli.squat_offset != 0:
+    if LEGS and ARMS and args_cli.squat_offset != 0 and not GIVEN:
         start = program.duration(segs)
         segs.append(program.Segment(f"squat goal: {args_cli.squat_offset:+.2f} m, standing still", "squat", start,
                                     SQUAT_S))
@@ -171,6 +193,14 @@ def main(env_cfg, agent_cfg: dict):
             if k in goal_at:
                 arm._resample(ids)
                 goal_n += 1
+            if k in given:
+                g = given[k]
+                pose[0], start_q[0], drop[0] = torch.tensor(g["poses"]), torch.tensor(g["start_q"]), g["drop"]
+                arm.cfg.arm_goal_prob = 1.0
+                arm._resample(ids)
+                arm.cfg.arm_goal_prob = 0.0
+                goal_n += 1
+                obs = base._get_observations()   # with the new goal, as mujoco/get_video.py takes them
             if k == squat_at:
                 # a goal drawn while the command is still (the program's last stop) at the goal
                 # curriculum's last level, drawn again until it needs a pelvis drop of at least |squat_offset| (at
@@ -187,6 +217,7 @@ def main(env_cfg, agent_cfg: dict):
                 print(f"[evals] squat goal: stance frame, height offset"
                       f" {float(arm.z_offset[0]):+.2f} m, goal height {float(arm.targets_w()[0, :, 2].mean()):.2f} m")
                 goal_n += 1
+            share_now = float(base.support_share()[0]) if LEGS else 0.0
             outputs_ = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
             actions = {a: outputs_[-1][a].get("mean_actions", outputs_[0][a]) for a in base.possible_agents}
             if LEGS and not ARMS:
@@ -196,6 +227,13 @@ def main(env_cfg, agent_cfg: dict):
             agent = base.possible_agents[0]
             runner.agent.reset_rnn(terminated[agent] | truncated[agent])
             falls += int(bool(terminated[agent][0]))
+            if GIVEN and falls:
+                base.event_manager.get_term_cfg("prepose").params["prob"] = 0.0   # the next start is on its feet
+            wrist = arm.errors()[0][0].cpu().numpy() * 1000 if ARMS and bool(arm.arm_mode[0]) else np.full(2, np.nan)
+            at = (robot.data.root_pos_w - base.scene.env_origins)[0]
+            for key, v in (("t", t), ("cmd", seg.cmd), ("share", share_now), ("wrist_mm", wrist), ("falls", falls),
+                           ("pelvis", torch.cat([at, robot.data.root_quat_w[0]]).cpu().numpy())):
+                trace[key].append(v)
             if k % args_cli.every:
                 continue
             frame = base.render()
@@ -238,6 +276,7 @@ def main(env_cfg, agent_cfg: dict):
                 cv2.putText(frame, line, (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (230, 230, 230), 1, cv2.LINE_AA)
             writer.append_data(frame)
     writer.close()
+    np.savez(OUT[:-4] + ".trace.npz", **{key: np.array(v) for key, v in trace.items()})
     print(f"[evals] wrote {OUT}: {program.duration(segs):.0f} s, falls {falls}")
     env.close()
     if shutil.which("ffmpeg"):

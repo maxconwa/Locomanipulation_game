@@ -15,10 +15,28 @@ evals/
              policy loop in MuJoCo); almi.py (the ALMI baseline's legs in the same scorecards)
   deploy/    gate.py + gate.yaml; golem/ (the run in GOLEM's sim); parity.py, stress_mujoco.py,
              test_sportmode_metrics.py
+  policy_tests/  run.sh: the tests after every training, the same cases and marks in Isaac and MuJoCo
   paper/     run.py (the paper's MuJoCo evaluations over the reward-share grid), report.py (its tables and figures)
 ```
 
 Results go to `logs/evals/<run folder>/<isaac|mujoco|deploy>/<legs|arms>/`.
+
+## The tests after every training
+
+```bash
+bash evals/policy_tests/run.sh all <run>/checkpoints/agent_<N>.pt      # or one of: deploy mujoco isaac video score
+```
+
+For a policy trained in either simulator: the stress test, the deploy sequence and the controller match (the deploy
+gate's `stress` and `parity`), then 400 shared cases in both simulators, one robot each: 100 velocity commands, 100 hand goals
+standing, 100 hand goals while walking and 100 short moves that end in a stop. `policy_tests/cases.npz` holds the commands, the
+goals and every robot's own variations (masses, payloads, friction, motors, delays, sensor errors, pushes), drawn once from the
+training distribution (`cases.py`), so both simulators and every policy get the same. `score.py` is the only scorer and holds
+the marks; a policy passes when both simulators meet all of them with the learned arm correction on (`result_on.md`; off is
+shown beside it, `result_off.md`). A mark not set yet gives MARKS MISSING, never PASS. Falls and trips of GOLEM's safety layer are counted in
+all 400. Not the same in both: MuJoCo has one friction coefficient (the static one) and runs its physics at 500 Hz, and the
+sensor noise of each step is drawn by each simulator. The video is one program in both, side by side: MuJoCo's goals, commands
+and rope release replayed in Isaac, refused when the two traces differ. Results: `logs/evals/<run>/policy_tests/<N>/`.
 
 ## Tasks
 

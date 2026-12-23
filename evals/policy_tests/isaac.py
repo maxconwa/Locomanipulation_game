@@ -50,7 +50,6 @@ from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.tasks.locomanip_marl.hip_roll_drive import reported_joint_state  # noqa: E402
-from locomanipulation_game.tasks.locomanip_marl.mdp.commands import _apply, _relative, yaw_quat  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, read_run_env, replay_run  # noqa: E402
 
 from evals.isaac import env as E  # noqa: E402
@@ -168,29 +167,6 @@ def write_sensors(base):
     imu.vib_hz[:], imu.vib_phase[:] = tensor("vib_hz", dev), tensor("vib_phase", dev)
 
 
-def give_goals(arm):
-    """arm._draw_arm_goals with the case's goals in place of the pool draw; its placing and its solve as they are."""
-    dev = arm.device
-    pose, start, drop_of = tensor("goal_pose", dev), tensor("goal_q", dev), tensor("goal_drop", dev)
-
-    def draw(arm_ids, rest=None):
-        cfg, data = arm.cfg, arm.robot.data
-        goal, drop, start_q = pose[arm_ids], drop_of[arm_ids], start[arm_ids].to(arm.seed_q.dtype)
-        root_pos, root_quat = data.root_pos_w[arm_ids], data.root_quat_w[arm_ids]
-        world = _apply(arm._stance_frame(arm_ids), yaw_quat(root_quat), goal)
-        believed = _relative(root_pos, root_quat, world)
-        if cfg.draw_from_last:
-            starts = torch.stack([start_q, arm.seed_q[arm_ids], arm._default_arm_q.expand_as(start_q)]).to(arm._kin.dtype)
-            seed, _ = arm._kin.solve_best(believed.to(arm._kin.dtype), starts, *arm._step_bounds(), iters=cfg.draw_solve_iters,
-                                          damping=cfg.solve_damping, rot_weight=cfg.solve_rot_weight)
-            seed = seed.to(arm.seed_q.dtype)
-        else:
-            seed = arm._solve(believed, start_q, cfg.draw_solve_iters)
-        return {"believed_b": believed, "goal_v": goal.clone(), "rest_goal": torch.zeros(len(arm_ids), dtype=torch.bool, device=dev),
-                "needs_legs": drop > 1e-6, "z_offset": -drop, "seed_q": seed}
-    arm._draw_arm_goals = draw
-
-
 @hydra_task_config(task, "skrl_mappo_cfg_entry_point")
 def main(env_cfg, agent_cfg: dict):
     n, end = len(CASES["test"]), CASES["end"]
@@ -225,7 +201,7 @@ def main(env_cfg, agent_cfg: dict):
     contact = base.event_manager.get_term_cfg("wrist_contact").func
     joints = robot.find_joints(NAMES, preserve_order=True)[0]
     shapes = write_robots(base)
-    give_goals(arm)
+    E.give_goals(arm, *(tensor(k, dev) for k in ("goal_pose", "goal_q", "goal_drop")))
     # _reset_idx resets the monitor right after its encoder and IMU draws and before the controllers read the joints
     monitor, reset_monitor = base.golem_monitor, base.golem_monitor.reset
     monitor.reset = lambda ids: (reset_monitor(ids), write_sensors(base))[0]
