@@ -159,7 +159,7 @@ def score(rec: dict, c: dict) -> dict:
     return out
 
 
-LABEL = {"falls": "Falls, of 400 robots", "trips": "Robots that would trip the safety layer, of 400",
+LABEL = {"falls": "Falls, of 400 robots", "trips": "Robots that would trip the safety layer, of 400 (Max to check the wrist limits)",
          "walk.speed_error": "Walking: speed error (m/s)", "walk.direction": "Walking: direction match",
          "walk.turn_error": "Walking: turn error (rad/s)", "reach.reached": "Hands, standing: reached (5 cm, 20 deg, 1 s)",
          "reach.end_error_mm": "Hands, standing: median end error (mm)", "reach_walk.error_mm": "Hands, walking: median error (mm)",
