@@ -62,3 +62,13 @@ Judged on feet_swing_height_tracking, mean over 24k-25k, against Isaac's five ru
 - Faster but still late: anything between, or swing without feet_pass.
 speed_ratio, cos, steps per second, both feet down, falls and what the speed cap does are reported, not judged; 30k is reported beside Isaac's values there (swing 2.10-2.82).
 One seed: a small difference from the uncorrected run can't be told from chance (Isaac's own five differ by a factor of 1.9), and the three corrections are not separated.
+
+## Written 2026-12-22, before the run from scratch with the corrections (replaces the plan for a 30k run; Max's plan, from the Orchestrator)
+One run from scratch until 21:45, about 65,000 steps, seed 42, 4096 envs, --inner 4 --soles points --speed_cap --grippers isaac, and --friction stickslip only if
+the skeptic approves it before the start. params/backend.txt says which. It can be continued later to 200,016.
+1. The delay, over 24k-25k: the marks written above for the 30k run, unchanged: swing 1.29/s with feet_pass 0.165/s or more: gone; swing 0.75/s or less: no change; else faster but still late.
+2. Walking at the end, over the last 1,000 steps, the same as for the run to 50k: swing 1.39/s, feet_pass 0.217/s and speed_ratio 0.64 or more. This, with every CPU test
+   passing, is what "the policy is good" means for keeping it in paper_results/.
+3. Against Isaac's baseline, reported and not judged. Baseline at 45k / 60k: cos 0.91 / 0.76, speed_ratio 0.90 / 0.74, lin_err 0.110 / 0.179, ang_err 0.182 / 0.237, swing 3.18 / 2.69,
+   feet_pass 0.258 / 0.258. Its warm start ended at about 39.7k, and cos falls after that while the arm goals ramp in, so a dip after this run's warm start is no failure.
+One seed. Several corrections at once: the run can't say which one mattered.
