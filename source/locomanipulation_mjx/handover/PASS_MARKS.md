@@ -43,3 +43,6 @@ the tracking windows start afresh; networks, scalers, kernel stages (lin 2, ang 
 end of the 25k run, the restart did it. One seed. "Walks" would mean a slowdown against Isaac's same-recipe runs (swing 1.29 or more at 24.5k), not that the port is right.
 No physics change goes in. If it stands: the swapped start, with the skeptic's changes (from 19,200, the same restart in Isaac as control, both ends measured by
 the same evaluation).
+Changed before the start: the legs' learning rate starts at 0.0001, not 0.001. In a trial with 256 robots Adam from zero at 0.001 moved the legs' policy 8 times
+further than usual in its first update (KL 0.093 against about 0.012); the KL rule raises the rate again by itself. The arms' stays 0.001 (their actor is frozen, so the rule
+doesn't move it, and their critic uses it).
