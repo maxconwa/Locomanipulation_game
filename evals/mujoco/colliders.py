@@ -6,6 +6,9 @@
     "old"   the MJCF's own: the feet, a sphere in the pelvis, the left hip pitch, the wrists and the grippers (the evals from
             before 2026-12-22)
 
+Both are the same whichever CL_Assets is loaded: _original undoes what its c2f4475 changed in the MJCF (GOLEM's shapes for
+every link, col_*, in place of the pelvis's sphere and the left hip pitch's mesh), and any other colliders are refused.
+
 As PhysX, MuJoCo skips the pairs a joint links; "full" also skips h1_2_colliders.EXCLUDED, instead of
 the MJCF's own exclusions. The evals' --colliders sets the process's choice (and its workers')."""
 
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -69,9 +73,47 @@ def mjcf_name(link: str) -> str:
     return MJCF_NAME.get(link, link)
 
 
+# up to CL_Assets 71d1216: the MJCF's excluded pairs, and the signature of its colliding geoms
+MJCF_SIGNATURE = "eb2e7665dab3a5a0"
+MJCF_EXCLUDED = [("torso_link", "left_shoulder_roll_link"), ("torso_link", "right_shoulder_roll_link")]
+
+
+def _original(s: mujoco.MjSpec) -> mujoco.MjSpec:
+    """The MJCF with its colliders and excluded pairs as up to CL_Assets 71d1216."""
+    G = mujoco.mjtGeom
+    for g in [g for g in s.geoms if g.name.startswith("col_")]:
+        s.delete(g)
+    for mesh in [x for x in s.meshes if x.name.startswith("col_")]:
+        s.delete(mesh)
+    kw = dict(contype=1, conaffinity=1, rgba=[0.1, 0.1, 0.1, 1])
+    pelvis, hip = s.body("pelvis"), s.body("left_hip_pitch_link")
+    if not any(g.type == G.mjGEOM_SPHERE for g in pelvis.geoms):
+        pelvis.add_geom(type=G.mjGEOM_SPHERE, size=[0.05, 0, 0], **kw)
+    if not any(g.contype for g in hip.geoms):
+        hip.add_geom(type=G.mjGEOM_MESH, meshname="left_hip_pitch_link", **kw)
+    for pair in list(s.excludes):
+        s.delete(pair)
+    for a, b in MJCF_EXCLUDED:
+        s.add_exclude(bodyname1=a, bodyname2=b)
+    found = signature(s)
+    if found != MJCF_SIGNATURE:
+        raise ValueError(f"the MJCF's own colliders are not the ones the evals know ({found} != {MJCF_SIGNATURE}): a change in"
+                         " CL_Assets that _original does not undo")
+    return s
+
+
+def signature(s: mujoco.MjSpec) -> str:
+    """A hash of the colliding geoms (body, type, size, mesh, pose, contact settings), in the spec's order."""
+    num = (lambda v: [None if np.isnan(x) else round(float(x), 9) + 0.0 for x in np.atleast_1d(v)])
+    rows = [[g.parent.name, int(g.type), g.meshname, num(g.size), num(g.pos), num(g.quat), num(g.fromto), g.contype,
+             g.conaffinity, g.condim, num(g.friction), num(g.solref), num(g.solimp), num(g.margin), num(g.gap)]
+            for g in s.geoms if g.contype or g.conaffinity]
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:16]
+
+
 def robot_spec(assets: Path = C.DEFAULT_ASSETS, colliders: str | None = None) -> mujoco.MjSpec:
     """The CL_Assets MJCF with the colliders (None: selected()). The added geoms are col_<link>_<i>, massless, group 3."""
-    s = mujoco.MjSpec.from_file(str(assets / "mujoco_assets" / "h1_2_magpie.xml"))
+    s = _original(mujoco.MjSpec.from_file(str(assets / "mujoco_assets" / "h1_2_magpie.xml")))
     if (colliders or selected()) == "old":
         return s
     for g in s.geoms:

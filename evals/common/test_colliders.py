@@ -157,5 +157,26 @@ def test_the_shapes_in_mujoco():
     assert contacts({**stance, "left_shoulder_yaw_joint": -1.2, **hand_on_thigh}) != {}
 
 
+def test_the_mjcf_with_golems_colliders():
+    """An MJCF changed as CL_Assets c2f4475 changed it gives the same two models; any other colliders are refused."""
+    mujoco = pytest.importorskip("mujoco")
+    from evals.mujoco import colliders as K
+
+    path = str(K.C.DEFAULT_ASSETS / "mujoco_assets" / "h1_2_magpie.xml")
+    s = mujoco.MjSpec.from_file(path)
+    for g in [g for g in s.geoms if g.contype and g.parent.name in ("pelvis", "left_hip_pitch_link")]:
+        s.delete(g)
+    s.body("left_hip_yaw_link").add_geom(name="col_left_hip_yaw_link_9", type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                                         size=[0.05, 0.04, 0], contype=1, conaffinity=1, mass=0.0)
+    s.add_exclude(bodyname1="left_hip_yaw_link", bodyname2="right_hip_yaw_link")
+    assert K.signature(s) != K.MJCF_SIGNATURE
+    K._original(s)
+    assert K.signature(s) == K.MJCF_SIGNATURE
+    assert [(e.bodyname1, e.bodyname2) for e in s.excludes] == K.MJCF_EXCLUDED
+    s.body("torso_link").add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.05, 0, 0])
+    with pytest.raises(ValueError, match="CL_Assets"):
+        K._original(s)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
