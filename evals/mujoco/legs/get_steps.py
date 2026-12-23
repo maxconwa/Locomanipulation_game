@@ -176,9 +176,12 @@ def summary(rows: list[dict]) -> dict:
     out["directions"] = {}
     for d in DIRECTIONS:
         k = [i for i, r in enumerate(ok) if r["direction"] == d]
+        if not k:  # a trial's few episodes
+            continue
         out["directions"][d] = {"n": len(k), "miss_p95": p(miss[k], 95), "mean": E[k].mean(0).tolist(), "sd": E[k].std(0).tolist(),
                                 "ratio": {f"{SPEEDS[s][0 if 'turn' not in d else 1]:g}": float(np.median(
-                                    [ok[i]["ratio"] for i in k if ok[i]["speed"] == s])) for s in range(len(SPEEDS))}}
+                                    [ok[i]["ratio"] for i in k if ok[i]["speed"] == s])) for s in range(len(SPEEDS))
+                                    if any(ok[i]["speed"] == s for i in k)}}
     return out
 
 
