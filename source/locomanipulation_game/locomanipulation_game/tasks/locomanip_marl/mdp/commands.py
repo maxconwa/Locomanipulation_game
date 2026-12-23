@@ -105,7 +105,9 @@ class ModalVelocityCommand(UniformVelocityCommand):
     **Short moves.** Once clean_stops is on (the env sets it), a moving command is, with probability short_move_prob, a
     short walk along x or y or a turn in place (short_move_speed, short_turn_speed, random sign) held for
     short_move_time_range s and always followed by a stand of short_stop_time_range s: the skills' servo moves. The stand's pose target
-    (below) pays for stopping where the low-passed command's integral ends.
+    (below) pays for stopping where the low-passed command's integral ends. With short_move_keep_target that target starts
+    at the move's start, applies through the move and is kept through the stop: the robot is to end where the whole
+    command asked it to, not where it happens to be when the stop begins.
 
     **Filter.** `command`, what the observations, the tracking rewards, the gait clock and the metrics read, is the
     sampled command vel_command_b through a first-order low-pass with time constant command_filter_tau (sport mode's
@@ -238,11 +240,14 @@ class ModalVelocityCommand(UniformVelocityCommand):
 
     def pose_target_error(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Per env the pelvis's horizontal distance (m) and absolute yaw error (rad) to the pose target, and whether
-        the target applies (pose_target on a stand command)."""
+        the target applies (pose_target on a stand command, with short_move_keep_target on a short move too)."""
         pose = self.pelvis_pose()
         dist = torch.norm(pose[:, :2] - self.pose_target[:, :2], dim=1)
         yaw = torch.atan2(torch.sin(pose[:, 2] - self.pose_target[:, 2]), torch.cos(pose[:, 2] - self.pose_target[:, 2]))
-        active = (self.mode == 1) & ~self._pose_fresh if self.cfg.pose_target else torch.zeros_like(self._pose_fresh)
+        applies = self.mode == 1
+        if self.cfg.short_move_keep_target:
+            applies = applies | self.short_move
+        active = applies & ~self._pose_fresh if self.cfg.pose_target else torch.zeros_like(self._pose_fresh)
         return dist, yaw.abs(), active
 
     def heading_hold_error(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -314,12 +319,17 @@ class ModalVelocityCommand(UniformVelocityCommand):
         if cfg.short_move_prob > 0.0 and self.clean_stops:
             short = ids[torch.rand(len(ids), device=self.device) < cfg.short_move_prob]
             n = len(short)
-            axis = torch.randint(3, (n,), device=self.device)
+            axis = torch.randint(4 if cfg.short_move_diagonals else 3, (n,), device=self.device)  # 3: a diagonal
             sign = torch.where(torch.rand(n, device=self.device) < 0.5, -1.0, 1.0)
             u = torch.rand(n, device=self.device)
             (v0, v1), (w0, w1) = cfg.short_move_speed, cfg.short_turn_speed
+            speed = sign * torch.where(axis == 2, w0 + u * (w1 - w0), v0 + u * (v1 - v0))
             self.vel_command_b[short] = 0.0
-            self.vel_command_b[short, axis] = sign * torch.where(axis == 2, w0 + u * (w1 - w0), v0 + u * (v1 - v0))
+            diagonal = axis == 3
+            self.vel_command_b[short, torch.where(diagonal, 0, axis)] = torch.where(diagonal, math.sqrt(0.5) * speed, speed)
+            if diagonal.any():
+                other = torch.where(torch.rand(n, device=self.device) < 0.5, -1.0, 1.0)
+                self.vel_command_b[short[diagonal], 1] = (math.sqrt(0.5) * speed.abs() * other)[diagonal]
             self.time_left[short] = torch.empty(n, device=self.device).uniform_(*cfg.short_move_time_range)
             self.short_move[short] = True
         if cfg.stop_after_walk_prob > 0.0 or ended_short.any():
@@ -339,7 +349,8 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.mode[all_ids] = is_stand.long()
         self.after_walk[all_ids] = walked & is_stand
         self.after_short[all_ids] = ended_short & is_stand
-        self._pose_fresh[all_ids] = True
+        # a new command's target starts at the pelvis; with short_move_keep_target a short move's stop keeps the move's
+        self._pose_fresh[all_ids] = ~(ended_short & is_stand) if cfg.short_move_keep_target else True
         n_stand = int(is_stand.sum())
         self.drawn["stand"] += n_stand
         self.drawn["walk"] += len(all_ids) - n_stand
@@ -504,6 +515,10 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     short_move_prob: float = 0.0
     """Share of the moving commands that are short moves, each followed by a stop (the class doc); 0: none."""
     short_move_time_range: tuple[float, float] = (1.0, 3.0)
+    short_move_diagonals: bool = False
+    """A quarter of the short moves along a diagonal (the speed split over x and y, independent signs)."""
+    short_move_keep_target: bool = False
+    """The pose target of a short move applies through the move and its stop (the class doc)."""
     short_stop_time_range: tuple[float, float] = (3.0, 5.0)
     short_move_speed: tuple[float, float] = (0.15, 0.3)
     short_turn_speed: tuple[float, float] = (0.2, 0.4)
