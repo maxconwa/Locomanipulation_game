@@ -11,12 +11,15 @@ an order drawn per repeat.
 time. A command low-pass delays the start and coasts at the stop by the same distance, so it moves this point nowhere, and
 settings with different filters compare fairly.
 
-Per move, the pelvis's pose over the last REST_S of the stop against that point: x (along the pelvis's heading at the start),
+`steps`: the walks of at most STEP_M and the turns of at most STEP_RAD asked, the moves the step skill makes; a move that ended
+in a fall, or was never made after one, counts as an infinite miss there. Per move, the pelvis's pose over the last REST_S of the stop against that point: x (along the pelvis's heading at the start),
 y (left) and yaw. `miss` is the horizontal distance. Also the travel after the command's end (walk-on), the travel along the
 command over what was asked (ratio) and the pelvis's rms speed at rest. bias_right / bias_right_turn: minus the mean y / yaw
 over all moves, whose directions are mirrored pairs: 0 for a robot without a side. Holds of at least STEADY_S also give the
 steady velocity after SKIP_S (in the heading at each step) less the command: `steady`, forward, left and yaw rate. `phase` is
 the gait clock's when the low-passed command falls under the standing gate.
+
+Seeds: robot e starts from seed + e, so seeds closer than the number of episodes share most robots; use seeds 1000 apart.
 
 --tau: another time constant of the command low-pass than the run's (s; 0: none). --mirrored: the legs' action is the mean of
 the policy's and of its mirror image's (symmetry.LegsMirrorSpec, each with its own LSTM state): a policy without a side.
@@ -38,6 +41,7 @@ SPEEDS = ((0.12, 0.2), (0.22, 0.3), (0.30, 0.5))  # m/s for the walks, rad/s for
 HOLDS = (0.7, 1.5, 3.0, 5.0)
 SETTLE_S, STOP_S, REST_S, PER_EPISODE = 4.0, 3.0, 0.5, 6
 STEADY_S, SKIP_S = 3.0, 1.5
+STEP_M, STEP_RAD = 0.35, 0.6
 GRID = [(d, s, h) for d in DIRECTIONS for s in range(len(SPEEDS)) for h in HOLDS]
 
 
@@ -173,6 +177,16 @@ def summary(rows: list[dict]) -> dict:
            "bias_forward": float(E[:, 0].mean()), "bias_right": float(-E[:, 1].mean()), "bias_right_turn": float(-E[:, 2].mean())}
     V = np.array([r["steady"] for r in ok if r["steady"] is not None])
     out["steady_bias"] = {"forward": float(V[:, 0].mean()), "right": float(-V[:, 1].mean()), "turn_right": float(-V[:, 2].mean())}
+    out["steps"] = {}
+    for kind, limit in (("walks", STEP_M), ("turns", STEP_RAD)):
+        short = [r for r in rows if ("turn" in r["direction"]) == (kind == "turns")
+                 and SPEEDS[r["speed"]][kind == "turns"] * r["hold"] <= limit + 1e-9]
+        far = np.array([math.inf if r["fell"] else r["miss"] for r in short])
+        off = np.array([math.inf if r["fell"] else abs(r["error"][2]) for r in short])
+        if len(short):
+            q = lambda x, k: float(np.sort(x)[min(int(math.ceil(k * len(x))) - 1, len(x) - 1)])  # noqa: E731  (inf-safe)
+            out["steps"][kind] = {"n": len(short), "miss_median": q(far, 0.5), "miss_p95": q(far, 0.95), "yaw_median": q(off, 0.5),
+                                  "yaw_p95": q(off, 0.95), "share_4cm_008rad": float(((far <= 0.04) & (off <= 0.08)).mean())}
     out["directions"] = {}
     for d in DIRECTIONS:
         k = [i for i, r in enumerate(ok) if r["direction"] == d]
@@ -201,6 +215,11 @@ def markdown(res: dict) -> str:
              f"{100 * s['steady_bias']['forward']:.1f}, {100 * s['steady_bias']['right']:.1f} cm/s,"
              f" {s['steady_bias']['turn_right']:.3f} rad/s"),
             ("Falls (moves never made after one)", f"{s['falls']} ({s['not_made']})")]
+    for kind, v in s["steps"].items():
+        body.insert(0, (f"**{'Walks' if kind == 'walks' else 'Turns'} of at most {f'{STEP_M} m' if kind == 'walks' else f'{STEP_RAD} rad'}"
+                        f" ({v['n']})**: distance median / p95; heading median / p95; within 4 cm and 0.08 rad",
+                        f"{cm(v['miss_median'])} / {cm(v['miss_p95'])}; {v['yaw_median']:.3f} / {v['yaw_p95']:.3f} rad;"
+                        f" {100 * v['share_4cm_008rad']:.0f} %"))
     rows = ["", "| Direction | p95 miss | mean error x / y / yaw | sd | travelled / asked per speed |", "|---|---|---|---|---|"]
     for d, v in s["directions"].items():
         m, sd = v["mean"], v["sd"]
