@@ -266,7 +266,7 @@ class Env:
         assert cfg["smoothness_on_mean_action"] == ["legs"]
         e = {**e, "arm": arm, "t": t, "imu": imu, "dq_filter": dq_filter}
         state = self._state(d, e, s["velocity"], s["goals"], tau, target, jp.stack(feet, 1), pairs, t, accel, action, smooth, beyond, legs)
-        own, track, terms, memory, new_trips = {}, {}, {}, {}, {}
+        own, track, terms, memory, new_trips, floor = {}, {}, {}, {}, {}, {}
         for i, b in enumerate(AGENTS):
             v, memory[b] = self.rewards[b](state, s["rewards"][b], fell)
             v = jp.where(broken[:, None], 0.0, v)
@@ -274,10 +274,11 @@ class Env:
             own[b] = jp.maximum(v.sum(1) * self.step_dt, 0.0) + cfg["termination_penalty"] * fell + cfg["golem_estop_penalty"] * new_trips[b]
             track[b] = jp.maximum(v[:, jp.array(self.shared_terms[b])].sum(1) * self.step_dt, 0.0)
             terms[b] = v.mean(0)
+            floor[b] = (v.sum(1) <= 0.0).mean()  # its step reward is cut to 0: the terms no longer count
         lam = self._lambdas(e["share"], ramp)
         reward = {b: own[b] + lam[b] * track[OTHER[b]] for b in AGENTS}
         size = jp.linalg.norm(state.foot_force, axis=-1).max(1)  # per foot, the step's peak
-        log = {"terms": terms, "fell": fell.mean(), "timeout": timeout.mean(), "broken": broken.sum(), "episode_s": (t * done).sum() * self.step_dt / jp.maximum(done.sum(), 1),
+        log = {"terms": terms, "floor": floor, "down": size > 5.0, "fell": fell.mean(), "timeout": timeout.mean(), "broken": broken.sum(), "episode_s": (t * done).sum() * self.step_dt / jp.maximum(done.sum(), 1),
                "ended": done.sum(), "trip": {b: new_trips[b].mean() for b in AGENTS}, "reward": {b: reward[b].mean() for b in AGENTS},
                "pos_error": state.pos_error.mean(), "rot_error": state.rot_error.mean(), "contacts": d._impl.nacon.reshape(-1)[0] / n,
                "rows_max": d._impl.nefc.max(), "foot_force_max": size.max(),

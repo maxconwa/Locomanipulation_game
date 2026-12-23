@@ -97,13 +97,17 @@ def act_and_step(S, s, memory, obs, lam, key, roll, t):
 def learn(s, roll, first, obs, lam, warm):
     """The update, and the rollout's log in means and peaks."""
     log = dict(roll["log"])
+    down = log.pop("down")  # (T, N, 2): a step is a foot leaving the ground and staying off it for 0.1 s
+    away = jp.stack([~down[k:down.shape[0] - 10 + k] for k in range(1, 11)]).all(0)
+    lifts = (down[:-10] & away).sum((0, 2)) / (away.shape[0] * cfg["sim"]["dt"] * cfg["decimation"])
+    walk = {"steps_per_s": lifts.mean(), "robots_stepping": (lifts > 0).mean(), "air_share": (~down).mean(), "both_down": down.all(-1).mean()}
     s, learned = learner.update(s, {**{k: v for k, v in roll.items() if k != "log"}, "memory": first}, obs["critic"], lam, warm)
     counts, sums = log.pop("foot_force_counts").sum(0), {k: log.pop(k) for k in ("ended", "episode_s", "episode_return")}
     ended = jp.maximum(sums["ended"].sum(), 1)
     peaks = {k: log[k].max() for k in ("waiting", "waiting_max_s", "rows_max", "foot_force_max")}
     mean = jax.tree.map(lambda x: x.astype(jp.float32).mean(0), log)
     last = jax.tree.map(lambda x: x[-1], {k: log[k] for k in ("sport", "stage", "level", "enabled", "ramp")})
-    return s, {**mean, **last, "peaks": peaks, "counts": counts, "ended": sums["ended"].sum(), "episode_s": (sums["episode_s"] * sums["ended"]).sum() / ended,
+    return s, {**mean, **last, "peaks": peaks, "counts": counts, "feet": walk, "ended": sums["ended"].sum(), "episode_s": (sums["episode_s"] * sums["ended"]).sum() / ended,
                "episode_return": (sums["episode_return"] * sums["ended"][:, None]).sum(0) / ended, "learned": learned,
                "finite": jp.isfinite(obs["critic"]).all() & jp.isfinite(s["legs"]["params"]["policy"]["log_std"]).all()}
 
@@ -165,11 +169,14 @@ for it in range(-(-steps // rollout)):
         put(f"Reward / Per step ({b})", log["reward"][b])
         put(f"Reward / Episode ({b})", log["episode_return"][i])
         put(f"Safety/trip_starts_{b}", log["trip"][b])
+        put(f"Reward_floor/{b}", log["floor"][b])
         for k, v in log["learned"][b].items():
             put(f"Learning/{b}/{k}", v)
         if b == "legs":
             paid = sum(max(v, 0.0) for v in terms.values())
             put("Foot_force/term_share_of_positive", terms["feet_contact_forces"] / max(paid, 1e-9))
+    for k, v in log["feet"].items():
+        put(f"Feet/{k}", v)
     for k, v in force.items():
         put(f"Foot_force/{k}", v)
     for k in ("fell", "timeout", "broken", "episode_s", "ended", "pos_error", "rot_error", "contacts", "waiting", "waiting_new", "level", "enabled", "ramp", "command_speed"):
@@ -195,6 +202,7 @@ for it in range(-(-steps // rollout)):
         m = log["sport"]
         print(f"[TRAIN] {at:7d} {ms:5.1f} ms/step  reward {log['reward']['legs']:+.4f} {log['reward']['arms']:+.4f}  episode {log['episode_s']:6.1f} s  falls {100 * log['fell']:.3f} %/step"
               f"  lin_err {m['lin_err']:.2f} cos {m['cos']:.2f} ang_err {m['ang_err']:.2f} turn {m['turn_sense']:.2f}  wrist {100 * log['pos_error']:.1f} cm  foot p99 {force['p99']:.0f} N"
+              f"  speed {m['speed_ratio']:.2f} steps/s {log['feet']['steps_per_s']:.2f} floor {100 * log['floor']['legs']:.0f} %  warm {int(not log['enabled'])}"
               f"  kl {log['learned']['legs']['kl']:.4f} lr {log['learned']['legs']['lr']:.1e} std {log['learned']['legs']['std']:.2f}  rows {log['peaks']['rows_max']}  waiting {100 * log['waiting']:.2f} %"
               f"  broken {log['broken']:.2f}", flush=True)
     if at - saved >= every:
