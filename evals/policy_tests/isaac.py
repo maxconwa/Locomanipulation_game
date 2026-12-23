@@ -211,6 +211,8 @@ def main(env_cfg, agent_cfg: dict):
 
     low, high, dq_max, tau_max = (tensor(k, dev) for k in ("trip_low", "trip_high", "trip_dq", "trip_tau"))
     worst, worst_joint = torch.full((n, 3), -torch.inf, device=dev), torch.zeros(n, 3, device=dev)
+    knees = [NAMES.index(f"{side}_knee_joint") for side in ("left", "right")]
+    knee_q, knee_tau, looks = torch.zeros(n, 2, device=dev), torch.zeros(n, 2, device=dev), [0]
 
     def look():
         """The safety layer's look at one physics step: the reported joints and the motors' torques (mujoco.trip_shares)."""
@@ -219,6 +221,9 @@ def main(env_cfg, agent_cfg: dict):
         if base.joint_vel_lowpass is not None:
             dq[:, base.joint_vel_lowpass_ids] = base.joint_vel_lowpass.output.to(dq.dtype)
         q, dq, tau = q[:, joints], dq[:, joints], robot.data.applied_torque[:, joints]
+        knee_q[:] = q[:, knees]
+        knee_tau.add_(tau[:, knees])
+        looks[0] += 1
         for k, x in enumerate((torch.maximum(low - q, q - high), dq.abs() / dq_max, tau.abs() / tau_max)):
             value, joint = x.max(dim=1)
             more = value > worst[:, k]
@@ -235,7 +240,8 @@ def main(env_cfg, agent_cfg: dict):
 
     T = int(end.max())
     rec = {k: np.full((n, T, *s), np.nan, np.float32) for k, s in
-           (("pelvis", (7,)), ("vel", (3,)), ("seen", (3,)), ("wrist", (2, 7)), ("target", (2, 7)), ("trip", (3,)), ("trip_joint", (3,)))}
+           (("pelvis", (7,)), ("vel", (3,)), ("seen", (3,)), ("wrist", (2, 7)), ("target", (2, 7)), ("trip", (3,)), ("trip_joint", (3,)),
+            ("knee_q", (2,)), ("knee_tau", (2,)))}
     fell, alive = np.full(n, -1), np.ones(n, bool)
     command, on, off = tensor("command", dev), tensor("on", dev, torch.long), tensor("off", dev, torch.long)
     goal_at, push_from, push_to = (tensor(k, dev, torch.long) for k in ("goal_at", "push_from", "push_to"))
@@ -264,6 +270,8 @@ def main(env_cfg, agent_cfg: dict):
             if args.correction == "off":
                 actions["arms"] = torch.zeros_like(actions["arms"])
             worst.fill_(-torch.inf)
+            knee_tau.zero_()
+            looks[0] = 0
             stepping[0] = True
             obs, _, terminated, truncated, _ = base.step(actions)
             stepping[0] = False
@@ -284,7 +292,8 @@ def main(env_cfg, agent_cfg: dict):
             now = {"pelvis": torch.cat([d.root_pos_w - origin, q], 1), "seen": vel.command[:, :3],
                    "vel": torch.stack([c * v[:, 0] + s * v[:, 1], -s * v[:, 0] + c * v[:, 1], d.root_ang_vel_w[:, 2]], 1),
                    "wrist": torch.cat([d.body_pos_w[:, arm.body_ids] - origin.unsqueeze(1), d.body_quat_w[:, arm.body_ids]], -1),
-                   "target": target, "trip": worst, "trip_joint": worst_joint}
+                   "target": target, "trip": worst, "trip_joint": worst_joint,
+                   "knee_q": knee_q, "knee_tau": knee_tau / looks[0]}
             for key, value in now.items():
                 rec[key][row, k] = value[row].cpu().numpy()
             if k % 200 == 0:

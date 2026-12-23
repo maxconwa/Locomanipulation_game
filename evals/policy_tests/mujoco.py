@@ -4,7 +4,9 @@
         [--workers 12] [--only 0,100,200,300]
 
 Writes the recording score.py reads: per policy step the pelvis's pose and velocity, the wrists' and their targets' poses,
-and the largest share of each safety-layer limit over the step's physics steps.
+the largest share of each safety-layer limit over the step's physics steps, and both knees (left, right): the reported
+angle at the step's end (knee_q, rad, with the case's encoder offset) and the motor torque's mean over the step's physics
+steps (knee_tau, Nm).
 
 The robot is the training's (plant "isaac": its joint dynamics, IMU, encoders, delays, hip-roll drive) with the case's
 values. Two things cannot be the same as in Isaac: MuJoCo has one friction coefficient per contact and gets the static
@@ -31,6 +33,7 @@ from evals.policy_tests import cases as K
 ARM_LINKS = [f"{side}_{part}_link" for side in ("left", "right") for part in
              ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow", "wrist_roll", "wrist_pitch", "wrist_yaw")]
 FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
+KNEES = [ALL_NAMES.index(f"{side}_knee_joint") for side in ("left", "right")]
 FALL_TILT, FALL_HEIGHT = 0.8, 0.55   # rad, m: stress_mujoco's; score.py applies the same to both simulators
 
 
@@ -152,7 +155,7 @@ class CaseSim(MarlMujoco):
 
     def physics_step(self):
         m, d, c = self.m, self.d, self.c
-        self.worst = np.full(3, -np.inf)
+        self.worst, self.knee_tau = np.full(3, -np.inf), np.zeros(2)
         for _ in range(self.substeps):
             d.xfrc_applied[:] = 0.0
             if self.push is not None:
@@ -163,6 +166,7 @@ class CaseSim(MarlMujoco):
             target = self.delayed_target()
             d.ctrl[self.act_id] = self.actuate(target)
             tau = self.pd_torque(target)
+            self.knee_tau += tau[KNEES] / self.substeps
             mujoco.mj_step(m, d)
             self.t += m.opt.timestep
             self.mats.append(d.site_xmat[self.imu_site].copy())
@@ -199,7 +203,8 @@ def job(spec):
     R.reset_actors(sim)
     T, end = int(every["end"].max()), int(c["end"])
     rec = {k: np.full((T, *s), np.nan, np.float32) for k, s in
-           (("pelvis", (7,)), ("vel", (3,)), ("seen", (3,)), ("wrist", (2, 7)), ("target", (2, 7)), ("trip", (3,)), ("trip_joint", (3,)))}
+           (("pelvis", (7,)), ("vel", (3,)), ("seen", (3,)), ("wrist", (2, 7)), ("target", (2, 7)), ("trip", (3,)), ("trip_joint", (3,)),
+            ("knee_q", (2,)), ("knee_tau", (2,)))}
     obs, fell, now = sim.observations(), -1, mujoco.MjData(sim.m)
     for k in range(end):
         sim.vel_cmd = c["command"] if c["on"] <= k < c["off"] else np.zeros(3)
@@ -216,6 +221,7 @@ def job(spec):
         rec["wrist"][k] = [np.r_[now.xpos[w], now.xquat[w]] for w in sim.wrists]
         rec["target"][k] = sim.targets_w()
         rec["trip"][k], rec["trip_joint"][k] = sim.worst, sim.worst_joint
+        rec["knee_q"][k], rec["knee_tau"][k] = sim.measured_q_now()[KNEES], sim.knee_tau
         if p[2] < FALL_HEIGHT or qrot(q, np.array([0.0, 0.0, 1.0]))[2] < math.cos(FALL_TILT):
             fell = k
             break
