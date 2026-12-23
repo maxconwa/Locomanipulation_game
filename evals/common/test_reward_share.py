@@ -11,6 +11,7 @@ sits outside the package's tree because pytest imports every parent package of a
 import importlib.util
 import os
 
+import pytest
 import torch
 from skrl.multi_agents.torch.mappo.mappo import compute_gae
 
@@ -23,7 +24,15 @@ _spec.loader.exec_module(R)
 AGENTS = ("legs", "arms")
 OTHER = {"legs": "arms", "arms": "legs"}
 GAMMA, LAM = 0.995, 0.975
-torch.set_default_dtype(torch.float64)
+
+
+@pytest.fixture(autouse=True, scope="module")
+def double():
+    """float64 for this file's identities only: left on, it changes the tests that run after it."""
+    before = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    yield
+    torch.set_default_dtype(before)
 
 
 def rollout(seed: int, T: int = 48, N: int = 24, p_term: float = 0.04, p_trunc: float = 0.04):
@@ -208,6 +217,7 @@ def test_streams_without_truncation_need_no_values():
 
 
 if __name__ == "__main__":
+    torch.set_default_dtype(torch.float64)
     tests = [(name, f) for name, f in sorted(globals().items()) if name.startswith("test_") and callable(f)]
     for name, f in tests:
         f()
