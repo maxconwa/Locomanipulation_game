@@ -31,6 +31,14 @@ def test_no_pick_when_every_candidate_is_out():
         P.pick([row(1, falls=(20, 0)), row(2, falls=(0, 20))])
 
 
+def test_no_pick_with_a_candidate_missing_or_on_the_final_cases():
+    rows = [dict(row(s), cases=P.SELECTION) for s in P.STEPS]
+    P.check_complete(rows, P.STEPS)
+    for bad in (rows[1:], rows[1:] + [row(P.STEPS[0])]):
+        with pytest.raises(SystemExit):
+            P.check_complete(bad, P.STEPS)
+
+
 def made_up(shift=0.0, falls=0):
     rng = np.random.default_rng(1)
     walk = [{"lin_err_mean": 0.1 + shift, "ang_err_mean": 0.1, "cos_mean": 0.9, "seconds": 5.0, "cos_seconds": 5.0}] * 100
