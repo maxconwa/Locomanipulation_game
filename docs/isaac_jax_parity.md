@@ -103,7 +103,7 @@ config or mirrored code changes. "The same (test)" names the test that runs main
 | | after | 2 | 36 | 0.071 | 0.913 | 20.9 |
 
 "After" is with the targets' torque bound reading the movement too, as lmg_deploy's does. The two policies trained in Isaac: no clear change (95 % ranges over robots include zero; Isaac 105,600 speed error +0.002 m/s, 0.000 to 0.005). Hands: no clear change. One run per policy.
-Open: the torque bound reads neither the 20 Hz velocity low-pass (hips, knees, torso) nor the hip rolls' rotors, as the controller's does: the targets differ by more than 0.002 rad in 0.0008 % of leg joint-steps, by up to 0.05 rad.
+Open: the torque bound reads neither the 20 Hz velocity low-pass (hips, knees, torso) nor the hip rolls' rotors, as the controller's does: the targets differ by more than 0.002 rad in 0.001 % of leg joint-steps (as before the fix), all hip roll and knee, by up to 0.15 rad.
 So the error explains most of the lost direction, not the falls: the same error added in MuJoCo brings back most of the JAX policy's loss of direction, but about a third of its speed error and no clear rise in falls.
 
 **Known gap in both:** hand goals that make a hand touch the body are not skipped (about 3 % of standing goals, 8 % with the low ones). Max wants them skipped in training; that comes with the next run.
