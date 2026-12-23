@@ -3,7 +3,9 @@ units: rad, joint angle as rt/lowstate reports it (PR ankle mode, mode_pr 0)
 date_measured: '2026-12-15'
 method: 'Every body motor off (golem_sys_id h12_zero_motors, motor_mode 0), robot on its gantry, each joint pushed
   by hand to both hard stops; /lowstate at 500 Hz. measured_stop is the extreme over the runs listed in source (whole-body
-  runs joint_limits_test and joint_limits_test_2; ankles also ankle_limits_test). Bags: GOLEM main, core_ws/src/golem_sys_id/bags/
+  runs joint_limits_test and joint_limits_test_2; ankles also ankle_limits_test), except the wrist yaws: theirs is
+  the farthest angle held for 0.1 s, as their ends were hit at 2 to 5 rad/s and touched for milliseconds, 5 to 26 mrad
+  farther out (their seconds_on_stop are of those farther ends). Bags: GOLEM main, core_ws/src/golem_sys_id/bags/
   (PRs #99-#101).'
 rules:
   estop: measured_stop moved inward by 1 deg (0.017453 rad); ankles by 1 deg + 0.02 rad
@@ -667,18 +669,18 @@ joints:
     - -1.27
     - 1.27
     lower:
-      measured_stop: -1.228
+      measured_stop: -1.2227
       measured: true
       uncertainty: 0.03
       source: joint_limits_test
       reached_within_0p02_in:
       - joint_limits_test
       seconds_on_stop: 0.24
-      estop: -1.2106
-      target_clip: -1.1931
-      vs_urdf: 0.042
+      estop: -1.2052
+      target_clip: -1.1878
+      vs_urdf: 0.0473
     upper:
-      measured_stop: 1.2299
+      measured_stop: 1.2188
       measured: true
       uncertainty: 0.03
       source: joint_limits_test_2
@@ -686,9 +688,9 @@ joints:
       - joint_limits_test
       - joint_limits_test_2
       seconds_on_stop: 0.03
-      estop: 1.2124
-      target_clip: 1.195
-      vs_urdf: -0.0401
+      estop: 1.2013
+      target_clip: 1.1839
+      vs_urdf: -0.0512
   right_shoulder_pitch_joint:
     slot: 20
     model_urdf:
@@ -890,7 +892,7 @@ joints:
     - -1.27
     - 1.27
     lower:
-      measured_stop: -1.2152
+      measured_stop: -1.2086
       measured: true
       uncertainty: 0.015
       source: joint_limits_test_2
@@ -898,11 +900,11 @@ joints:
       - joint_limits_test
       - joint_limits_test_2
       seconds_on_stop: 0.22
-      estop: -1.1978
-      target_clip: -1.1803
-      vs_urdf: 0.0548
+      estop: -1.1911
+      target_clip: -1.1737
+      vs_urdf: 0.0614
     upper:
-      measured_stop: 1.2773
+      measured_stop: 1.2512
       measured: true
       uncertainty: 0.03
       source: joint_limits_test
@@ -910,6 +912,6 @@ joints:
       - joint_limits_test
       - joint_limits_test_2
       seconds_on_stop: 0.01
-      estop: 1.2599
-      target_clip: 1.2424
-      vs_urdf: 0.0073
+      estop: 1.2337
+      target_clip: 1.2163
+      vs_urdf: -0.0188
