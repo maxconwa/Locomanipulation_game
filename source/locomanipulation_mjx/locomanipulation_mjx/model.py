@@ -15,6 +15,8 @@ from .shared import CL_ASSETS
 
 MJCF = CL_ASSETS / "mujoco_assets" / "h1_2_magpie.xml"
 COLLIDERS = ("isaac", "mjcf")
+URDF = CL_ASSETS / "ros_assets" / "h1_2_magpie.urdf"  # the USD Isaac trains with was converted from it
+GRIPPERS = ("mjcf", "isaac")  # whose masses the grippers have: the MJCF's (its meshes at 1000 kg/m^3, visual and collision both) or the URDF's, as the USD
 # the USD's names for the links the MJCF names differently
 MJCF_NAME = {"lg_left_finger": "leftg_left_finger_combined", "lg_right_finger": "leftg_right_finger_combined",
              "rg_left_finger": "left_finger_combined", "rg_right_finger": "right_finger_combined"}
@@ -83,12 +85,33 @@ def points_under_soles(s: mujoco.MjSpec, radius: float = 0.005):
                                                        pos=[x, y, z + radius], contype=4, conaffinity=0, mass=0.0, group=3, priority=1)
 
 
-def training_spec(cfg: dict, colliders: str = "isaac", soles: str = "mesh") -> mujoco.MjSpec:
+def isaac_grippers(s: mujoco.MjSpec):
+    """The grippers' 18 links with the inertials Isaac trains with: the URDF's, 0.05 kg at each link's origin, 0.45 kg a hand
+    against the MJCF's 0.506. The arms' gravity feed-forward (kinematics.Arms) is made for the URDF's too."""
+    import xml.etree.ElementTree as ET
+    for link in ET.parse(URDF).getroot().findall("link"):
+        side, _, part = link.get("name").partition("_")
+        if side not in ("lg", "rg"):
+            continue
+        mounts = {"lg_mount": "gripper_attachment_L", "rg_mount": "gripper_attachment"}
+        name = mounts.get(link.get("name")) or MJCF_NAME.get(link.get("name")) or ("leftg_" if side == "lg" else "") + part
+        i, b = link.find("inertial"), s.body(name)
+        o, I = i.find("origin"), {k: float(v) for k, v in i.find("inertia").attrib.items()}
+        assert not any(I[k] for k in ("ixy", "ixz", "iyz")) and not any(float(v) for v in o.get("rpy", "0 0 0").split()), name
+        b.explicitinertial, b.mass, b.ipos, b.iquat = True, float(i.find("mass").get("value")), [float(v) for v in o.get("xyz").split()], [1, 0, 0, 0]
+        b.inertia = [I["ixx"], I["iyy"], I["izz"]]
+
+
+def training_spec(cfg: dict, colliders: str = "isaac", soles: str = "mesh", grippers: str = "mjcf") -> mujoco.MjSpec:
     """spec() as the training plant: the free pelvis and 27 joints (the gripper hinges locked open, as Isaac's stiff drives
     hold them), measured stops, nominal armatures, one torque motor per joint, a floor, implicit joint damping."""
     from .actuation import nominal
     from .shared import asset
+    if grippers not in GRIPPERS:
+        raise ValueError(f"grippers {grippers!r}: one of {GRIPPERS}")
     s = spec(colliders)
+    if grippers == "isaac":
+        isaac_grippers(s)
     for seq in (s.actuators, s.sensors, s.equalities):
         for x in list(seq):
             s.delete(x)
