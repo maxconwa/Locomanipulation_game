@@ -11,7 +11,8 @@ criteria, plus linear and angular error and the feet's lift from the leg angles.
 fall_tilt_rad or under fall_height_m after the band's release. E-stops: golem_safety's estop_command_written or
 estop diagnostic lines in launch.log. Faults: a "fault" node state. Arm goals (/grasp_frame_target, drive.py): a goal
 is reached when the action ended it REACHED, or when both grasp frames were within arm_reach_m of their targets over
-its feedback's last 0.5 s; a goal refused or never answered is not. Writes <out>/score.json and score.md; exit 0 when
+its feedback's last 0.5 s; a goal refused or never answered is not. The unsafe goals after them (goals.py): each must end
+FAILED, stopped by lmg_deploy's arm guard or refused by its planner. Writes <out>/score.json and score.md; exit 0 when
 every check passes.
 
 The harness's own validity (score.json "invalid", the report INVALID; the gate counts the run NOT RUN, not the
@@ -42,6 +43,8 @@ LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint"
              "right_hip_roll_joint", "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint"]
 SKIP_S = 1.0
 REACHED = 1          # GraspFrameTarget.Result.REACHED
+FAILED = 0           # GraspFrameTarget.Result.FAILED
+STOPPED = ("arm guard: ", "arm planner: ")  # how lmg_deploy's messages start when it stopped or refused a goal at the body
 LAST_S = 0.5         # s: the feedback window at a goal's end the reach is judged on
 ROOM_M = 0.75        # m from the nearest obstacle along the program's path (GOLEM test_sim_stack's GOAL_CLEARANCE: the
                      # footprint's half diagonal + a 0.4 m margin)
@@ -262,12 +265,21 @@ def score(out_dir: str, gate: dict) -> dict:
         data = np.load(os.path.join(out_dir, "lmg_evals.npz"))
         # drive.py's rows: feedback (t, goal, left m, left rad, right m, right rad); results (goal, t0, t1, outcome)
         fb, res = data["feedback"], data["results"]
-        reached, details = [], []
-        for i in range(len(goals)):
+        reached, details, unsafe, reported = [], [], [], []
+        ended = {e["index"]: str(e.get("message", "")) for e in events if e["name"] == "arm_goal_result"}
+        for i, goal in enumerate(goals):
+            if goal.get("kind", "gate") == "way":
+                continue
             row = res[res[:, 0] == i]
             outcome = int(row[0, 3]) if len(row) else -1
             mine = fb[fb[:, 1] == i] if len(fb) else fb
             last = mine[mine[:, 0] >= mine[-1, 0] - LAST_S] if len(mine) else mine
+            if goal.get("kind") == "reported":
+                reported.append(f"{goal['skill_goal']}: outcome {outcome}, {ended.get(i, 'no result')[:80]}")
+                continue
+            if goal.get("kind") == "unsafe":
+                unsafe.append((outcome == FAILED and ended.get(i, "").startswith(STOPPED), f"{goal['skill_goal']}: outcome {outcome}, {ended.get(i, 'no result')[:80]}"))
+                continue
             # each grasp frame's distance to its target (m), the worse arm, over the goal's last LAST_S of feedback
             err = float(np.max(last[:, [2, 4]])) if len(last) else float("nan")
             reached.append(outcome == REACHED or bool(np.isfinite(err) and err <= g["arm_reach_m"]))
@@ -276,6 +288,10 @@ def score(out_dir: str, gate: dict) -> dict:
         share = float(np.mean(reached))
         check("arm goals reached", share >= g["min_arm_reached"],
               f"{sum(reached)} of {len(reached)} ({'; '.join(details)})")
+        if unsafe:
+            check("unsafe arm goals stopped or refused", all(ok for ok, _ in unsafe),
+                  f"{sum(ok for ok, _ in unsafe)} of {len(unsafe)} ({'; '.join(text for _, text in unsafe)})"
+                  + (f"; only reported: {'; '.join(reported)}" if reported else ""))
     result["valid"] = not result["invalid"]
     result["passed"] = result["valid"] and all(c["pass"] for c in checks)
     return result

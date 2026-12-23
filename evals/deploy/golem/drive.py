@@ -114,11 +114,12 @@ def main() -> int:
                         o = target.pose.orientation
                         o.w, o.x, o.y, o.z = (float(v) for v in row[3:7])
                         setattr(goal, side, target)
-                    goal.plan = False
+                    goal.plan = bool(goals["plan"][g])
                     goal.timeout.sec = int(timeout)
                     goal.timeout.nanosec = int(round((float(timeout) % 1.0) * 1e9))
                     sent = d._sim()
-                    d.mark("arm_goal", index=g, skill_goal=str(goals["name"][g]), timeout=float(timeout))
+                    d.mark("arm_goal", index=g, skill_goal=str(goals["name"][g]), timeout=float(timeout),
+                           kind=str(goals["kind"][g]))
 
                     def on_feedback(m, g=g):
                         f = m.feedback

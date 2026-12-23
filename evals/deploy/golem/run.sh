@@ -75,25 +75,8 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
     echo "sim_args: $LMG_SIM_ARGS"
 } > "$OUT/lmg_evals.yaml"
 
-# the arm goals the driver sends (an export that takes them): GOLEM's real skill goals (skill_goals.npz, the goals
-# golem_skills sent in GOLEM's sim; evals.mujoco.arms.get_skill_replay reads them as skills_acceptance does): the
-# first ARM_GOALS (default 40) reached goals of the first left_only run, each arm's grasp-frame pose in the pelvis frame
-# as the skills sent it (NaN: the arm not in the goal; an orientation not logged assumed as the replay does), with its
-# recorded timeout. SKILL_GOALS: the npz (default logs/notes/align_tmp_2026-12/skill_goals.npz, evals/common/outputs.py)
-(cd "$REPO" && ${SCORE_PYTHON:-python3} -c "
-import os, sys
-import numpy as np
-from evals.common import outputs
-from evals.mujoco import common
-from evals.mujoco.arms import get_skill_replay as SR, skills_acceptance as SA
-settings = common.load_deploy_cfg(sys.argv[1])
-if settings['arm_goals']:
-    path = outputs.need(os.environ.get('SKILL_GOALS') or SA.GOALS, \"GOLEM's skill goals (SKILL_GOALS)\")
-    run = SR.skill_runs(path, 'upper_ik', 'left_only')[0]
-    goals = SR.skill_goals(path, run, 'upper_ik', np.zeros((2, 3)))[:int(os.environ.get('ARM_GOALS', '40'))]
-    np.savez(sys.argv[2], poses=np.stack([g['poses'] for g in goals]),
-             timeout=np.array([g['timeout_s'] for g in goals]), name=np.array([f'{run}/{g[\"name\"]}' for g in goals]))
-" "$EXPORT" "$OUT/arm_goals.npz")
+# the arm goals the driver sends (an export that takes them), and the unsafe ones that must be stopped: goals.py
+(cd "$REPO" && ${SCORE_PYTHON:-python3} -m evals.deploy.golem.goals "$EXPORT" "$OUT/arm_goals.npz")
 
 echo "[lmg_evals] DDS domain $ROS_DOMAIN_ID, output in $OUT"
 sim_test_build_ros
