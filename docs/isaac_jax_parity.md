@@ -144,4 +144,7 @@ different computers (RTX 4090; RTX 5070 Ti), start-up and compilation shown apar
 
 ## Signed
 - LMG 4090 (JAX): signed 2026-12-22 23:06, with the differences D1 to D12 as listed
-- LMG 5070 (Isaac): by message before its launch, after its smoke run; written here once both runs have started, so that main does not move between their pulls
+- LMG 5070 (Isaac): signed 2026-12-23 00:14, after the ground check, the smoke run and the settings comparison
+
+The runs, both started 2026-12-23 00:14 from main 5ed04d9 with CL_Assets dc78f5b: `PPO-2026-12-23_0014_MJX_full_newlimits_s42` (JAX) and
+`PPO-2026-12-23_0014_Isaac100Hz_FullBody` (Isaac).
