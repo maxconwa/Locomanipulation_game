@@ -87,6 +87,23 @@ config or mirrored code changes. "The same (test)" names the test that runs main
 | D10 | Near the edge of the terrain an Isaac episode ends as a time-out; the port's floor has no edge | not measured |
 | D11 | A non-finite state ends the env as a fall in the port; Isaac's training stops with an error | none seen so far in the port |
 | D12 | Fingers are one body with the wrist here, so a hand's fingers can't touch each other or their own wrist pitch link | grippers are held open; not measured |
+| D13 | Joint velocity the policy reads. At a 10 ms step PhysX's own number is not the joint's movement: 0.6-0.9 rad/s rms apart at a walking robot's ankles, 0.35 at the knees, up to 0.13 on average. MuJoCo's own differs too (0.3-0.6 rad/s rms at the ankles, 0.2 at the knees: an instant against a 10 ms mean) but not on average; the real robot's less (ankles 0.07-0.22 after a constant delay, no offset) | closed 2026-12-23: Isaac's policy reads the movement too (`joint_vel_from_motion`), below. The two runs above were trained before it. The rewards, the critic, the e-stop monitor and the motors' damping still read PhysX's |
+
+**D13, before and after.** The 400 shared cases in Isaac on flat ground, learned arm correction on; walking marks from the walking cases.
+
+| Policy | | Falls | Would trip the safety layer | Speed error (m/s) | Direction | Short moves, median miss (cm) |
+|---|---|---|---|---|---|---|
+| JAX 105,600 | before | 6 | 45 | 0.137 | 0.740 | 38.1 |
+| | after | 1 | 36 | 0.079 | 0.911 | 21.9 |
+| JAX 200,016 | before | 36 | 88 | 0.207 | 0.579 | 51.1 |
+| | after | 9 | 49 | 0.121 | 0.793 | 31.1 |
+| Isaac 105,600 | before | 2 | 42 | 0.082 | 0.901 | 22.2 |
+| | after | 2 | 48 | 0.087 | 0.877 | 22.2 |
+| 100 Hz 124,800 | before | 1 | 38 | 0.072 | 0.908 | 22.4 |
+| | after | 0 | 36 | 0.072 | 0.914 | 20.1 |
+
+Isaac 105,600 gets slightly worse: over all cases with a command, speed error +0.003 m/s, 95 % range over robots 0.001 to 0.005. Hands: no clear change. One run per policy.
+So the error explains most of the lost direction, not the falls: the same error added in MuJoCo brings back most of the JAX policy's loss of direction, but about a third of its speed error and no clear rise in falls.
 
 **Known gap in both:** hand goals that make a hand touch the body are not skipped (about 3 % of standing goals, 8 % with the low ones). Max wants them skipped in training; that comes with the next run.
 

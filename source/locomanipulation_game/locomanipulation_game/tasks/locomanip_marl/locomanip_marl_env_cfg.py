@@ -828,6 +828,11 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     (mdp.joint_vel_rel_reported); 0: none."""
     joint_vel_lowpass_joints: list[str] = JOINT_VEL_LOWPASS_JOINTS
     """Joint name patterns whose reported velocity is low-passed."""
+    joint_vel_from_motion: bool = True
+    """The encoders' joint velocity is the joint's movement over the physics step, as on the robot and in MuJoCo; False:
+    PhysX's own velocity, which at 100 Hz differs from the movement by 0.6-0.9 rad/s rms at a walking robot's ankles and
+    by up to 0.13 rad/s on average (2026-12-23). Only what the policy reads: the rewards, the critic, the e-stop monitor
+    and the motors' damping keep PhysX's."""
     lowstate_imu: LowstateImuCfg = LowstateImuCfg()
     """The torso IMU's per-reset bias, noise, lag and vibration draws (lowstate_imu.py)."""
 

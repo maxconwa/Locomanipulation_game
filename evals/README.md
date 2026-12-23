@@ -57,6 +57,11 @@ low-pass read back from `<run>/params/env.yaml`; any other default changed since
 low-pass, for one) is the current one. A MuJoCo eval runs the export, whose `export.yaml` holds what the run trained
 with, from its `env.yaml`.
 
+**Isaac scores from before 2026-12-23's encoder-velocity change can't be compared with later ones.** The policy now reads
+each joint's velocity as its movement over the physics step, as on the robot and in MuJoCo, and no longer PhysX's own
+number (`env.joint_vel_from_motion`, on for training and for every eval, whatever the run trained with; the env prints
+which at its start). `env.joint_vel_from_motion=false` gives the old scores. The effect: `docs/isaac_jax_parity.md`, D13.
+
 ## Scorecards
 
 ```bash

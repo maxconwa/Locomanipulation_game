@@ -299,7 +299,11 @@ def motor_effort_limits(asset) -> torch.Tensor:
 
 def reported_joint_state(env, joint_pos: torch.Tensor, joint_vel: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """(joint_pos, joint_vel) over every robot joint as the encoders read them: the hip rolls' rotors in place of the
-    links when the env has the drive (env.hip_roll_drive, None without it), the inputs unchanged otherwise."""
+    links when the env has the drive (env.hip_roll_drive, None without it), the inputs unchanged otherwise. joint_vel is
+    replaced by the joints' movement when the env measures it (env.encoder_joint_vel, cfg.joint_vel_from_motion)."""
+    moved = getattr(env, "encoder_joint_vel", None)
+    if moved is not None:
+        joint_vel = moved
     drive = getattr(env, "hip_roll_drive", None)
     if drive is None:
         return joint_pos, joint_vel

@@ -96,6 +96,13 @@ class LocoManipMarlEnv(DirectMARLEnv):
         # the hip rolls' series drive (cfg.hip_roll_drive; hip_roll_drive.py), whose rotors the encoders read; None:
         # rigid hip rolls
         self.hip_roll_drive = self._robot.actuators[HIP_ROLL_GROUP] if self.cfg.hip_roll_drive.enabled else None
+        # the joint velocities the encoders read (hip_roll_drive.reported_joint_state): the movement since the last
+        # sample, one per physics step (_sample_imu), PhysX's velocity at an episode's start; None: always PhysX's
+        self.encoder_joint_vel, self._encoder_last_pos = None, None
+        if self.cfg.joint_vel_from_motion:
+            self.encoder_joint_vel = self._robot.data.joint_vel.clone()
+            self._encoder_last_pos = torch.full_like(self.encoder_joint_vel, torch.nan)
+        print(f"[INFO] encoder joint velocities: {'the movement' if self.cfg.joint_vel_from_motion else 'PhysX'}")
         # the joint velocities as /lowstate reports them: the drivers' low-pass on cfg.joint_vel_lowpass_joints, one
         # sample per physics substep with the IMU's (mdp.joint_vel_rel_reported reads it; None: unfiltered)
         self.joint_vel_lowpass, self.joint_vel_lowpass_ids = None, []
@@ -366,6 +373,9 @@ class LocoManipMarlEnv(DirectMARLEnv):
                                       self._robot.data.joint_vel[env_ids][:, ids])
         self._refresh_sensors_after_reset(env_ids)
         self.lowstate_imu.reset(env_ids)
+        if self.encoder_joint_vel is not None:  # the reset moved the joints: no movement to read yet
+            self._encoder_last_pos[env_ids] = torch.nan
+            self.encoder_joint_vel[env_ids] = self._robot.data.joint_vel[env_ids]
         if self.joint_vel_lowpass is not None:
             self.joint_vel_lowpass.reset(env_ids)
         if getattr(self, "encoder_offset", None) is not None:
@@ -503,6 +513,11 @@ class LocoManipMarlEnv(DirectMARLEnv):
         """One /lowstate IMU sample of the current physics state (lowstate_imu.LowstateImu.sample)."""
         data = self.scene["imu"].data
         self.lowstate_imu.sample(data.quat_w, data.ang_vel_b)
+        if self.encoder_joint_vel is not None:
+            joint_pos = self._robot.data.joint_pos
+            moved = (joint_pos - self._encoder_last_pos) / self.physics_dt
+            self.encoder_joint_vel = torch.where(torch.isnan(self._encoder_last_pos), self._robot.data.joint_vel, moved)
+            self._encoder_last_pos = joint_pos.clone()
         if self.joint_vel_lowpass is not None:  # the drivers' velocity low-pass, sampled with the IMU
             joint_vel = reported_joint_state(self, self._robot.data.joint_pos, self._robot.data.joint_vel)[1]
             self.joint_vel_lowpass(joint_vel[:, self.joint_vel_lowpass_ids])

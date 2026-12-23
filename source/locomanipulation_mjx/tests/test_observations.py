@@ -175,3 +175,17 @@ def test_estop_and_fall_match_main():
     want = isaac_stub.load("mdp.terminations").pelvis_contact_or_tilt(fake, NS(name="contact_forces", body_ids=[0]), p["max_roll"], p["max_pitch"]).numpy()
     got = np.asarray(safety.fell(quat, net, held, p["max_roll"], p["max_pitch"]))
     assert 0.1 < want.mean() < 0.95 and (got == want).all()
+
+
+def test_the_encoders_velocity_is_the_joints_movement():
+    """What main's policy reads as joint velocity: env.encoder_joint_vel when the env measures it (joint_vel_from_motion),
+    PhysX's otherwise, a sprung hip roll's rotor in either case."""
+    read = isaac_stub.load("hip_roll_drive").reported_joint_state
+    q, physx, moved = (torch.arange(8.0).reshape(2, 4) + k for k in (0, 10, 20))
+    drive = NS(joint_indices=[1], reported=lambda a, b: (a + 100, torch.stack([b[0] * 0 - 1, b[1]])))  # env 1: rigid
+    assert read(NS(), q, physx)[1] is physx and read(NS(encoder_joint_vel=None), q, physx)[1] is physx
+    assert read(NS(encoder_joint_vel=moved), q, physx)[1] is moved
+    dq = read(NS(encoder_joint_vel=moved, hip_roll_drive=drive), q, physx)[1]
+    want = moved.clone()
+    want[0, 1] = -1
+    assert torch.equal(dq, want) and moved[0, 1] == 21  # the env's own reading is left as it was

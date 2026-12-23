@@ -46,6 +46,8 @@ SPEC: dict[str, str] = {
     'env.action_manager._prev_action': 's',  # evolving, 27 dims, torch.float32
     'env.actions[legs]': "deny: the step's input actions (recorded as a)",  # evolving, 12 dims, torch.float32
     'env.actions[arms]': "deny: the step's input actions (recorded as a)",  # evolving, 15 dims, torch.float32
+    'env.encoder_joint_vel': 's',  # evolving, 39 dims, torch.float32
+    'env._encoder_last_pos': 'deny: physics/joint_pos after every sample (NaN between a reset and its first)',  # evolving, 39 dims, torch.float32
     'env.golem_monitor._skip_torque': 's',  # evolving, 1 dims, torch.bool
     'env.golem_tripped_by[legs]': 's',  # evolving, 1 dims, torch.bool
     'env.golem_tripped_by[arms]': 's',  # evolving, 1 dims, torch.bool

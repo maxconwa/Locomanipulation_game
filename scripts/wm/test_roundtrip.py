@@ -163,6 +163,8 @@ def copy_state(env, rec, src, dst, everything: bool):
         if t is not None and t.shape[1:] == v.shape[1:]:
             t[dst.to(t.device)] = v.to(t.dtype)
     rec.write_physics(dst, physics)
+    if env.encoder_joint_vel is not None:  # not in s: the joints' positions, or the next reading would hold the jump
+        env._encoder_last_pos[dst] = physics["physics/joint_pos"].to(env._encoder_last_pos.dtype)
     refresh(env)
 
 

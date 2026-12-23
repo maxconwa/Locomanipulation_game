@@ -58,6 +58,7 @@ DENY = [
      "self-contact forces: updated once per policy step, history 1: rewritten every step"),
     (r"_sensors\[[^\]]*\]\.(_timestamp|_timestamp_last_update|_is_outdated)$",
      "sensor update bookkeeping (updated every substep / every step)"),
+    (r"^env\._encoder_last_pos$", "physics/joint_pos after every sample (NaN between a reset and its first)"),
     (r"_sensors\[imu\]\._data\.", "the IMU's outputs, recomputed at every substep from the body state"),
     # --- the articulation: PhysX caches recomputed from the state (physics/* holds it), the actuators' outputs
     (_ROBOT + r"\._data\._(?!body_com_pose_b\.)", "PhysX cache or finite-difference buffer, recomputed from the root and joint state "

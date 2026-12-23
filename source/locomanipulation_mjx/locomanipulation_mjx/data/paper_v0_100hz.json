@@ -8899,6 +8899,7 @@
   ".*_knee_joint",
   "torso_joint"
  ],
+ "joint_vel_from_motion": true,
  "lowstate_imu": {
   "orientation": "calibrated",
   "quat_bias_deg": {
@@ -9266,11 +9267,11 @@
   "assets/h1_2_dynamics.py": "d19bb35d7374126d",
   "assets/h1_2_limits.py": "79b46fa0b620d3b7",
   "tasks/locomanip_marl/golem_safety.py": "dcc1658131df2169",
-  "tasks/locomanip_marl/hip_roll_drive.py": "25d3f5c4fc0ac13b",
+  "tasks/locomanip_marl/hip_roll_drive.py": "2d3d6a3974e0f671",
   "tasks/locomanip_marl/imu_filter.py": "83647d95608354e4",
   "tasks/locomanip_marl/joint_noise.py": "871b3915891b4357",
-  "tasks/locomanip_marl/locomanip_marl_env.py": "8c04e612112810ef",
-  "tasks/locomanip_marl/locomanip_marl_env_cfg.py": "f96c61d59acc7d12",
+  "tasks/locomanip_marl/locomanip_marl_env.py": "609e0335c8741a9a",
+  "tasks/locomanip_marl/locomanip_marl_env_cfg.py": "1f1aa02696e46136",
   "tasks/locomanip_marl/lowstate_imu.py": "9e815ed0599cab44",
   "tasks/locomanip_marl/mdp/actions.py": "c8229072fe4151d1",
   "tasks/locomanip_marl/mdp/arm_kinematics.py": "a95de366a26d4d2d",
