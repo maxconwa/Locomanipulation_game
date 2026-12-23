@@ -143,5 +143,5 @@ different computers (RTX 4090; RTX 5070 Ti), start-up and compilation shown apar
 | The arms' controller after a goal the body blocks: in one clip the port's right wrist stayed 17-30 cm off for the next goals, in C MuJoCo it did not | explained, not the port's fault: the port ran main's old colliders, whose fingers are solid, and they caught on the hip for 3 s; the integral then stayed wound up. The MuJoCo evals' old model has no finger colliders: there the fingers went up to 83 mm into the torso. With "full" both have them |
 
 ## Signed
-- LMG 4090 (JAX): not yet
-- LMG 5070 (Isaac): not yet
+- LMG 4090 (JAX): signed 2026-12-22 23:06, with the differences D1 to D12 as listed
+- LMG 5070 (Isaac): by message before its launch, after its smoke run; written here once both runs have started, so that main does not move between their pulls
