@@ -140,7 +140,7 @@ different computers (RTX 4090; RTX 5070 Ti), start-up and compilation shown apar
 | Contact buffers, 4,096 walking robots | no overflow: at most 6.0 contacts per env on average (room for 32), 96 constraint rows in the worst env (room for 400). The solver reaches its limit of 20 iterations now and then, in some env |
 | A known policy (79,152 steps, old colliders) resumed for 2,400 steps with the full ones and the new limits | keeps walking: direction 0.81, speed ratio 0.76, falls 0.005 % of steps (before, with the old ones: 0.78, 0.76, 0.006 %) |
 | ms per step on the RTX 4090 | 45.1 simulating + 8.0 learning (43.7 + 7.9 with the old ones); at speed after 195 s |
-| The arms' controller after an unreachable goal | open: in one clip the port's right wrist stayed 17-30 cm off for the next goals, in C MuJoCo it did not |
+| The arms' controller after a goal the body blocks: in one clip the port's right wrist stayed 17-30 cm off for the next goals, in C MuJoCo it did not | explained, not the port's fault: the port ran main's old colliders, whose fingers are solid, and they caught on the hip for 3 s; the integral then stayed wound up. The MuJoCo evals' old model has no finger colliders: there the fingers went up to 83 mm into the torso. With "full" both have them |
 
 ## Signed
 - LMG 4090 (JAX): not yet
