@@ -8,12 +8,13 @@ import numpy as np
 
 
 def nominal(cfg: dict, joints: list[str]) -> dict[str, np.ndarray]:
-    """Per joint: kp, kd, effort (the motor's limit), armature, and whether the simulator integrates its PD implicitly."""
+    """Per joint: kp, kd, effort (the motor's limit), armature, speed (the limit Isaac Lab writes into PhysX, rad/s), and
+    whether the simulator integrates its PD implicitly."""
     def value(v, name):
         if isinstance(v, dict):
             v = next((x for p, x in v.items() if re.fullmatch(p, name)), None)
         return v
-    out = {k: np.zeros(len(joints)) for k in ("kp", "kd", "effort", "armature")}
+    out = {k: np.zeros(len(joints)) for k in ("kp", "kd", "effort", "armature", "speed")}
     out["implicit"] = np.zeros(len(joints), bool)
     for i, n in enumerate(joints):
         g = [a for a in cfg["scene"]["robot"]["actuators"].values()
@@ -23,6 +24,7 @@ def nominal(cfg: dict, joints: list[str]) -> dict[str, np.ndarray]:
         limit = value(g["effort_limit"], n)
         out["effort"][i] = value(g["effort_limit_sim"], n) if limit is None else limit
         out["kp"][i], out["kd"][i], out["armature"][i] = (value(g[k], n) for k in ("stiffness", "damping", "armature"))
+        out["speed"][i] = value(g["velocity_limit_sim"], n)
         out["implicit"][i] = g["class_type"].endswith(":ImplicitActuator")
     return out
 
@@ -77,6 +79,18 @@ def history_depth(cfg: dict) -> int:
 
 def pd(target, q, dq, kp, kd, limit):
     return jp.clip(kp * (target - q) - kd * dq, -limit, limit)
+
+
+def cap_speed(qpos_before, qpos, qvel, cap, dt):
+    """PhysX's joint speed limit after one MuJoCo step of dt: a hinge faster than cap (J,) leaves the step at cap, and its angle
+    as if the step had integrated that speed. Joints below it, and the free pelvis, keep their bits; a non-finite speed stays
+    for the env to see. MuJoCo solved the contacts without the limit, and the cap has no reaction on the other joints: a motor
+    that keeps pushing a joint at its limit in the air spins the parent link up, where PhysX's joint impulse would not."""
+    v = qvel[:, 6:]
+    over = jp.isfinite(v) & (jp.abs(v) > cap)
+    capped = jp.clip(v, -cap, cap)
+    q = jp.where(over, qpos_before[:, 7:] + dt * capped, qpos[:, 7:])
+    return qpos.at[:, 7:].set(q), qvel.at[:, 6:].set(jp.where(over, capped, v))
 
 
 class HipRollDrive:

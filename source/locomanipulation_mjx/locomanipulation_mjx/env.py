@@ -32,7 +32,8 @@ def ramp_between(warm, target, ramp):
 class Env:
     def __init__(self, pool: dict, n: int = 4096, seed: int = 42, hz: int = 100, colliders: str = "isaac", slots: int = 96,
                  iterations: int = 20, ls_iterations: int = 30, ncon: int = 32, nccd: int = 32, njmax: int = 400, cfg: dict | None = None,
-                 friction: str = "static", cone: str = "elliptic", impratio: float = 20.0, inner: int = 1, soles: str = "mesh"):
+                 friction: str = "static", cone: str = "elliptic", impratio: float = 20.0, inner: int = 1, soles: str = "mesh",
+                 speed_cap: bool = False):
         self.cfg = cfg = cfg or config.load(hz)
         self.n, self.dec, self.dt = n, cfg["decimation"], cfg["sim"]["dt"]
         self.step_dt = self.dt * self.dec
@@ -44,6 +45,8 @@ class Env:
         m.opt.cone, m.opt.impratio = {"elliptic": mujoco.mjtCone.mjCONE_ELLIPTIC, "pyramidal": mujoco.mjtCone.mjCONE_PYRAMIDAL}[cone], impratio
         joints = [m.joint(j).name for j in range(1, m.njnt)]
         motors, stops = actuation.nominal(cfg, joints), shared.asset("h1_2_limits").load_stops()
+        # speed_cap: PhysX's joint speed limits (ankles 9, knees 14, hips 23 rad/s, ...), applied after each MuJoCo step
+        self.speed_cap = jp.asarray(motors["speed"], jp.float32) if speed_cap else None
         hard = np.array([stops[j] for j in joints])
         share = [next((f for p, f in cfg["soft_joint_pos_limit_factors"].items() if re.fullmatch(p, j)),
                       cfg["scene"]["robot"]["soft_joint_pos_limit_factor"]) for j in joints]
@@ -245,7 +248,11 @@ class Env:
             ctrl = jp.where(self.implicit, target, tau).at[:, h].set(spring)
             d, seen = d.replace(ctrl=ctrl, xfrc_applied=xfrc), []
             for _ in range(self.inner):
+                before = d.qpos
                 d = self.vstep(self.mx, d)
+                if self.speed_cap is not None:
+                    qpos, qvel = actuation.cap_speed(before, d.qpos, d.qvel, self.speed_cap, self.dt / self.inner)
+                    d = d.replace(qpos=qpos, qvel=qvel)
                 seen.append(self.contacts(d, n))
             foot, ground, pair = (sum(x) / self.inner for x in zip(*seen))
             feet.append(foot)

@@ -10,7 +10,7 @@ For the comparison with the Isaac-trained policies. Measured numbers are marked;
 | Ground friction | a static and a dynamic coefficient per collider | one, the static | a sliding foot is held more |
 | Friction between two links | the coefficients multiplied | the larger one | self-contacts only |
 | Gripper hinges | stiff drives (100 N m/rad) | locked | - |
-| Joint speed limits | PhysX: ankles 9, knees 14, hips 23 rad/s | none | rarely reached in trained walking |
+| Joint speed limits | PhysX, inside its solver: ankles and shoulder pitch/roll 9, knees 14, shoulder yaw and elbow 20, hips and torso 23, wrists 31.4 rad/s (read back from PhysX for all 27) | none by default; `speed_cap=True` (`train.py --speed_cap`) cuts a joint to its limit after each MuJoCo step, its angle integrated at the cut speed | trained walking in Isaac, 1.02 M samples per joint: the ankle pitches at the limit in 0.02 % of them, at most 4.5 % above it (9.40, in another recording), the knees never above. The cut is not in the contact solve and has no reaction on the other joints or the pelvis: momentum is not kept in a step that cuts, PhysX's joint impulse is meant to. Computed for 40 N m held on one ankle in free flight, 0.1 s: the shin turns at 3.6 rad/s, with a momentum-keeping joint impulse at 0.5; 100 N m on a knee: the thigh at 19.6 against 4.7 |
 | Contact forces read by the terms | normal force only | with friction | `feet_contact_forces`, self-contact threshold |
 | Pelvis free joint | no armature | 0.1, from the MJCF's default | yaw inertia +6 % |
 | Hip-roll spring torque | clipped at 10,000 N m | at 200 | sprung envs only |
