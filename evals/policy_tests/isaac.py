@@ -151,7 +151,7 @@ def write_robots(base) -> str:
         if not torch.allclose(got.cpu(), asked, rtol=1e-3, atol=1e-4):
             raise SystemExit(f"PhysX did not take the cases' {what}: off by {(got.cpu() - asked).abs().max():.3g}")
     shapes = {k: v for k, v in sorted(zip(names, counts)) if v}
-    return f"{sum(counts)} shapes on {len(shapes)} links: " + ", ".join(f"{k} {v}" for k, v in shapes.items())
+    return f"{sum(counts)} shapes on {len(shapes)} links (with the USD's disabled ones: 14 on the grippers): " + ", ".join(f"{k} {v}" for k, v in shapes.items())
 
 
 def write_sensors(base):
