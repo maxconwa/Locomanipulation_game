@@ -60,7 +60,8 @@ video() {
   step video_mujoco "$CPU_PY" -m evals.mujoco.get_video --legs "$CKPT" --arms "$CKPT" --elbows_out 0 --save_program \
     --out "$OUT/video_mujoco.mp4" || return
   step video_isaac "$ISAAC_PY" -m evals.isaac.get_video --legs "$CKPT" --arms same \
-    --program "$OUT/video_mujoco.program.json" --out "$OUT/video_isaac.mp4" env.colliders=full || return
+    --program "$OUT/video_mujoco.program.json" --out "$OUT/video_isaac.mp4" env.colliders=full \
+    env.scene.terrain.terrain_generator.sub_terrains.rough.height_per_difficulty=0.0 || return   # flat, as in MuJoCo
   step video "$CPU_PY" -m evals.policy_tests.side_by_side --mujoco "$OUT/video_mujoco.mp4" \
     --isaac "$OUT/video_isaac.mp4" --out "$OUT/video.mp4"
 }

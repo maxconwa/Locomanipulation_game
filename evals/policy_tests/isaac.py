@@ -177,6 +177,9 @@ def main(env_cfg, agent_cfg: dict):
     # each actor's reward share: 0.5, or the nearest its run trained with (evals/mujoco's default_reward_share)
     ranges = read_run_env(run_dir)["commands"]["reward_share"]
     E.pin_reward_share(env_cfg, {b: float(np.clip(0.5, *ranges[f"lambda_{b}_range"])) for b in ("legs", "arms")})
+    # flat ground for every policy, as in MuJoCo: a run's own ground may have bumps past the first row
+    rough = env_cfg.scene.terrain.terrain_generator.sub_terrains["rough"]
+    rough.height_at_0 = rough.height_per_difficulty = 0.0
     env_cfg.events.prepose.params["prob"] = 0.0
     env_cfg.events.wrist_contact.params["rate_per_min"] = 0.0   # the case's own pushes instead
     env_cfg.events.zz_case_start = EventTermCfg(func=start_state, mode="reset")
