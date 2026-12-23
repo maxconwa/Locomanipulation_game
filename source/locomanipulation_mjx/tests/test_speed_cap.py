@@ -44,18 +44,22 @@ def plant():
     mx, h = mjx.put_model(m, impl="warp", graph_mode=warp.JaxCallableGraphMode.NONE), m.opt.timestep
     step = jax.jit(jax.vmap(lambda d: mjx.step(mx, d)))
 
-    def run(torque, steps, capped, speed=0.0):
+    def run(torque, steps, capped, speed=0.0, brake=None):
         d = mjx.make_data(m, impl="warp", naconmax=16, naccdmax=16, njmax=64)
         qpos = np.r_[0, 0, 1.0, 1, 0, 0, 0, np.zeros(27)]
         qvel = np.r_[np.zeros(6), np.broadcast_to(speed, 27)]
         d = jax.vmap(lambda q, v, u: d.replace(qpos=q, qvel=v, ctrl=u))(*(jp.asarray(x, jp.float32)[None] for x in (qpos, qvel, torque)))
         out = [(np.asarray(d.qpos[0]), np.asarray(d.qvel[0]))]
-        for _ in range(steps):
+        run.cut = []  # (steps, 27)
+        for k in range(steps):
+            if k == brake:
+                d = d.replace(ctrl=-d.ctrl)
             before = d.qpos
             d = step(d)
             if capped:
-                q, v = actuation.cap_speed(before, d.qpos, d.qvel, jp.asarray(cap, jp.float32), h)
+                q, v, cut = actuation.cap_speed(before, d.qpos, d.qvel, jp.asarray(cap, jp.float32), h)
                 d = d.replace(qpos=q, qvel=v)
+                run.cut.append(np.asarray(cut[0]))
             out.append((np.asarray(d.qpos[0]), np.asarray(d.qvel[0])))
         return [np.stack(x) for x in zip(*out)]
     return m, names, cap, h, run
@@ -97,11 +101,34 @@ def test_below_the_limits_bit_for_bit(plant):
     assert all((x == y).all() for x, y in zip(a, b))
 
 
+@pytest.mark.parametrize("k", [1, 7])
+def test_held_at_the_limit_k_steps_is_a_run_of_k(plant, k):
+    m, names, cap, h, run = plant
+    i = names.index("left_ankle_pitch_joint")
+    speed, push = np.zeros(27), np.zeros(27)
+    speed[i], push[i] = cap[i], 40.0  # at the limit and pushed on for k steps, then braked: two steps, not yet at the limit the other way
+    _, v = run(push, k + 2, True, speed, brake=k)
+    assert (v[1:k + 1, 6 + i] == np.float32(cap[i])).all() and (v[k + 1:, 6 + i] < cap[i]).all()
+    cut = np.stack(run.cut)
+    assert cut[:, i].sum() == k and cut.sum() == k
+    assert int(actuation.longest_run(jp.asarray(cut[:, None]), jp.zeros((k + 2, 1), bool))) == k
+
+
+def test_longest_run_ends_with_a_gap_or_an_episode():
+    cut, over = np.zeros((12, 2, 3), bool), np.zeros((12, 2), bool)
+    run = lambda: int(actuation.longest_run(jp.asarray(cut), jp.asarray(over)))  # noqa: E731
+    assert run() == 0
+    cut[:4, 0, 0] = cut[5:11, 0, 0] = cut[4, 0, 1] = True  # 4, a gap (another joint's), 6
+    assert run() == 6
+    over[7, 0] = True  # the env's episode ends after its third step: 3 and 3, so the 4 is the longest
+    assert run() == 4
+
+
 def test_non_finite_stays_visible_and_the_pelvis_is_free():
     before, after = np.zeros((1, 9), np.float32), np.ones((1, 9), np.float32)
     v = np.array([[50.0, 0, 0, 0, 0, 99.0, np.nan, np.inf]], np.float32)
-    q, out = map(np.asarray, actuation.cap_speed(jp.asarray(before), jp.asarray(after), jp.asarray(v), jp.full(2, 9.0), 0.01))
-    assert np.array_equal(out, v, equal_nan=True) and (q == after).all()
+    q, out, cut = map(np.asarray, actuation.cap_speed(jp.asarray(before), jp.asarray(after), jp.asarray(v), jp.full(2, 9.0), 0.01))
+    assert np.array_equal(out, v, equal_nan=True) and (q == after).all() and not cut.any()
 
 
 @pytest.mark.skipif("LMG_GOAL_POOL" not in os.environ, reason="needs a goal pool (LMG_GOAL_POOL)")
@@ -116,6 +143,9 @@ def test_env_steps_within_the_limits():
     s["data"] = s["data"].replace(qvel=s["data"].qvel.at[:, jp.array(fast)].set(60.0))
     q0 = np.asarray(s["data"].qpos)[:, 7:]
     s, out = env.step(s, jp.zeros((2, 27)), jp.zeros((2, 27)))
+    share = {k: float(v) for k, v in out["log"]["speed_cap"].items()}
+    cut = np.asarray(out["log"]["cut"])
+    assert cut.shape == (2, 27) and cut[:, [i - 6 for i in fast]].all() and 0 < share["share_all"] < share["share_ankles"] <= 1
     assert not np.asarray(out["terminated"] | out["timeout"]).any() and np.isfinite(np.asarray(s["data"].qvel)).all()
     assert (np.abs(np.asarray(s["data"].qvel)[:, 6:]) <= cap).all()
     assert (np.abs(np.asarray(s["data"].qpos)[:, 7:] - q0) <= cap * env.step_dt + 1e-5).all()

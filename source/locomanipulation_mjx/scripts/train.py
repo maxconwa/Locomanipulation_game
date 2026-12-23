@@ -20,10 +20,11 @@ import torch
 import yaml
 from torch.utils.tensorboard import SummaryWriter
 
-from locomanipulation_mjx import config, ppo
+from locomanipulation_mjx import actuation, config, ppo
 from locomanipulation_mjx.env import AGENTS, FORCE_BINS, Env
 from locomanipulation_mjx.shared import REPO
 
+SPEED_CAP = "joint speed cut to Isaac's limits after each MuJoCo step (no reaction on the other joints)"
 ap = argparse.ArgumentParser()
 ap.add_argument("--name", required=True)
 ap.add_argument("--pool", required=True, type=Path, help="arm_goal_pool.pt of a run of the paper task")
@@ -36,7 +37,7 @@ ap.add_argument("--until", default=None, help="stop at this local time, 2026-12-
 ap.add_argument("--note", default="", help="what a reader of the run must know; goes into its README.md")
 ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")
 ap.add_argument("--soles", default="mesh", choices=["mesh", "points"], help="what the floor meets under the feet")
-ap.add_argument("--speed_cap", action="store_true", help="PhysX's joint speed limits (ankles 9, knees 14, hips 23 rad/s); without it none")
+ap.add_argument("--speed_cap", action="store_true", help=SPEED_CAP + ": ankles 9, knees 14, hips 23 rad/s; without it no limits")
 ap.add_argument("--grippers", default="mjcf", choices=["mjcf", "isaac"], help="whose gripper masses: the MJCF's, 0.51 kg a hand, or the ones Isaac trains with, 0.45")
 ap.add_argument("--resume", type=Path, default=None, help="continue from this run's checkpoints/agent_<step>.pt, in a new run folder: --steps stays the total. "
                 "Episodes, the tracking windows and the arm goals' counts start afresh")
@@ -77,7 +78,7 @@ git = lambda *c: subprocess.run(["git", "-C", str(REPO), *c], capture_output=Tru
 env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap, grippers=a.grippers)
 with open(run / "params/backend.txt", "a") as f:
     o = env.m.opt
-    f.write(f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, joint speed limits {'as PhysX' if a.speed_cap else 'none'}, gripper masses {a.grippers}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
+    f.write(f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, {SPEED_CAP if a.speed_cap else 'no joint speed limits'}, gripper masses {a.grippers}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
             f" impratio {o.impratio:g}, arm goal slots {env.goals.slots}\n")
 
 
@@ -129,6 +130,8 @@ def learn(s, roll, first, obs, lam, warm):
     away = jp.stack([~down[k:down.shape[0] - 10 + k] for k in range(1, 11)]).all(0)
     lifts = (down[:-10] & away).sum((0, 2)) / (away.shape[0] * cfg["sim"]["dt"] * cfg["decimation"])
     walk = {"steps_per_s": lifts.mean(), "robots_stepping": (lifts > 0).mean(), "air_share": (~down).mean(), "both_down": down.all(-1).mean()}
+    if "cut" in log:
+        log["speed_cap"] = {**log["speed_cap"], "longest_run": jp.full(rollout, actuation.longest_run(log.pop("cut"), (roll["terminated"] + roll["truncated"]) > 0))}
     s, learned = learner.update(s, {**{k: v for k, v in roll.items() if k != "log"}, "memory": first}, obs["critic"], lam, warm)
     counts, sums = log.pop("foot_force_counts").sum(0), {k: log.pop(k) for k in ("ended", "episode_s", "episode_return")}
     ended = jp.maximum(sums["ended"].sum(), 1)
@@ -207,6 +210,8 @@ for it in range(first_it, -(-steps // rollout)):
             put("Foot_force/term_share_of_positive", terms["feet_contact_forces"] / max(paid, 1e-9))
     for k, v in log["feet"].items():
         put(f"Feet/{k}", v)
+    for k, v in log.get("speed_cap", {}).items():
+        put(f"Speed_cap/{k}", v)
     for k, v in force.items():
         put(f"Foot_force/{k}", v)
     for k in ("fell", "timeout", "broken", "episode_s", "ended", "pos_error", "rot_error", "contacts", "waiting", "waiting_new", "level", "enabled", "ramp", "command_speed"):
