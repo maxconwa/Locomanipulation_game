@@ -1,0 +1,75 @@
+### <scratch>/replay.npz --robots 48 12:13:02
+336 windows of 500 ms, 335 without a reset; walking 73%; substeps 1, solref [0.02 1.  ], colliders isaac
+median gap after                        10 ms              50 ms             100 ms             250 ms             500 ms
+                               Isaac / nudged     Isaac / nudged     Isaac / nudged     Isaac / nudged     Isaac / nudged
+leg joints, deg                  0.57 /  0.18      0.826 /  0.25      0.703 /  0.24      0.712 /  0.23      0.871 /  0.27
+arm joints, deg                 0.037 /  0.16      0.129 /  0.12       0.19 / 0.094      0.267 / 0.068      0.287 / 0.061
+pelvis position, cm            0.0263 /0.0029       0.16 / 0.038      0.231 / 0.068       0.32 /  0.13      0.723 /  0.34
+pelvis height, cm              0.0232 /0.0018      0.159 / 0.031      0.221 / 0.055      0.115 / 0.038      0.151 / 0.047
+pelvis tilt, deg               0.0273 /0.0052      0.166 /  0.06      0.259 /  0.12      0.482 /  0.19      0.845 /  0.32
+pelvis speed, m/s              0.0271 /0.0031     0.0317 /0.0088     0.0258 / 0.011     0.0344 / 0.011     0.0385 / 0.017
+leg joint speed, rad/s           1.02 / 0.076      0.642 /  0.16      0.472 / 0.097      0.252 / 0.066      0.262 / 0.062
+leg torque, N m              5.51e-07 /  0.55       3.06 /     1       2.63 /  0.91       2.04 /   0.7       2.38 /   0.8
+joint speed rms over the windows, rad/s, Isaac / here (all, 335 windows): left_hip_yaw 0.59 / 0.59, left_hip_pitch 0.51 / 0.63, left_hip_roll 0.40 / 0.44, left_knee 1.42 / 1.47, left_ankle_pitch 1.24 / 2.02, left_ankle_roll 0.71 / 0.62, right_hip_yaw 0.69 / 0.70, right_hip_pitch 0.57 / 0.66, right_hip_roll 0.38 / 0.43, right_knee 1.42 / 1.44, right_ankle_pitch 1.24 / 1.71, right_ankle_roll 0.72 / 0.61, torso 0.34 / 0.33, left_shoulder_pitch 0.45 / 0.44, left_shoulder_roll 0.37 / 0.37, left_shoulder_yaw 0.45 / 0.42, left_elbow 0.46 / 0.45, left_wrist_roll 0.31 / 0.30, left_wrist_pitch 0.22 / 0.22, left_wrist_yaw 0.35 / 0.36, right_shoulder_pitch 0.41 / 0.41, right_shoulder_roll 0.39 / 0.39, right_shoulder_yaw 0.35 / 0.34, right_elbow 0.47 / 0.47, right_wrist_roll 0.34 / 0.31, right_wrist_pitch 0.20 / 0.23, right_wrist_yaw 0.32 / 0.33
+pelvis under 0.7 m at the end: Isaac 0.00%, here 0.00%, nudged 0.00%
+Isaac  foot force: total / weight 0.997, on the ground 71.4%, median while on 445 N, 95 / 99 / 99.9 % 716 / 793 / 976 N, over 900 N 0.19%, excess over 900 N per step 0.32 N, first contact step median 320 N
+here   foot force: total / weight 0.998, on the ground 71.9%, median while on 414 N, 95 / 99 / 99.9 % 799 / 1038 / 1340 N, over 900 N 2.04%, excess over 900 N per step 5.37 N, first contact step median 427 N
+feet's contact state the same: 10 ms 97.9%, 50 ms 97.3%, 100 ms 98.4%, 250 ms 96.9%, 500 ms 98.2% | first-step force correlation 0.891
+[guard] peak 1827 MB 12:13:59
+### <scratch>/replay.npz --robots 48 --inner 4 --soles points 12:13:59
+336 windows of 500 ms, 335 without a reset; walking 73%; substeps 1, solref [0.02 1.  ], colliders isaac
+median gap after                        10 ms              50 ms             100 ms             250 ms             500 ms
+                               Isaac / nudged     Isaac / nudged     Isaac / nudged     Isaac / nudged     Isaac / nudged
+leg joints, deg                 0.185 /  0.18      0.555 /  0.16      0.594 /  0.13      0.645 /  0.12      0.745 /  0.11
+arm joints, deg                0.0278 /  0.16      0.107 /  0.11      0.176 / 0.071      0.231 / 0.036      0.268 /  0.02
+pelvis position, cm           0.00776 /0.0038     0.0335 / 0.015     0.0781 / 0.028      0.228 /  0.06      0.566 /  0.18
+pelvis height, cm             0.00502 /0.0029     0.0185 /0.0097     0.0309 / 0.012      0.057 / 0.015     0.0913 / 0.018
+pelvis tilt, deg               0.0139 /0.0048     0.0636 / 0.027      0.116 / 0.051       0.31 /   0.1      0.731 /   0.2
+pelvis speed, m/s             0.00797 /0.0045     0.0103 /0.0042     0.0121 /0.0035     0.0192 / 0.004      0.025 /0.0083
+leg joint speed, rad/s          0.365 /   0.2      0.219 / 0.045      0.231 / 0.017      0.229 /0.0083      0.213 /0.0081
+leg torque, N m              5.51e-07 /  0.55      0.829 /   0.4      0.973 /  0.35       1.31 /  0.31       1.56 /  0.26
+joint speed rms over the windows, rad/s, Isaac / here (all, 335 windows): left_hip_yaw 0.59 / 0.58, left_hip_pitch 0.51 / 0.56, left_hip_roll 0.40 / 0.43, left_knee 1.42 / 1.49, left_ankle_pitch 1.24 / 1.35, left_ankle_roll 0.71 / 0.39, right_hip_yaw 0.69 / 0.71, right_hip_pitch 0.57 / 0.61, right_hip_roll 0.38 / 0.40, right_knee 1.42 / 1.49, right_ankle_pitch 1.24 / 1.30, right_ankle_roll 0.72 / 0.33, torso 0.34 / 0.34, left_shoulder_pitch 0.45 / 0.44, left_shoulder_roll 0.37 / 0.38, left_shoulder_yaw 0.45 / 0.42, left_elbow 0.46 / 0.46, left_wrist_roll 0.31 / 0.28, left_wrist_pitch 0.22 / 0.22, left_wrist_yaw 0.35 / 0.36, right_shoulder_pitch 0.41 / 0.40, right_shoulder_roll 0.39 / 0.39, right_shoulder_yaw 0.35 / 0.34, right_elbow 0.47 / 0.47, right_wrist_roll 0.34 / 0.30, right_wrist_pitch 0.20 / 0.21, right_wrist_yaw 0.32 / 0.33
+pelvis under 0.7 m at the end: Isaac 0.00%, here 0.00%, nudged 0.00%
+Isaac  foot force: total / weight 0.997, on the ground 71.4%, median while on 445 N, 95 / 99 / 99.9 % 716 / 793 / 976 N, over 900 N 0.19%, excess over 900 N per step 0.32 N, first contact step median 320 N
+here   foot force: total / weight 0.999, on the ground 71.8%, median while on 446 N, 95 / 99 / 99.9 % 723 / 805 / 949 N, over 900 N 0.16%, excess over 900 N per step 0.22 N, first contact step median 213 N
+feet's contact state the same: 10 ms 98.5%, 50 ms 97.9%, 100 ms 98.7%, 250 ms 98.5%, 500 ms 98.4% | first-step force correlation 0.989
+[guard] peak 1871 MB 12:15:57
+### <main checkout>/logs/notes/2026-12-22_reference/noise.npz --robots 64 --window 30 12:15:57
+832 windows of 300 ms, 694 without a reset; walking 64%; substeps 1, solref [0.02 1.  ], colliders isaac
+median gap after                        10 ms              50 ms             100 ms             250 ms             300 ms
+                               Isaac / nudged     Isaac / nudged     Isaac / nudged     Isaac / nudged     Isaac / nudged
+leg joints, deg                 0.611 /   0.2      0.921 /  0.37      0.919 /  0.39       1.02 /  0.48      0.996 /  0.47
+arm joints, deg                0.0571 /  0.15      0.211 /  0.11      0.306 / 0.094      0.444 /  0.11      0.421 /   0.1
+pelvis position, cm             0.025 /0.0041      0.162 / 0.051      0.339 /   0.1      0.528 /  0.23      0.596 /  0.28
+pelvis height, cm              0.0192 /0.0022      0.147 / 0.039      0.311 / 0.077      0.308 / 0.096      0.298 /   0.1
+pelvis tilt, deg               0.0276 /0.0077      0.173 / 0.077      0.355 /  0.16      0.848 /  0.36          1 /   0.4
+pelvis speed, m/s              0.0285 /0.0045     0.0492 / 0.016     0.0417 / 0.018      0.045 / 0.025     0.0447 / 0.027
+leg joint speed, rad/s           1.13 /  0.14          1 /  0.28       1.02 /  0.26      0.807 /  0.22      0.744 /  0.18
+leg torque, N m               5.7e-07 /  0.56       4.87 /   1.5       4.58 /     2       4.11 /   1.6       3.95 /   1.5
+joint speed rms over the windows, rad/s, Isaac / here (still, 355 windows): left_hip_yaw 0.11 / 0.11, left_hip_pitch 0.23 / 0.31, left_hip_roll 0.12 / 0.12, left_knee 0.40 / 0.50, left_ankle_pitch 0.55 / 1.53, left_ankle_roll 0.47 / 0.44, right_hip_yaw 0.10 / 0.10, right_hip_pitch 0.22 / 0.28, right_hip_roll 0.11 / 0.11, right_knee 0.40 / 0.47, right_ankle_pitch 0.51 / 0.99, right_ankle_roll 0.42 / 0.41, torso 0.07 / 0.06, left_shoulder_pitch 0.85 / 0.83, left_shoulder_roll 0.99 / 0.99, left_shoulder_yaw 0.77 / 0.74, left_elbow 0.70 / 0.69, left_wrist_roll 1.15 / 1.09, left_wrist_pitch 0.28 / 0.29, left_wrist_yaw 0.56 / 0.56, right_shoulder_pitch 0.96 / 0.95, right_shoulder_roll 0.94 / 0.93, right_shoulder_yaw 0.78 / 0.74, right_elbow 0.74 / 0.74, right_wrist_roll 1.14 / 1.10, right_wrist_pitch 0.30 / 0.30, right_wrist_yaw 0.57 / 0.56
+joint speed rms over the windows, rad/s, Isaac / here (noise, 339 windows): left_hip_yaw 5.34 / 4.80, left_hip_pitch 1.72 / 1.90, left_hip_roll 1.11 / 1.12, left_knee 2.96 / 3.34, left_ankle_pitch 1.71 / 3.54, left_ankle_roll 1.72 / 1.94, right_hip_yaw 5.61 / 5.10, right_hip_pitch 1.66 / 1.85, right_hip_roll 1.16 / 1.17, right_knee 2.79 / 3.27, right_ankle_pitch 1.69 / 3.44, right_ankle_roll 1.92 / 2.26, torso 2.41 / 1.72, left_shoulder_pitch 1.08 / 1.05, left_shoulder_roll 1.08 / 1.06, left_shoulder_yaw 1.00 / 0.94, left_elbow 0.95 / 0.92, left_wrist_roll 1.20 / 1.16, left_wrist_pitch 0.59 / 0.60, left_wrist_yaw 0.73 / 0.73, right_shoulder_pitch 1.13 / 1.09, right_shoulder_roll 1.01 / 0.99, right_shoulder_yaw 0.91 / 0.87, right_elbow 0.94 / 0.92, right_wrist_roll 1.15 / 1.10, right_wrist_pitch 0.55 / 0.57, right_wrist_yaw 0.69 / 0.69
+pelvis under 0.7 m at the end: Isaac 2.59%, here 2.74%, nudged 2.88%
+Isaac  foot force: total / weight 0.951, on the ground 90.8%, median while on 321 N, 95 / 99 / 99.9 % 810 / 1192 / 1507 N, over 900 N 3.26%, excess over 900 N per step 13.81 N, first contact step median 196 N
+here   foot force: total / weight 0.957, on the ground 90.3%, median while on 328 N, 95 / 99 / 99.9 % 791 / 1143 / 1506 N, over 900 N 2.88%, excess over 900 N per step 11.24 N, first contact step median 365 N
+feet's contact state the same: 10 ms 86.4%, 50 ms 86.8%, 100 ms 91.1%, 250 ms 88.9%, 300 ms 87.9% | first-step force correlation 0.731
+[guard] peak 1929 MB 12:16:54
+### <main checkout>/logs/notes/2026-12-22_reference/noise.npz --robots 64 --window 30 --inner 4 --soles points 12:16:54
+832 windows of 300 ms, 694 without a reset; walking 64%; substeps 1, solref [0.02 1.  ], colliders isaac
+median gap after                        10 ms              50 ms             100 ms             250 ms             300 ms
+                               Isaac / nudged     Isaac / nudged     Isaac / nudged     Isaac / nudged     Isaac / nudged
+leg joints, deg                 0.352 /  0.17      0.748 /  0.21      0.814 /   0.2      0.881 /  0.21      0.904 /  0.22
+arm joints, deg                0.0467 /  0.16      0.175 /   0.1      0.269 / 0.071      0.352 / 0.052      0.339 / 0.048
+pelvis position, cm            0.0233 /0.0033     0.0729 / 0.021      0.129 / 0.037      0.354 / 0.089      0.462 /  0.12
+pelvis height, cm             0.00865 /0.0022     0.0342 / 0.013     0.0614 / 0.021      0.114 / 0.033      0.133 / 0.042
+pelvis tilt, deg               0.0275 /0.0052      0.103 / 0.043       0.21 / 0.086      0.484 /  0.19      0.563 /  0.22
+pelvis speed, m/s             0.00918 /0.0043     0.0194 / 0.006     0.0242 /0.0055     0.0289 /0.0081     0.0317 /0.0095
+leg joint speed, rad/s          0.406 /  0.21      0.598 / 0.073      0.475 / 0.041      0.394 / 0.033      0.408 / 0.047
+leg torque, N m               5.7e-07 /  0.56       2.85 /  0.58       2.74 /  0.58       2.49 /   0.6       2.46 /  0.59
+joint speed rms over the windows, rad/s, Isaac / here (still, 355 windows): left_hip_yaw 0.11 / 0.07, left_hip_pitch 0.23 / 0.25, left_hip_roll 0.12 / 0.11, left_knee 0.40 / 0.43, left_ankle_pitch 0.55 / 0.54, left_ankle_roll 0.47 / 0.31, right_hip_yaw 0.10 / 0.08, right_hip_pitch 0.22 / 0.25, right_hip_roll 0.11 / 0.10, right_knee 0.40 / 0.43, right_ankle_pitch 0.51 / 0.51, right_ankle_roll 0.42 / 0.29, torso 0.07 / 0.06, left_shoulder_pitch 0.85 / 0.84, left_shoulder_roll 0.99 / 0.99, left_shoulder_yaw 0.77 / 0.74, left_elbow 0.70 / 0.69, left_wrist_roll 1.15 / 1.05, left_wrist_pitch 0.28 / 0.29, left_wrist_yaw 0.56 / 0.56, right_shoulder_pitch 0.96 / 0.95, right_shoulder_roll 0.94 / 0.93, right_shoulder_yaw 0.78 / 0.74, right_elbow 0.74 / 0.74, right_wrist_roll 1.14 / 1.07, right_wrist_pitch 0.30 / 0.30, right_wrist_yaw 0.57 / 0.56
+joint speed rms over the windows, rad/s, Isaac / here (noise, 339 windows): left_hip_yaw 5.34 / 4.67, left_hip_pitch 1.72 / 1.88, left_hip_roll 1.11 / 1.14, left_knee 2.96 / 3.29, left_ankle_pitch 1.71 / 1.95, left_ankle_roll 1.72 / 1.55, right_hip_yaw 5.61 / 4.86, right_hip_pitch 1.66 / 1.82, right_hip_roll 1.16 / 1.19, right_knee 2.79 / 3.15, right_ankle_pitch 1.69 / 1.92, right_ankle_roll 1.92 / 1.74, torso 2.41 / 1.78, left_shoulder_pitch 1.08 / 1.08, left_shoulder_roll 1.08 / 1.09, left_shoulder_yaw 1.00 / 0.96, left_elbow 0.95 / 0.97, left_wrist_roll 1.20 / 1.12, left_wrist_pitch 0.59 / 0.64, left_wrist_yaw 0.73 / 0.74, right_shoulder_pitch 1.13 / 1.13, right_shoulder_roll 1.01 / 1.01, right_shoulder_yaw 0.91 / 0.90, right_elbow 0.94 / 0.97, right_wrist_roll 1.15 / 1.07, right_wrist_pitch 0.55 / 0.61, right_wrist_yaw 0.69 / 0.70
+pelvis under 0.7 m at the end: Isaac 2.59%, here 2.59%, nudged 2.45%
+Isaac  foot force: total / weight 0.951, on the ground 90.8%, median while on 321 N, 95 / 99 / 99.9 % 810 / 1192 / 1507 N, over 900 N 3.26%, excess over 900 N per step 13.81 N, first contact step median 196 N
+here   foot force: total / weight 0.950, on the ground 91.8%, median while on 320 N, 95 / 99 / 99.9 % 804 / 1173 / 1502 N, over 900 N 3.14%, excess over 900 N per step 12.81 N, first contact step median 231 N
+feet's contact state the same: 10 ms 94.5%, 50 ms 90.2%, 100 ms 92.3%, 250 ms 92.1%, 300 ms 91.1% | first-step force correlation 0.932
+[guard] peak 1957 MB 12:19:41
+### end 12:19:41

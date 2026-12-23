@@ -38,7 +38,7 @@ def _stub_isaac():
 
     for mname, attrs in (
         ("isaaclab", {}),
-        ("isaaclab.sim", {"UsdFileCfg": _Cfg, "PreviewSurfaceCfg": _Cfg,
+        ("isaaclab.sim", {"clone": lambda f: f, "UsdFileCfg": _Cfg, "PreviewSurfaceCfg": _Cfg,
                           "RigidBodyPropertiesCfg": _Cfg, "ArticulationRootPropertiesCfg": _Cfg}),
         ("isaaclab.actuators", {"IdealPDActuator": type("IdealPDActuator", (), {}),
                                 "IdealPDActuatorCfg": _Cfg, "ImplicitActuatorCfg": _Cfg}),
@@ -84,6 +84,7 @@ def test_integrate_rotors_matches_eager():
     hd = _load("locomanipulation_game.assets.h1_2_dynamics", PKG / "assets" / "h1_2_dynamics.py")
     lmg = types.ModuleType("locomanipulation_game")
     assets = types.ModuleType("locomanipulation_game.assets")
+    assets.__path__ = [str(PKG / "assets")]
     assets.h1_2_dynamics = hd
     sys.modules["locomanipulation_game"] = lmg
     sys.modules["locomanipulation_game.assets"] = assets
@@ -146,6 +147,7 @@ def test_golem_estop_step_matches_eager():
     hl = _load("locomanipulation_game.assets.h1_2_limits", PKG / "assets" / "h1_2_limits.py")
     lmg = types.ModuleType("locomanipulation_game")
     assets = types.ModuleType("locomanipulation_game.assets")
+    assets.__path__ = [str(PKG / "assets")]
     assets.h1_2_limits = hl
     sys.modules["locomanipulation_game"] = lmg
     sys.modules["locomanipulation_game.assets"] = assets
