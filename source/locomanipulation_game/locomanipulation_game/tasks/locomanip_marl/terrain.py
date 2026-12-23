@@ -4,8 +4,8 @@ number per env).
 
 TerrainImporter keeps no copy of the generated mesh, so KeptMeshTerrainImporter (scene_cfg.py's terrain class) holds
 it until the first ground_height call, which ray-casts it once on a MAP_RESOLUTION grid; afterwards a lookup is a
-bilinear read of that grid at the pelvis. Row 0, where every env starts and stays, is flat: the map reads its height
-exactly. On rough rows it is the height under the pelvis, where the scan averaged a 1.6 x 1.0 m patch.
+bilinear read of that grid at the pelvis. Row 0, where every env starts, is flat: the map reads its height exactly. On
+the rough rows a robot may walk onto it is the height under the pelvis, where the scan averaged a 1.6 x 1.0 m patch.
 """
 
 from __future__ import annotations

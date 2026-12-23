@@ -45,7 +45,8 @@ class RoughByDifficultyCfg(HfRandomUniformTerrainCfg):
     step_per_difficulty: float = 0.005
 
 
-# Rows by difficulty: flat (row 0) to bumps of about +-5 cm (row 9). Every env starts and stays on row 0.
+# Rows by difficulty: flat (row 0) to bumps of about +-5 cm (row 9). Every env starts on row 0, 8 m wide,
+# and may walk off it onto the next rows' bumps or the flat border.
 TERRAINS_ROUGH_CFG = TerrainGeneratorCfg(
     num_rows=10,
     num_cols=20,
@@ -68,7 +69,7 @@ class TerrainSceneCfg(InteractiveSceneCfg):
         prim_path="/World/ground",
         terrain_type="generator",
         terrain_generator=TERRAINS_ROUGH_CFG,
-        # every env starts and stays on row 0, the flat one (nothing moves them: no terrain curriculum)
+        # every env starts on row 0, the flat one, at every reset (no terrain curriculum); it may walk off it
         max_init_terrain_level=0,
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
