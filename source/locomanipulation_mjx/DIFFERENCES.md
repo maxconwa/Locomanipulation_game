@@ -21,6 +21,10 @@ For the comparison with the Isaac-trained policies. Measured numbers are marked;
 | Head camera, IMU, lidar, logo | 0.01 kg each | massless | 0.04 kg |
 | Self-contacts | PhysX | MuJoCo, same 26 colliders, hulls cut to 64 vertices | measured on 4096 poses: same verdict in 99.2 %; more pairs and larger forces per contact |
 
+**What stickslip is not checked against.** PhysX's rule (static until a foot slips, then dynamic) is from memory, and no Isaac recording has two different coefficients.
+By that rule, over loaded feet whose coefficients differ and with the port's 50k walking policy: stickslip has the right one 79 % of the time, is too strong 5 % and too weak
+16 %; static always is right 60 % and too strong 40 % (48 robots, CPU).
+
 **`friction="stickslip"`.** The verdict comes from the last MuJoCo step, so a foot that starts to slide, or lands sliding, has one step of the static
 coefficient. Measured on a sliding block of 34 kg shoved at 0.5-1 m/s (CPU, `tests/test_friction.py`), friction from the stopping distance over the dynamic coefficient: already sliding 1.00-1.02 with
 `inner=4`, 1.02-1.11 with `inner=1`; holding when shoved 1.09-1.16 and 1.5-1.9: with `inner=1` most of the static's excess stays. PhysX decides within the step, and also catches a slow
