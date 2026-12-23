@@ -146,7 +146,9 @@ for agent in agents:
 POOL_NPZ = "arm_goal_pool.npz"
 arm_cmd = env_cfg["commands"]["arm_targets"]
 pool_file = arm_cmd.get("pool_file")
-pool_path = os.path.join(run_dir, pool_file) if pool_file else None
+# the copy in the run's folder first (run_files.goal_pool_path): a run may name its pool by a path of another computer
+pool_path = next((p for p in (os.path.join(run_dir, os.path.basename(pool_file)), os.path.join(run_dir, pool_file))
+                  if os.path.isfile(p)), None) if pool_file else None
 deploy_settings = read_deploy_settings(Path(run_dir))
 if pool_path and os.path.isfile(pool_path):
     pool = torch.load(pool_path, map_location="cpu", weights_only=False)

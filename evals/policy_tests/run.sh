@@ -9,7 +9,7 @@
 #     score    the table: result_on.md (its marks decide) and result_off.md (shown only), from what has been recorded
 #     all      each of them, in that order; a failed step does not stop the next
 #
-# WORKERS=4 (MuJoCo processes), CPU_PY and ISAAC_PY (the two pythons), CASES (another case file), OUT (another folder).
+# WORKERS=4 (MuJoCo processes), CORRECTIONS="on off" (or one of them), CPU_PY and ISAAC_PY (the two pythons), CASES (another case file), OUT (another folder).
 # Results: logs/evals/<run>/policy_tests/<N>/. A recording that exists is kept: delete it to run it again. Exits 1 when a
 # step failed or a mark is missed or not set.
 set -uo pipefail
@@ -24,6 +24,7 @@ CONDA=$([ -d "$HOME/miniconda3" ] && echo "$HOME/miniconda3" || echo "$HOME/anac
 CPU_PY=${CPU_PY:-$CONDA/bin/python}
 ISAAC_PY=${ISAAC_PY:-$CONDA/envs/env_isaaclab/bin/python}
 WORKERS=${WORKERS:-4}
+CORRECTIONS=${CORRECTIONS:-on off}
 export CL_ASSETS_DIR=${CL_ASSETS_DIR:-$PWD/third_party/CL_Assets}
 export PYTHONPATH=$PWD/source/locomanipulation_game OMP_NUM_THREADS=1
 mkdir -p "$OUT"
@@ -44,13 +45,13 @@ export_for(sys.argv[1], Path(sys.argv[2]))" "$CKPT" "$OUT"; }
 deploy() { step deploy "$CPU_PY" -m evals.deploy.gate --checkpoint "$CKPT" --only parity,stress --workers "$WORKERS" --out "$OUT/gate"; }
 mujoco() {
   step export export_dir || return
-  for c in on off; do
+  for c in $CORRECTIONS; do
     [ -f "$OUT/mujoco_$c.npz" ] || step "mujoco_$c" "$CPU_PY" -m evals.policy_tests.mujoco --cases "$CASES" \
       --export "$OUT/export_$STEP" --out "$OUT/mujoco_$c.npz" --correction $c --workers "$WORKERS"
   done
 }
 isaac() {
-  for c in on off; do
+  for c in $CORRECTIONS; do
     [ -f "$OUT/isaac_$c.npz" ] || step "isaac_$c" "$ISAAC_PY" -m evals.policy_tests.isaac --cases "$CASES" \
       --checkpoint "$CKPT" --out "$OUT/isaac_$c.npz" --correction $c
   done
@@ -65,7 +66,7 @@ video() {
 }
 score() {
   local c s got
-  for c in on off; do
+  for c in $CORRECTIONS; do
     got=()
     for s in mujoco isaac; do
       if [ -f "$OUT/${s}_$c.npz" ]; then got+=("$OUT/${s}_$c.npz"); else

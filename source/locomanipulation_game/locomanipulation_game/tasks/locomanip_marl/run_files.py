@@ -96,6 +96,7 @@ def evaluation_cfgs(env_cfg, agent_cfg: dict, checkpoint: str, run_dir: str):
     checkpoint, nothing logged or saved."""
     env_cfg.log_dir = run_dir
     env_cfg.training = False
+    run_goal_pool(env_cfg, run_dir)
     run_physics_rate(env_cfg, run_dir)
     run_colliders(env_cfg, run_dir)
     run_imu(env_cfg, run_dir)
@@ -129,6 +130,21 @@ def read_run_env(run_dir: str) -> dict | None:
     Loader.add_multi_constructor("tag:yaml.org,2002:python/", any_tag)
     Loader.add_multi_constructor("!", any_tag)
     return yaml.load(open(path).read(), Loader=Loader) or {}
+
+
+def goal_pool_path(run_dir: str, pool_file: str) -> str:
+    """The file of a run's arm goal pool: the copy in its folder, also for a run that named the pool by an absolute path
+    of the computer it trained on; without a copy, the path it names."""
+    own = os.path.join(run_dir, os.path.basename(pool_file))
+    return own if os.path.isfile(own) else os.path.join(run_dir, pool_file)
+
+
+def run_goal_pool(env_cfg, run_dir: str) -> None:
+    """Point env_cfg at the run's own goal pool (goal_pool_path). Another pool_file than the run's own stays."""
+    arms = getattr(getattr(env_cfg, "commands", None), "arm_targets", None)
+    saved = (((read_run_env(run_dir) or {}).get("commands") or {}).get("arm_targets") or {}).get("pool_file")
+    if saved and getattr(arms, "pool_file", None) == saved:
+        arms.pool_file = goal_pool_path(run_dir, saved)
 
 
 def run_physics_rate(env_cfg, run_dir: str) -> None:

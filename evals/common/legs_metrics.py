@@ -104,7 +104,7 @@ def command_tracking(cmds, vels, masks, stride_samples: int = REPORT_STRIDE) -> 
     m = np.concatenate(masks) if len(masks) else np.zeros(0, bool)
     if m.sum() == 0:
         return {"lin_err_mean": nan, "ang_err_mean": nan, "lin_err_p95": nan, "ang_err_p95": nan, "seconds": 0.0,
-                "cos_mean": nan, "turn_sense": nan}
+                "cos_mean": nan, "cos_seconds": 0.0, "turn_sense": nan}
     c = np.concatenate([uniform_filter1d(np.asarray(x, float), stride_samples, axis=0) for x in cmds])[m]
     v = np.concatenate([uniform_filter1d(np.asarray(x, float), stride_samples, axis=0) for x in vels])[m]
     e = v - c
@@ -115,7 +115,7 @@ def command_tracking(cmds, vels, masks, stride_samples: int = REPORT_STRIDE) -> 
     return {"lin_err_mean": float(lin.mean()), "ang_err_mean": float(ang.mean()),
             "lin_err_p95": float(np.percentile(lin, 95)), "ang_err_p95": float(np.percentile(ang, 95)),
             "seconds": float(m.sum() * DT),
-            "cos_mean": float(cos.mean()) if walk.any() else nan,
+            "cos_mean": float(cos.mean()) if walk.any() else nan, "cos_seconds": float(walk.sum() * DT),
             "turn_sense": float((np.sign(v[turn, 2]) == np.sign(c[turn, 2])).mean()) if turn.any() else nan}
 
 

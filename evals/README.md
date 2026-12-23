@@ -39,6 +39,8 @@ a checkpoint (`CASES=... OUT=...`), never reported as a result. Not the same in 
 looks at the safety limits more often), an IMU lag under half of Isaac's physics step is none there, the start heights and velocities
 differ slightly, and the sensor noise of each step is drawn by each simulator. The video is one program in both, side by side: MuJoCo's goals, commands
 and rope release replayed in Isaac (whose robot is one of training's draws, MuJoCo's the nominal one), refused when the two traces differ. Results: `logs/evals/<run>/policy_tests/<N>/`.
+`policy_tests/pick.py` picks a run's checkpoint from its results on `cases_selection.npz` (the rules: `docs/isaac_jax_parity.md`), and
+`policy_tests/compare.py` gives the differences between two policies on the same cases with their 95 % ranges.
 
 ## Tasks
 

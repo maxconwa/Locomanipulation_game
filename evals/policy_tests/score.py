@@ -92,6 +92,8 @@ def score(rec: dict, c: dict) -> dict:
             vel.append(rec["vel"][i, a:b])
             mask.append(np.arange(a, b) >= c["on"][i] + int(skip / K.DT))
         return lm.command_tracking(cmd, vel, mask, int(round(STRIDE_S / K.DT)))
+    # per case, for compare.py: what each judged number is made of
+    each = {"fell": fell.tolist(), "tripped": trips.tolist(), "walk": [tracking([i]) for i in test("walk")]}
     for name in ("walk", "reach_walk"):
         t, late = tracking(test(name)), tracking(test(name), SKIP_S)
         speed = np.linalg.norm(c["command"][test(name), :2], axis=1)
@@ -111,8 +113,9 @@ def score(rec: dict, c: dict) -> dict:
             run = np.convolve(inside, np.ones(held, int), "valid").max() if len(inside) >= held else 0
             reached.append(run >= held and not fell[i])
             ends.append(np.full(2, np.inf) if fell[i] else pos[i, e - int(END_S / K.DT):e].mean(0) * 1000)
-            during.append(np.full(2, np.inf) if fell[i] else np.median(pos[i, g + int(ARRIVE_S / K.DT):e], axis=0) * 1000)
+            during.append((np.full(2, np.inf) if fell[i] else np.median(pos[i, g + int(ARRIVE_S / K.DT):e], axis=0) * 1000).tolist())
         reached, ends, low = np.array(reached), np.array(ends), c["goal_drop"][which] > 1e-6
+        each[name] = {"reached": reached.tolist(), "end": ends.tolist(), "during": during}
         share = lambda m: float(reached[m].mean()) if m.any() else float("nan")  # noqa: E731
         out.setdefault(name, {}).update(
             reached=float(reached.mean()), reached_needs_legs=share(low), reached_standing_height=share(~low),
@@ -146,6 +149,8 @@ def score(rec: dict, c: dict) -> dict:
                     "miss_p95_up_to_35cm": order(miss[walks], 0.95),
                     "travelled_over_asked": {d: float(np.nanmedian(along[way == k])) for k, d in enumerate(names)
                                              if "turn" not in d and np.isfinite(along[way == k]).any()}}
+    each["moves"] = miss.tolist()
+    out["each"] = each
     judged = {}
     for key, mark in MARKS.items():
         v = out
