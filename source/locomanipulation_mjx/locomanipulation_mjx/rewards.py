@@ -100,6 +100,8 @@ class State:
     legs_target: Any         # (N, 12) the legs' bounded targets
     residual: Any            # (N, 15) the arms' integrated residual
     accel_scale: Any         # the ramp after the warm start, 0 -> 1
+    change: Any = 0.0        # short_moves.py: how far its rewards are in, 0 -> 1
+    target_error: Any = None  # (N, 5) short_moves.py: velocity.VelocityCommand.target_error's
 
 
 def match(names, among):
@@ -193,14 +195,29 @@ def joint_pos_limits(s, L, asset_cfg):
 
 # ---------------------------------------------------------------- velocity, posture and the gait clock
 
-@term(memory=cycle_memory(lambda p: 2 if p["component"] == "lin_xy" else 1))
-def track_velocity_cycle_exp(s, L, m, command_name, component):
+def _track_memory(L, p):
+    size = 2 if p["component"] == "lin_xy" else 1
+    return {"samples": np.zeros((L.window, size * (2 if "still" in p else 1))), "count": np.zeros(())}
+
+
+@term(memory=_track_memory)
+def track_velocity_cycle_exp(s, L, m, command_name, component, still=None):
+    """still (short_moves.py; not main's): min_speed, floor. From that commanded speed on, what standing still would earn is
+    taken off and the rest scaled so that the exact speed earns 1 as before, the divisor at least `floor`. There the command
+    is its own mean over the cycle, as the speed is: with its value now an exact short move would not earn 1."""
     if component == "lin_xy":
         v, c, std = s.root_vel_b[:, :2], s.command[:, :2], s.lin_vel_std
     else:
         v, c, std = s.root_omega_b[:, 2:3], s.command[:, 2:3], s.ang_vel_std
-    mean, m = cycle_push(m, v)
-    return jp.exp(-sq(c - mean).sum(1) / std**2), m
+    if still is None:
+        mean, m = cycle_push(m, v)
+        return jp.exp(-sq(c - mean).sum(1) / std**2), m
+    both, m = cycle_push(m, jp.concatenate([v, c], 1))
+    mean, asked = jp.split(both, 2, 1)
+    old = jp.exp(-sq(c - mean).sum(1) / std**2)
+    k, k0 = jp.exp(-sq(asked - mean).sum(1) / std**2), jp.exp(-sq(asked).sum(1) / std**2)
+    new = jp.where(jp.linalg.norm(asked, axis=1) >= still["min_speed"], (k - k0) / jp.maximum(1.0 - k0, still["floor"]), old)
+    return old + s.change * (new - old), m
 
 
 @term
@@ -210,9 +227,13 @@ def pose_target_exp(s, L, command_name, pos_std, yaw_std):
 
 
 @term
-def pose_target_linear(s, L, command_name, pos_cap, yaw_cap, yaw_scale):
+def pose_target_linear(s, L, command_name, pos_cap, yaw_cap, yaw_scale, far=None):
+    """far (short_moves.py; not main's): gain, pos_cap: the term's strength and reach once s.change is 1."""
     dist, yaw, active = s.pose_error
-    return (jp.minimum(dist, pos_cap) + yaw_scale * jp.minimum(yaw, yaw_cap)) * active
+    out = jp.minimum(dist, pos_cap) + yaw_scale * jp.minimum(yaw, yaw_cap)
+    if far is not None:
+        out = out + s.change * (far["gain"] * (jp.minimum(dist, far["pos_cap"]) + yaw_scale * jp.minimum(yaw, yaw_cap)) - out)
+    return out * active
 
 
 @term
