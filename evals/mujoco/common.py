@@ -178,6 +178,7 @@ def read_deploy_settings(run_dir: Path) -> dict:
         # the legs' distance to their target (evals/common/target_odometry.py): what it was trained with
         **({"target_odometry": {k: env["short_moves"][k] for k in ("odometry", "distance")}}
            if (env.get("short_moves") or {}).get("odometry") else {}),
+        **({"target": env["target"]} if env.get("target") else {}),  # legs that walk to targets (evals/common/target_walk.py)
         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
                                   if isinstance(term, dict) and "func" in term] for agent in actors},
     }

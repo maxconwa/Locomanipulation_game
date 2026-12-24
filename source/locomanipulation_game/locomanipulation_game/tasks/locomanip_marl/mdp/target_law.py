@@ -50,16 +50,18 @@ def turn_wanted(way, left, xp=np):
     return wrap(way[:, 2] + far * wrap(xp.arctan2(way[:, 1], way[:, 0]) - way[:, 2], xp), xp), far
 
 
-def wanted(way, left, on, limits, xp=np, band=1.0):
-    """band: training's (N, 2), how many times wider "arrived" is taken early on, position and heading; 1 everywhere else. -> the speed wanted (N, 3: forward, left, turning) before the limits on its change, and the new `on`."""
+def wanted(way, left, on, limits, xp=np, band=1.0, gain=1.0, slowest=1.0):
+    """band: training's (N, 2), how many times wider "arrived" is taken early on, position and heading; 1 everywhere else.
+    gain, slowest: factors on GAINs and SLOWESTs, for driving a policy trained on velocity commands. -> the speed wanted (N, 3: forward, left, turning) before the limits on its change, and the new `on`."""
     d, (b, b_turn) = _length(way[:, :2], xp), (band, band) if isinstance(band, float) else (band[:, 0], band[:, 1])
     turn, far = turn_wanted(way, left, xp)
     b_turn = 1.0 + (b_turn - 1.0) * (1.0 - far)  # on the way there it faces the way as always
     go = xp.where(on[:, 0], d > b * STOP, d > b * START) | (left > 0.0)
     rot = xp.where(on[:, 1], xp.abs(turn) > b_turn * STOP_TURN, xp.abs(turn) > b_turn * START_TURN)
     ahead = way[:, 0] / d
-    speed = xp.clip(GAIN * (d + left), SLOWEST, xp.maximum(limits[:, 0], SLOWEST)) * ((1.0 - far) + far * xp.maximum(ahead, 0.0)) * go
-    spin = xp.sign(turn) * xp.clip(TURN_GAIN * xp.abs(turn), SLOWEST_TURN, xp.maximum(limits[:, 1], SLOWEST_TURN)) * rot
+    lo, lo_turn = slowest * SLOWEST, slowest * SLOWEST_TURN
+    speed = xp.clip(gain * GAIN * (d + left), lo, xp.maximum(limits[:, 0], lo)) * ((1.0 - far) + far * xp.maximum(ahead, 0.0)) * go
+    spin = xp.sign(turn) * xp.clip(gain * TURN_GAIN * xp.abs(turn), lo_turn, xp.maximum(limits[:, 1], lo_turn)) * rot
     return xp.stack([way[:, 0] / d * speed, way[:, 1] / d * speed, spin], 1), xp.stack([go, rot], 1)
 
 
