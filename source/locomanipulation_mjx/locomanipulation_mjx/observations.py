@@ -25,7 +25,7 @@ class Readings:
     true_goal: Any       # (N, 2, 7) the same against the true pelvis
     applied: dict        # action term -> the last action as applied, in action units
     share: dict          # agent -> (N,) its lambda
-    odometry: Any = None  # (N, 3) short_moves.py: the way to the target as the robot could know it
+    odometry: Any = None  # (N, 3) short_moves.py: the way to the target as the robot could know it; target.py: (N, 8)
 
 
 def term(f):
@@ -159,6 +159,11 @@ def target_distance(s, o, L):
 
 @term
 def target_odometry(s, o, L):
+    return o.odometry
+
+
+@term
+def target_way(s, o, L):
     return o.odometry
 
 

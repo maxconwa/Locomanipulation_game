@@ -12,6 +12,7 @@ import jax.numpy as jp
 import numpy as np
 
 from .shared import task
+from .target import MIRROR
 
 AGENTS, OTHER = ("legs", "arms"), {"legs": "arms", "arms": "legs"}
 CLIP, EPS = 5.0, 1e-8  # RunningStandardScaler's
@@ -96,11 +97,10 @@ class Learner:
         self.init_std, self.init_scale = cfg["policy_initial_std"], cfg["policy_output_init_scale"]
         self.initial_log_std, self.frozen_first = policy["initial_log_std"], cfg["warm_start_frozen_policies"]
         names = [k for k, v in cfg["observations"]["legs"].items() if isinstance(v, dict)]
-        odometry = names[-1] == "target_odometry"  # short_moves.py's: main's mirror doesn't know it
-        spec = [list(x) for x in task("symmetry").build_legs_mirror(names[:-1] if odometry else names)]
-        if odometry:  # x, y, yaw
-            spec[0] += [len(spec[0]) + i for i in range(3)]
-            spec[1] += [1.0, -1.0, -1.0]
+        last = {"target_odometry": [1.0, -1.0, -1.0], "target": MIRROR}.get(names[-1], [])  # short_moves.py's x, y, yaw; target.py's: main's mirror doesn't know them
+        spec = [list(x) for x in task("symmetry").build_legs_mirror(names[:-1] if last else names)]
+        spec[0] += [len(spec[0]) + i for i in range(len(last))]
+        spec[1] += last
         self.mirror, self.sym_weight = [np.array(x) for x in spec], cfg["legs_symmetry_loss_scale"]
         self.length, self.batches = self.c["rollouts"], self.c["mini_batches"]
         assert num_envs % self.batches == 0

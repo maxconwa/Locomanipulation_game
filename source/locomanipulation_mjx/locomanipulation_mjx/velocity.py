@@ -24,10 +24,10 @@ def where(mask, new, old):
     return jax.tree.map(lambda a, b: jp.where(mask.reshape((-1,) + (1,) * (b.ndim - 1)), a, b), new, old)
 
 
-def ahead(pose, moved):
-    """pose (N, 3: x, y, yaw) after `moved` (N, 3) in its own frame."""
+def ahead(pose, moved, dt=1.0):
+    """pose (N, 3: x, y, yaw) after dt * `moved` (N, 3) in its own frame. In this order of products: main's, to the last bit."""
     cos, sin = jp.cos(pose[:, 2]), jp.sin(pose[:, 2])
-    return pose + jp.stack([cos * moved[:, 0] - sin * moved[:, 1], sin * moved[:, 0] + cos * moved[:, 1], moved[:, 2]], 1)
+    return pose + dt * jp.stack([cos * moved[:, 0] - sin * moved[:, 1], sin * moved[:, 0] + cos * moved[:, 1], moved[:, 2]], 1)
 
 
 def to_target(pose, target, cap):
@@ -242,7 +242,7 @@ class VelocityCommand:
         e = s["env"]
         command = e["command"] + self.alpha * (e["raw"] - e["command"])
         pose = jp.concatenate([root_pos[:, :2], yaw_of(root_quat)[:, None]], 1)
-        t = ahead(jp.where(e["fresh"][:, None], pose, e["target"]), self.dt * command)
+        t = ahead(jp.where(e["fresh"][:, None], pose, e["target"]), command, self.dt)
         if "odom" in e:
             e = {**e, "odom": self._odometry(e, pose, self.dt * command, step, extra)}
         return {"env": {**e, "command": command, "target": t, "fresh": jp.zeros_like(e["fresh"])}, "all": s["all"]}

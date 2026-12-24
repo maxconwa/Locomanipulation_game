@@ -21,7 +21,7 @@ import torch
 import yaml
 from torch.utils.tensorboard import SummaryWriter
 
-from locomanipulation_mjx import actuation, config, ppo, short_moves
+from locomanipulation_mjx import actuation, config, ppo, short_moves, target
 from locomanipulation_mjx.env import AGENTS, FORCE_BINS, FRICTIONS, Env
 from locomanipulation_mjx.shared import REPO
 
@@ -45,7 +45,8 @@ ap.add_argument("--resume", type=Path, default=None, help="continue from this ru
 ap.add_argument("--resume_lr", type=float, nargs=2, default=None, metavar=("LEGS", "ARMS"), help="the learning rates to go on with where the checkpoint has no optimizer/ file (Adam then starts at zero)")
 ap.add_argument("--friction", default="static", choices=FRICTIONS, help="which of Isaac's two coefficients holds a foot; stickslip: the static one until it slips, then the dynamic")
 ap.add_argument("--short_moves", type=int, default=0, choices=[0, 1, 2, 3], help="short_moves.py: 1 practice, 2 the distance pays too, 3 the policy sees it too")
-ap.add_argument("--short_start", type=int, default=None, help="for a smoke test: the short moves' start in steps after the warm start's end; -1: from step 0")
+ap.add_argument("--target", action="store_true", help="target.py: the legs walk to targets (x, y, heading) instead of following a velocity command")
+ap.add_argument("--short_start", type=int, default=None, help="for a smoke test: the short moves' (or every kind of target's) start in steps after the warm start's end; -1: from step 0")
 ap.add_argument("--after_warm", type=int, default=None, help="end this many steps after the warm start's end instead of at --steps, which stays the cap")
 ap.add_argument("--family", default="PPO")
 ap.add_argument("--logs", type=Path, default=REPO / "logs/skrl/locomanip_marl")
@@ -57,6 +58,10 @@ if a.short_moves:
     cfg = short_moves.apply(cfg, a.short_moves)
     if a.short_start is not None:
         cfg["short_moves"]["start_steps"] = a.short_start
+if a.target:
+    cfg = target.apply(cfg)
+    if a.short_start is not None:
+        cfg["target"]["start_steps"] = a.short_start
 agent, rollout = cfg["agent"]["agent"], cfg["agent"]["agent"]["rollouts"]
 steps = a.steps or cfg["agent"]["trainer"]["timesteps"]
 every = a.checkpoint_every or agent["experiment"]["checkpoint_interval"]
@@ -229,6 +234,17 @@ for it in range(first_it, -(-steps // rollout)):
         if m["ended"] > 0:
             for k, name in (("miss", "miss_m"), ("miss_yaw", "miss_rad"), ("hit", "share_4cm_008rad")):
                 put(f"Short/{name}", m[k] / ended)
+    if "target" in log:
+        m, ended = log["target"], max(float(log["target"]["ended"]), 1e-9)
+        for k in ("share_walking", "share_standing", "share_late", "restart", "arrived", "ended", "missed", "fell_walking", "fell_standing", "change"):
+            put(f"Target/{k}", m[k])
+        for k in ("walking", "standing", "late"):  # per second in that state
+            if m[f"share_{k}"] > 0:
+                put(f"Target/reward_per_s_{k}", m[f"reward_{k}"] / m[f"share_{k}"])
+        put("Target/missed_share", m["missed"] / max(float(m["missed"] + m["ended"]), 1e-9))
+        if m["ended"] > 0:
+            for k, name in (("miss", "miss_m"), ("miss_yaw", "miss_rad"), ("hit", "share_4cm_008rad"), ("between", "share_4_to_6cm")):
+                put(f"Target/{name}", m[k] / ended)
     for k, v in log["feet"].items():
         put(f"Feet/{k}", v)
     for k, v in log.get("speed_cap", {}).items():
@@ -265,7 +281,9 @@ for it in range(first_it, -(-steps // rollout)):
               f"  kl {log['learned']['legs']['kl']:.4f} lr {log['learned']['legs']['lr']:.1e} std {log['learned']['legs']['std']:.2f}  rows {log['peaks']['rows_max']}  waiting {100 * log['waiting']:.2f} %"
               f"  broken {log['broken']:.2f}"
               + (f"  short: {100 * log['short']['moving']:.0f}+{100 * log['short']['stopped']:.0f} % miss {100 * log['short']['miss'] / log['short']['ended']:.1f} cm"
-                 f" hit {100 * log['short']['hit'] / log['short']['ended']:.0f} %" if "short" in log and log["short"]["ended"] > 0 else ""), flush=True)
+                 f" hit {100 * log['short']['hit'] / log['short']['ended']:.0f} %" if "short" in log and log["short"]["ended"] > 0 else "")
+              + (f"  target: standing {100 * log['target']['share_standing']:.0f} % miss {100 * log['target']['miss'] / log['target']['ended']:.1f} cm hit {100 * log['target']['hit'] / log['target']['ended']:.0f} %"
+                 f" late {100 * log['target']['missed'] / (log['target']['missed'] + log['target']['ended']):.0f} %" if "target" in log and log["target"]["ended"] > 0 else ""), flush=True)
     if at - saved >= every:
         save(at, S)
         saved = at
