@@ -95,7 +95,12 @@ class Learner:
         self.std_clamp = (min(b[0] for b in self.bounds.values()), max(b[1] for b in self.bounds.values()))
         self.init_std, self.init_scale = cfg["policy_initial_std"], cfg["policy_output_init_scale"]
         self.initial_log_std, self.frozen_first = policy["initial_log_std"], cfg["warm_start_frozen_policies"]
-        spec = task("symmetry").build_legs_mirror([k for k, v in cfg["observations"]["legs"].items() if isinstance(v, dict)])
+        names = [k for k, v in cfg["observations"]["legs"].items() if isinstance(v, dict)]
+        odometry = names[-1] == "target_odometry"  # short_moves.py's: main's mirror doesn't know it
+        spec = [list(x) for x in task("symmetry").build_legs_mirror(names[:-1] if odometry else names)]
+        if odometry:  # x, y, yaw
+            spec[0] += [len(spec[0]) + i for i in range(3)]
+            spec[1] += [1.0, -1.0, -1.0]
         self.mirror, self.sym_weight = [np.array(x) for x in spec], cfg["legs_symmetry_loss_scale"]
         self.length, self.batches = self.c["rollouts"], self.c["mini_batches"]
         assert num_envs % self.batches == 0

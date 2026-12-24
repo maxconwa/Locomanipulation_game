@@ -6,6 +6,7 @@ A run folder is main's: checkpoints/agent_<env steps>.pt, params/env.yaml, task.
 MuJoCo evals and export_marl.py read it as any other. params/backend.txt names the simulator."""
 import argparse
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -20,7 +21,7 @@ import torch
 import yaml
 from torch.utils.tensorboard import SummaryWriter
 
-from locomanipulation_mjx import actuation, config, ppo
+from locomanipulation_mjx import actuation, config, ppo, short_moves
 from locomanipulation_mjx.env import AGENTS, FORCE_BINS, FRICTIONS, Env
 from locomanipulation_mjx.shared import REPO
 
@@ -43,12 +44,19 @@ ap.add_argument("--resume", type=Path, default=None, help="continue from this ru
                 "Episodes, the tracking windows and the arm goals' counts start afresh")
 ap.add_argument("--resume_lr", type=float, nargs=2, default=None, metavar=("LEGS", "ARMS"), help="the learning rates to go on with where the checkpoint has no optimizer/ file (Adam then starts at zero)")
 ap.add_argument("--friction", default="static", choices=FRICTIONS, help="which of Isaac's two coefficients holds a foot; stickslip: the static one until it slips, then the dynamic")
+ap.add_argument("--short_moves", type=int, default=0, choices=[0, 1, 2, 3], help="short_moves.py: 1 practice, 2 the distance pays too, 3 the policy sees it too")
+ap.add_argument("--short_start", type=int, default=None, help="for a smoke test: the short moves' start in steps after the warm start's end; -1: from step 0")
+ap.add_argument("--after_warm", type=int, default=None, help="end this many steps after the warm start's end instead of at --steps, which stays the cap")
 ap.add_argument("--family", default="PPO")
 ap.add_argument("--logs", type=Path, default=REPO / "logs/skrl/locomanip_marl")
 a = ap.parse_args()
 started, until = time.time(), datetime.fromisoformat(a.until).timestamp() if a.until else float("inf")
 
 cfg = config.load(100)
+if a.short_moves:
+    cfg = short_moves.apply(cfg, a.short_moves)
+    if a.short_start is not None:
+        cfg["short_moves"]["start_steps"] = a.short_start
 agent, rollout = cfg["agent"]["agent"], cfg["agent"]["agent"]["rollouts"]
 steps = a.steps or cfg["agent"]["trainer"]["timesteps"]
 every = a.checkpoint_every or agent["experiment"]["checkpoint_interval"]
@@ -75,7 +83,7 @@ full = json.loads(json.dumps(cfg).replace("<repo>", str(REPO)))
 (run / "params/task.txt").write_text("LocoManip-Marl-Paper-v0\n")
 (run / "params/hydra_overrides.txt").write_text(f"env.sim.dt={cfg['sim']['dt']}\nenv.decimation={cfg['decimation']}\n")
 git = lambda *c: subprocess.run(["git", "-C", str(REPO), *c], capture_output=True, text=True).stdout.strip()  # noqa: E731
-(run / "params/backend.txt").write_text(f"locomanipulation_mjx (MuJoCo Warp + JAX)\ncommit {git('rev-parse', 'HEAD')}{' with local changes' if git('status', '--porcelain') else ''}\n")
+(run / "params/backend.txt").write_text(f"locomanipulation_mjx (MuJoCo Warp + JAX)\ncommit {os.environ.get('LMG_COMMIT') or git('rev-parse', 'HEAD') + (' with local changes' if git('status', '--porcelain') else '')}\n")
 
 env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap, grippers=a.grippers, friction=a.friction)
 with open(run / "params/backend.txt", "a") as f:
@@ -182,6 +190,7 @@ signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 signal.signal(signal.SIGINT, lambda *_: stop.append(1))
 print(f"[TRAIN] {run}\n[TRAIN] {steps} steps x {a.envs} envs, observations {sizes}", flush=True)
 began, saved, enabled, times, memory_mb, compiled = time.time(), start, False, [], 0, 0.0
+last = float("inf")
 first_it = start // rollout
 for it in range(first_it, -(-steps // rollout)):
     t = time.time()
@@ -210,6 +219,16 @@ for it in range(first_it, -(-steps // rollout)):
             put("Foot_force/term_share_of_positive", terms["feet_contact_forces"] / max(paid, 1e-9))
     if "slipping" in log:
         put("Feet/slipping", log["slipping"])
+    if "short" in log:
+        m, ended = log["short"], max(float(log["short"]["ended"]), 1e-9)
+        for k in ("moving", "stopped", "fell", "ended", "change"):
+            put(f"Short/{k}", m[k])
+        for k in ("moving", "stopped"):
+            if m[k] > 0:
+                put(f"Reward_floor/legs_short_{k}", m[f"floor_{k}"] / m[k])
+        if m["ended"] > 0:
+            for k, name in (("miss", "miss_m"), ("miss_yaw", "miss_rad"), ("hit", "share_4cm_008rad")):
+                put(f"Short/{name}", m[k] / ended)
     for k, v in log["feet"].items():
         put(f"Feet/{k}", v)
     for k, v in log.get("speed_cap", {}).items():
@@ -235,17 +254,22 @@ for it in range(first_it, -(-steps // rollout)):
     if log["enabled"] and not enabled:
         enabled = True
         print(f"[TRAIN] warm start over by step {at}", flush=True)
+        if a.after_warm is not None:
+            last = short_moves.planned_end(int(S["warm"]["enabled_at"]), a.after_warm, rollout, steps)
+            print(f"[TRAIN] warm start ended at step {int(S['warm']['enabled_at'])}, planned end {last}", flush=True)
     if it % 10 == 0 or it < first_it + 3:
         m = log["sport"]
         print(f"[TRAIN] {at:7d} {ms:5.1f} ms/step  reward {log['reward']['legs']:+.4f} {log['reward']['arms']:+.4f}  episode {log['episode_s']:6.1f} s  falls {100 * log['fell']:.3f} %/step"
               f"  lin_err {m['lin_err']:.2f} cos {m['cos']:.2f} ang_err {m['ang_err']:.2f} turn {m['turn_sense']:.2f}  wrist {100 * log['pos_error']:.1f} cm  foot p99 {force['p99']:.0f} N"
               f"  speed {m['speed_ratio']:.2f} steps/s {log['feet']['steps_per_s']:.2f} floor {100 * log['floor']['legs']:.0f} %  warm {int(not log['enabled'])}"
               f"  kl {log['learned']['legs']['kl']:.4f} lr {log['learned']['legs']['lr']:.1e} std {log['learned']['legs']['std']:.2f}  rows {log['peaks']['rows_max']}  waiting {100 * log['waiting']:.2f} %"
-              f"  broken {log['broken']:.2f}", flush=True)
+              f"  broken {log['broken']:.2f}"
+              + (f"  short: {100 * log['short']['moving']:.0f}+{100 * log['short']['stopped']:.0f} % miss {100 * log['short']['miss'] / log['short']['ended']:.1f} cm"
+                 f" hit {100 * log['short']['hit'] / log['short']['ended']:.0f} %" if "short" in log and log["short"]["ended"] > 0 else ""), flush=True)
     if at - saved >= every:
         save(at, S)
         saved = at
-    if stop or time.time() > until or (a.minutes and time.time() - began > 60 * a.minutes):
+    if stop or at >= last or time.time() > until or (a.minutes and time.time() - began > 60 * a.minutes):
         break
 if saved != at:
     save(at, S)
