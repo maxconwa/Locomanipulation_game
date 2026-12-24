@@ -117,11 +117,27 @@ def test_a_robot_that_does_not_step_sideways_does_not_narrow_the_walks_kernel():
 def test_tracking_pays_the_asked_speed_and_not_standing():
     f = rewards.TERMS["track_asked_cycle_exp"]
     n, cmd = 3, jp.array([[0.1, 0.0, 0.0]] * 3)
-    m = {"samples": jp.zeros((n, 70, 4)), "count": jp.zeros(n)}
+    m = {"samples": jp.zeros((n, 70, 6)), "count": jp.zeros(n)}
     for _ in range(70):
-        s = NS(root_vel_b=jp.array([[0.1, 0, 0], [0.0, 0, 0], [0.05, 0, 0]]), command=cmd, lin_vel_std=0.2)
-        out, m = f(s, None, m, "", "lin_xy", dict(min_speed=0.05, floor=0.3))
+        s = NS(root_vel_b=jp.array([[0.1, 0, 0], [0.0, 0, 0], [0.05, 0, 0]]), root_omega_b=jp.zeros((n, 3)), command=cmd, lin_vel_std=0.2)
+        out, m = f(s, None, m, "", "lin_xy", dict(min_speed=0.05, floor=0.3, min_turn=0.1))
     assert out[1] == pytest.approx(0.0, abs=1e-6) and out[0] > out[2] > out[1] and out[0] > 0.7
+
+
+def test_standing_beside_a_far_target_is_not_paid_as_walking():
+    """The law asks for the turn first and no walking yet: only turning that way earns the walking's pay."""
+    f = rewards.TERMS["track_asked_cycle_exp"]
+    way, limits = np.array([[0.0, 3.0, 0.0]]), np.array([[0.5, 0.6]])
+    want = target.L.wanted(way, np.zeros(1), np.ones((1, 2), bool), limits)[0][0]
+    assert np.linalg.norm(want[:2]) < 0.05 and want[2] > 0.5
+    turned = jp.array([0.0, 0.5, 1.0, -0.5]) * want[2]
+    m = {"samples": jp.zeros((4, 70, 6)), "count": jp.zeros(4)}
+    for _ in range(70):
+        s = NS(root_vel_b=jp.zeros((4, 3)), root_omega_b=jp.stack([0 * turned, 0 * turned, turned], 1), command=jp.tile(jp.asarray(want), (4, 1)), lin_vel_std=0.5)
+        out, m = f(s, None, m, "", "lin_xy", dict(min_speed=0.05, floor=0.3, min_turn=0.1))
+    np.testing.assert_allclose(out, [0.0, 0.5, 1.0, 0.0], atol=0.02)
+    s, m = NS(**{**vars(s), "command": jp.zeros((4, 3)), "root_omega_b": jp.zeros((4, 3))}), {"samples": jp.zeros((4, 70, 6)), "count": jp.zeros(4)}
+    np.testing.assert_allclose(f(s, None, m, "", "lin_xy", dict(min_speed=0.05, floor=0.3, min_turn=0.1))[0], 1.0)  # at the target: standing is right
 
 
 def test_coming_closer_always_pays():
