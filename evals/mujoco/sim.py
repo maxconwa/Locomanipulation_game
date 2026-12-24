@@ -1050,8 +1050,8 @@ class MarlMujoco:
                 self._odometry = TargetOdometry(self.odometry_cfg, [case], self.policy_dt, seed, self.track_moves, self.no_distance)
             p, q = self.root()
             yaw = math.atan2(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] ** 2 + q[3] ** 2))
-            # driven to a target: 0 on the way, and while the law stands the way back to where it stopped
-            asked = self.vel_cmd if self.walk is None else self.walk.command[0]
+            # driven to a target: 0 on the way, and while the gait clock stands the way back to where it stopped
+            asked = self.vel_cmd if self.walk is None else self.walk.command[0] * self.walk.walking[0]
             self._odometry.step([[p[0], p[1], yaw]], [self.observed_cmd()], [np.asarray(asked, float)])
         self._update_arm_command()
         return self.observations()
