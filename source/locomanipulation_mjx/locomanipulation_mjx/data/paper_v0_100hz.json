@@ -9288,6 +9288,7 @@
   "tasks/locomanip_marl/mdp/prepose.py": "232b2e72257b10d6",
   "tasks/locomanip_marl/mdp/rewards.py": "ca2b51cdc63ba701",
   "tasks/locomanip_marl/mdp/skill_goals.py": "7867c70ddcffd833",
+  "tasks/locomanip_marl/mdp/target_law.py": "5e13d845af9ea612",
   "tasks/locomanip_marl/mdp/terminations.py": "91215093cc70cbed",
   "tasks/locomanip_marl/mdp/warm_start_ramp.py": "9b621fde07f3da2a",
   "tasks/locomanip_marl/recurrent.py": "e4cb1eff8f694472",

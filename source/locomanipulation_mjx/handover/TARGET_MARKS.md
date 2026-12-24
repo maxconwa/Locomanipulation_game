@@ -10,6 +10,23 @@ builder for the new wrist limits (sha256 da5380f3...; same settings, not the sam
 
 **Stopped early** if at 20,000 steps the mean episode is under 30 s (22 Dec run: 34 s at 14,400), if the warm start isn't over by 60,000, or if
 there is more than 1 fall per robot-minute at 60,000.
+Arrivals too, as 1 - Target/missed_share (stood there 2 to 6 s in all before twice the nominal time was over), mean of 2,000 steps, "stay here" not
+counted: expected 50 % just after the warm start with the wide zone (the 22 Dec policy driven by the law: 49 %), and 40 % when the zone is the law's own,
+40,000 steps later (a guess: that policy, not trained for it, about 1 %). Stopped under half: 25 % and 20 %.
+
+**Checks before the launch** (22 Dec policy driven by the law, simulation only). The reading of a robot at rest is off by more than 3 cm 2.9 % of the time, from where
+the target was placed 8 to 13 % after 5 to 30 s. In the training env, 256 robots each, final zone, share of targets reached and held / arrived at least once:
+
+| | held | once | | held | once |
+|---|---|---|---|---|---|
+| everything on | 0 % | 34 % | hand goals held | 0 % | 38 % |
+| no exploration noise | 31 % | 68 % | no sensor noise | 0 % | 40 % |
+| no pushes | 1 % | 38 % | everything off | 74 % | 97 % |
+| no reading errors | 0 % | 28 % | everything off, the test's short moves | 67 % | 92 % |
+| no robot variations | 1 % | 68 % | MuJoCo's test sim, the same moves and rule (96 each) | 74 to 78 % | 94 to 95 % |
+
+So it is the exploration noise first, then the robots' variations; the log's arrivals are with both, the tests' without the noise. Standing at the target
+earns the legs 10.0 a second, walking there 6.2; with the wide zone 7.8 and 5.3.
 
 **Marks**, last checkpoint, no picking, MuJoCo, cases 1c0641d2f62c. Misses from where the user asked, off the true start pose, at a fixed time per case.
 
