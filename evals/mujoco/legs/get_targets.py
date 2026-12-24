@@ -51,8 +51,11 @@ def job(spec):
     sim.walk = walk = TargetWalk(ODOMETRY, dt, [e], seed, gain=a["gain"], slowest=a["slowest"], lowpass_s=a["lowpass"])
     sim.reset(np.random.default_rng(seed + e))
     R.reset_actors(sim)
-    pool = R.GoalPool(settings)
-    sim.set_arm_goal(*pool.draw(np.random.default_rng(seed + 10_000 + e), where=[(m & 1) != 0 for m in pool.masks]))
+    if a["goals"]:
+        g = T_load(a["goals"])
+        sim.set_arm_goal(g["poses"][e], g["joints"][e])
+    else:
+        sim.set_arm_goal(*draw_goal(R.GoalPool(settings), seed, e))
     with np.load(a["limits"]) as f:
         limits = {k: f[k] for k in ("trip_low", "trip_high", "trip_dq", "trip_tau")}
     walk.give([pose_of(sim)], np.zeros((1, 1, 2)), 0.0, [1], [[0.5, 1.0]])
@@ -97,6 +100,11 @@ def job(spec):
     return rows
 
 
+def draw_goal(pool, seed, e):
+    """A pair of hand goals reached at standing height."""
+    return pool.draw(np.random.default_rng(seed + 10_000 + e), where=[(m & 1) != 0 for m in pool.masks])
+
+
 def T_load(path):
     with np.load(path) as f:
         return {k: f[k] for k in f.files}
@@ -129,7 +137,7 @@ def markdown(s, a):
     head = ("| | targets | falls | miss median / 95 %, cm | from the odometry's place | heading 95 %, rad | within 4 cm, .08 | within 5 cm, .1, at rest | at rest | arrived | time median, s | off the route 95 %, cm | trips / min | hands, cm |\n|" + "---|" * 14)
     body = [f"| {k} | {v['targets']} | {v['falls']} (+{v['not_tried']}) | {cm(v['miss_median'])} / {cm(v['miss_p95'])} | {cm(v['miss_floor_median'])} / {cm(v['miss_floor_p95'])} | {v['yaw_p95']:.2f} | {100 * v['within_4cm_008']:.0f} % |"
             f" {100 * v['within_5cm_01_at_rest']:.0f} % | {100 * v['at_rest']:.0f} % | {100 * v['came']:.0f} % | {v['seconds_median']:.1f} | {cm(v['off_route_p95'])} | {v['trips_per_min']:.2f} | {v['hands_cm'] or math.nan:.1f} |" for k, v in s.items()]
-    return f"# Targets (MuJoCo): {a['export']}\n\nMuJoCo {a['mujoco']}, cases {a['digest'][:12]}, correction {a['correction']}, plant {a['plant']}, gain {a['gain']}, slowest {a['slowest']}, low-pass {a['lowpass']} s, commit {a['commit']}.\n\n" + "\n".join([head, *body]) + "\n"
+    return f"# Targets (MuJoCo): {a['export']}\n\nMuJoCo {a['mujoco']}, cases {a['digest'][:12]}, hand goals {a['goals_digest'][:12]}, correction {a['correction']}, plant {a['plant']}, gain {a['gain']}, slowest {a['slowest']}, low-pass {a['lowpass']} s, commit {a['commit']}.\n\n" + "\n".join([head, *body]) + "\n"
 
 
 def main():
@@ -144,6 +152,8 @@ def main():
     p.add_argument("--cases", default=str(Path(T.__file__).with_name("target_cases.npz")))
     p.add_argument("--limits", default=str(Path(T.__file__).parents[1] / "policy_tests/cases.npz"), help="The case file with the safety layer's limits.")
     p.add_argument("--out", required=True)
+    p.add_argument("--goals", help="The robots' hand goals (poses (448, 2, 7), joints (448, ...)), the same for every policy; default: drawn from the export's own pool.")
+    p.add_argument("--write_goals", action="store_true", help="Only write --goals, from this export's pool.")
     p.add_argument("--only", help="A trial: <group>:<robots>,... e.g. steps:8,goals:12 (spread over the group).")
     p.add_argument("--gain", type=float, default=1.0)
     p.add_argument("--slowest", type=float, default=1.0)
@@ -156,6 +166,15 @@ def main():
     a = vars(p.parse_args())
     c = T_load(a["cases"])
     robots = list(range(len(c["group"])))
+    if a["write_goals"]:
+        from evals.mujoco import runner as R
+        from evals.mujoco.policy import combined_settings
+        pool = R.GoalPool(combined_settings(a["export"], a["export"]))
+        poses, joints = zip(*(draw_goal(pool, int(c["seed"]), e) for e in robots))
+        np.savez_compressed(a["goals"], poses=np.stack(poses), joints=np.stack(joints))
+        print(T.digest(a["goals"]))
+        return 0
+    a["goals_digest"] = T.digest(a["goals"]) if a["goals"] else "the export's own pool"
     if a["only"]:
         robots = []
         for part in a["only"].split(","):
