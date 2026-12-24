@@ -374,6 +374,7 @@ class Env:
                             hit=((c["miss"][:, 0] <= 0.04) & (c["miss"][:, 1] <= 0.08) & c["ended"]).sum(), between=((c["miss"][:, 0] > 0.04) & (c["miss"][:, 0] <= 0.06) & c["ended"]).sum())
             for i, k in enumerate(("forward", "sideways", "turn")):
                 step_log.update({f"asked_{k}": c["follow"][:, 0, i].sum(), f"done_{k}": c["follow"][:, 1, i].sum(), f"right_{k}": c["follow"][:, 2, i].sum(), f"count_{k}": (c["follow"][:, 0, i] > 0).sum()})
+            step_log["hits"] = {k: x for k, x in velocity["all"]["counts"].items()}  # this window's hits and stretches judged, so far
             log["target"] = step_log
         still = jp.linalg.norm(velocity["env"]["command"], axis=1) < L.zero_cmd_eps
         wrists = jp.concatenate([links.pos[:, self.wrist], links.quat[:, self.wrist]], -1)

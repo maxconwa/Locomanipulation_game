@@ -99,7 +99,7 @@ def test_a_robot_that_does_not_turn_does_not_narrow_the_turns_kernel():
         cfg = {**CFG, "commands": {**CFG["commands"], "base_velocity": {**CFG["commands"]["base_velocity"], "kernel_window_segments": 100}},
                "target": {**CFG["target"], "kernel_follows": {**CFG["target"]["kernel_follows"], **follows}}}
         return walk(4000, practice=False, cfg=cfg, turns=turns, band=4.0)[2]["stage_ang"][-1]
-    assert stages(0.03, ang=0.1, share=np.inf) >= 2  # the rule before
+    assert stages(0.03, ang=0.1, share=-np.inf) >= 2  # the rule before
     assert stages(0.03) == 0
     assert stages(1.0) >= 4
 

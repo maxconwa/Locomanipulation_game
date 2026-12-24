@@ -241,6 +241,9 @@ for it in range(first_it, -(-steps // rollout)):
         for k in ("walking", "standing", "late"):  # per second in that state
             if m[f"share_{k}"] > 0:
                 put(f"Target/reward_per_s_{k}", m[f"reward_{k}"] / m[f"share_{k}"])
+        for k, name in (("lin", "walk"), ("side", "sideways"), ("ang", "turn")):  # a kernel narrows at kernel_promote_share
+            if m["hits"][k][1] > 0:
+                put(f"Target/hits_{name}", m["hits"][k][0] / m["hits"][k][1])
         for k in ("forward", "sideways", "turn"):  # next to Curriculum/stage: a kernel must not run ahead of the robot
             if m[f"count_{k}"] > 0:
                 put(f"Target/followed_{k}", m[f"done_{k}"] / m[f"asked_{k}"])

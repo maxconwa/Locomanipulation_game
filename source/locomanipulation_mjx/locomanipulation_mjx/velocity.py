@@ -174,7 +174,8 @@ class VelocityCommand:
             hit = judged & ~fell & (err / jp.maximum(e["seg_steps"], 1.0) < self.std(s, key))
             if self.follows:  # target.py: standing still is no hit, however slow the walk asked for
                 judged &= asked >= self.follows[key]
-                hit &= judged & (err / jp.maximum(e["seg_steps"], 1.0) < self.follows["share"] * asked)
+                i = ("lin", "ang").index(key)
+                hit &= judged & (e["seg_done"][:, i] >= self.follows["share"] * e["seg_want"][:, i])
             n = a["counts"][key] + jp.stack([hit.sum(), judged.sum()])
             full, share, old = n[1] >= c["kernel_window_segments"], n[0] / jp.maximum(n[1], 1.0), a["stage"][key]
             if self.follows and key == "lin":  # sideways is asked for less: judged apart too, the lower share counts
@@ -188,7 +189,7 @@ class VelocityCommand:
             counts[key] = jp.where(full, 0.0, n)
         cleared = {k: jp.where(mask, 0.0, e[k]) for k in ("seg_steps", "seg_xy", "seg_yaw")}
         if self.follows:
-            cleared["seg_axes"] = e["seg_axes"] * ~mask[:, None]
+            cleared.update({k: e[k] * ~mask[:, None] for k in ("seg_axes", "seg_done", "seg_want")})
         return {"env": {**e, **cleared}, "all": {**a, "counts": counts, "stage": stage}}
 
     # ------------------------------------------------------------ the tracking metrics

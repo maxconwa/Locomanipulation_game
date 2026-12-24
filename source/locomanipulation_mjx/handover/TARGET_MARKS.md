@@ -11,7 +11,8 @@ builder for the new wrist limits (sha256 da5380f3...; same settings, not the sam
 **First run, 24 Dec 13:57 (b32ea48), stopped at 37,488 steps in the warm start: it never turned** (right way .54 of the time, 2 % of the asked turn). It
 stood with far targets at its side 41 % of the time: the law asks for no walking there yet, so standing was paid as perfect walking. Changed since:
 1. walking and turning are paid by the share of the asked speed that is done; where only a turn is asked for, the walking's pay follows the turn;
-2. a stretch narrows a kernel only if it also does more than half of what was asked, turns from .2 rad/s on; sideways stretches are judged apart;
+2. a stretch narrows a kernel only if at least half of what was asked was also done over the whole of it, turns from .2 rad/s on; sideways stretches are
+   judged apart (an error under half of the asked speed was too strict: the body's sway alone broke it, for the 22 Dec policy too);
 3. the log shows the share done and the right way, forwards, sideways and turning, next to the kernels' stages.
 The pay on a grid of 12,096 places of the target: following the law is the best of five ways to behave in every one, by 2.0 a second or more over standing.
 
