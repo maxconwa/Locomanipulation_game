@@ -333,6 +333,30 @@ def test_raised_goals_open_by_level(raised, main, level):
     assert np.asarray(found).any() and pinch_z(np.asarray(moved))[np.asarray(found)].max() <= top + 1e-5
 
 
+@pytest.mark.parametrize("level", [1, 5, 10])
+def test_mains_segments_stay_under_the_level(raised, main, level):
+    """Isaac's _segment_moves from goals of the last level, so at 1 and 5 some start above the bound (the level fell)."""
+    cfg, _, port = raised
+    c = cfg["commands"]["arm_targets"]
+    goal, q, drop = (T(np.asarray(x)).double() for x in jax.jit(port.fresh, static_argnums=1)(jax.random.PRNGKey(6), N, 10, 1.0))
+    state = ("goal_v", "z_offset", "seed_q")
+    keep = {k: getattr(main, k).clone() for k in state}, {k: getattr(main.cfg, k) for k in ("curriculum_raise", "unified_pinch_z")}
+    try:
+        main.cfg.curriculum_raise, main.cfg.unified_pinch_z = RAISE, c["unified_pinch_z"]
+        set_scale(main, level, 1.0)
+        main.goal_v, main.z_offset, main.seed_q = goal.clone(), -drop.clone(), q.clone()
+        torch.manual_seed(3)
+        moved = main._segment_moves(torch.arange(N), torch.ones(N, 2, dtype=torch.bool)).numpy()
+        z = pinch_z(main.goal_v.numpy())[moved]
+        assert moved.any() and z.max() <= main._pinch_top() + 1e-5
+    finally:
+        for k, v in keep[0].items():
+            setattr(main, k, v)
+        for k, v in keep[1].items():
+            setattr(main.cfg, k, v)
+        main._eligible = None
+
+
 def test_a_pool_of_another_raise_is_refused(raised):
     cfg, pool, _ = raised
     for c, p in ((CFG, pool), (cfg, FOUND[1])):
