@@ -236,7 +236,7 @@ for it in range(first_it, -(-steps // rollout)):
                 put(f"Short/{name}", m[k] / ended)
     if "target" in log:
         m, ended = log["target"], max(float(log["target"]["ended"]), 1e-9)
-        for k in ("share_walking", "share_standing", "share_late", "restart", "arrived", "ended", "missed", "fell_walking", "fell_standing", "change"):
+        for k in ("share_walking", "share_standing", "share_late", "restart", "arrived", "ended", "missed", "fell_walking", "fell_standing", "change", "band"):
             put(f"Target/{k}", m[k])
         for k in ("walking", "standing", "late"):  # per second in that state
             if m[f"share_{k}"] > 0:

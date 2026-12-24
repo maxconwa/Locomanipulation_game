@@ -26,6 +26,7 @@ TARGET = dict(
     shares=(0.05, 0.35, 0.25, 0.15, 0.20), cancel_share=0.08,  # cancel: "stop here" while still under way
     warm_long_m=(1.0, 5.0), short_m=(0.03, 0.6), long_m=(0.6, 5.0), axis_share=0.5, own_heading_share=0.5, turn_rad=(0.1, np.pi),
     points=(3, 8), leg_m=(0.5, 1.5), bend_rad=np.pi / 2, next_m=(0.3, 0.6),
+    band=4.0, band_steps=40000,                           # "arrived" starts this many times wider and narrows to the law's own over these steps after the warm start
     speed=(0.1, 0.5), turn_speed=(0.2, 1.0), hold_s=(2.0, 6.0), late=1.3)
 ODOMETRY = dict(every=(3, 10), delay_steps=(2, 15), noise=(0.005, 0.005, 0.005), offset=(0.01, 0.01, 0.01), offset_s=5.0)
 # every: policy steps between readings, per episode (33 to 10 Hz). Measured on the real robot over 15 bags: 30 Hz (7 bags 10 Hz),
@@ -189,7 +190,7 @@ class TargetCommand(VelocityCommand):
                 "hold": jp.where(e["wait"] | (kind == STILL), new["wait"], new["hold"]), "kind": kind, "on": jp.broadcast_to((kind != STILL)[:, None], (n, 2)),
                 "cancel": jp.where(practice & new["cancels"] & ~stop, new["cancel"] * nominal, jp.inf), "since": jp.zeros(n)}
 
-    def step(self, s, root_pos, root_quat, vel, step, new, practice=False):
+    def step(self, s, root_pos, root_quat, vel, step, new, practice=False, band=1.0):
         """After the physics and the resets, in this order: the metrics of the speed asked until now, the reading, a new target
         where one is due, the next point of a route, the way there, the speed asked from now on."""
         e, dt = s["env"], self.dt
@@ -223,7 +224,7 @@ class TargetCommand(VelocityCommand):
         target = jp.concatenate([e["points"][rows, at], yaw[:, None]], 1)
         # -- the way there and the speed
         way = L.way(here, target, xp=jp)
-        raw, on = L.wanted(way, ahead, e["on"], e["limits"], jp)
+        raw, on = L.wanted(way, ahead, e["on"], e["limits"], jp, band)
         arrived = ~on.any(1)
         e = {**e, "at": at, "ahead": ahead, "way": way, "on": on, "raw": raw, "command": L.follow(e["command"], raw, dt, jp), "stand": arrived,
              "target": target - e["shift"], "ended": ended, "missed": missed, "miss": miss, "arrived": arrived & (due | ~s["env"]["stand"]),

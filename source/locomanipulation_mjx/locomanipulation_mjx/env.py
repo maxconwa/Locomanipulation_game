@@ -363,7 +363,10 @@ class Env:
             step_log.update(ended=end.sum(), miss=(dist * end).sum(), miss_yaw=(yaw * end).sum(), hit=((dist <= 0.04) & (yaw <= 0.08) & end).sum())
             log["short"], practice = step_log, (self._practice(w)[0],)
         if self.targets:
-            practice = (self._practice(w)[0],)
+            t, since = self.velocity.t, jp.where(w["enabled"], w["step"] - w["enabled_at"], 0).astype(jp.float32)
+            band = 1.0 + (t["band"] - 1.0) * (1.0 - jp.clip(since / t["band_steps"], 0.0, 1.0))
+            practice = (self._practice(w)[0], band)
+            step_log["band"] = band
         velocity = self.velocity.step(velocity, p, quat, vel, w["step"], self.velocity.draw(k_vel2, n, self.velocity._walked(velocity["env"])), *practice)
         if self.targets:
             c = velocity["env"]

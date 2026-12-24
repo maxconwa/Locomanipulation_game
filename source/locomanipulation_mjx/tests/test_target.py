@@ -124,3 +124,9 @@ def test_the_heading_error_is_zero_when_it_faces_the_way(run):
     e = {**s["env"], "target": jp.array([[3.0, 0.0, 2.0]] * N), "ahead": jp.zeros(N)}
     err, _ = c.heading_error({"env": e}, quat(jp.zeros(N)), jp.zeros((N, 3)))
     np.testing.assert_allclose(err, 0.0, atol=1e-6)
+
+
+def test_arrived_starts_wide_and_ends_at_the_laws_own():
+    way, on = jp.array([[0.10, 0.0, 0.1]] * 2), jp.ones((2, 2), bool)
+    f = lambda band: target.L.wanted(way, jp.zeros(2), on, jp.ones((2, 2)), jp, band)[1]  # noqa: E731
+    assert not np.asarray(f(4.0)).any() and np.asarray(f(1.0)).all()
