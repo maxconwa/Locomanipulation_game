@@ -284,3 +284,70 @@ def test_a_goal_waiting_for_a_slot_is_judged_once():
     for _ in range(5):  # nobody is served
         s = port.step(s, None, root, quat, jp.zeros(n), jp.tile(port.rest, (n, 1, 1)), ones, ~ones, True, 1.0, serve=lambda k, e, *_: e)
     assert float(s["all"]["n"][0]) == n
+
+
+# ------------------------------------------------------------ curriculum_raise, on the saved pool: its top 17 cm made the raise
+
+RAISE = 0.17
+
+
+@pytest.fixture(scope="module")
+def raised():
+    cfg = {**CFG, "commands": {**CFG["commands"], "arm_targets": {**C, "curriculum_raise": RAISE, "unified_pinch_z": [C["unified_pinch_z"][0], C["unified_pinch_z"][1] - RAISE]}}}
+    pool = {**FOUND[1], "settings": {**FOUND[1]["settings"], "curriculum_raise": RAISE}}
+    return cfg, pool, G.ArmGoals(cfg, pool, soft_limits(), np.zeros(15), 0.01, slots=N)
+
+
+def pinch_z(goal):
+    R = np.asarray(G.matrix_from_quat(jp.asarray(goal[..., 3:])))
+    offset = np.asarray(FOUND[2].arms.grasp_offset)
+    return goal[..., 2] + np.einsum("...j,...j->...", R[..., 2, :], np.broadcast_to(offset, goal[..., :3].shape))
+
+
+@pytest.mark.parametrize("level", [1, 5, 10])
+def test_raised_goals_open_by_level(raised, main, level):
+    cfg, pool, port = raised
+    c = cfg["commands"]["arm_targets"]
+    top = c["unified_pinch_z"][1] + (level - 1) / 9 * RAISE
+    ok = np.asarray(port.eligible(level, 1.0)[0])
+    keep = {k: getattr(main.cfg, k) for k in ("curriculum_raise", "unified_pinch_z")}
+    try:
+        main.cfg.curriculum_raise, main.cfg.unified_pinch_z, main._eligible = RAISE, c["unified_pinch_z"], None
+        set_scale(main, level, 1.0)
+        for arm, want in enumerate(main_rows(main)):
+            order = np.argsort(pool["joints"][arm][:, 0].numpy(), kind="stable")
+            assert set(order[ok[arm]]) == set(want.tolist())
+        assert main._pinch_top() == pytest.approx(top)
+    finally:
+        for k, v in keep.items():
+            setattr(main.cfg, k, v)
+        main._eligible = None
+    z = [np.asarray(port.pool["pinch_z"][a])[ok[a]] for a in range(2)]
+    goal, q, drop = (np.asarray(x) for x in jax.jit(port.fresh, static_argnums=1)(jax.random.PRNGKey(4), 2000, level, 1.0))
+    assert max(x.max() for x in z) <= top + 2e-6 and pinch_z(goal).max() <= top + 1e-5
+    if level == 10:
+        assert all((x > c["unified_pinch_z"][1]).any() for x in z)
+    low, high = port.bounds(1.0)
+    as64 = lambda x: jp.asarray(x, jp.float64)  # noqa: E731
+    moved, _, found = port.segments(jax.random.PRNGKey(5), as64(goal), as64(drop), as64(q), jp.ones((2000, 2), bool), low, high, level)
+    assert np.asarray(found).any() and pinch_z(np.asarray(moved))[np.asarray(found)].max() <= top + 1e-5
+
+
+def test_a_pool_of_another_raise_is_refused(raised):
+    cfg, pool, _ = raised
+    for c, p in ((CFG, pool), (cfg, FOUND[1])):
+        with pytest.raises(ValueError, match="curriculum_raise"):
+            G.ArmGoals(c, p, soft_limits(), np.zeros(15), 0.01, slots=N)
+
+
+@pytest.mark.parametrize("in_reach, level", [(False, 1), (True, 2)])
+def test_the_level_moves_on_its_judged_goals(in_reach, level):
+    """Ten goals end: the six normal ones reached, the four low ones not."""
+    c = {**C, "curriculum_window": 6, "curriculum_judge_in_reach": in_reach}
+    port = G.ArmGoals({**CFG, "commands": {**CFG["commands"], "arm_targets": c}}, FOUND[1], soft_limits(), np.zeros(15), 0.01, slots=N)
+    s, low = port.init(10), jp.arange(10) >= 6
+    s["env"].update(arm_mode=jp.ones(10, bool), waiting=jp.zeros(10, bool), left=jp.full(10, 0.005), needs_legs=low, reached5=~low)
+    far = jp.full((10, 2), 9.0)
+    _, a = port._judge(s, far, far, jp.ones(10, bool), jp.asarray(True))
+    assert int(a["level"]) == level
+    np.testing.assert_allclose(np.asarray(a["share"])[:4], [0.6, 0.0, 1.0, 0.6], atol=1e-6)

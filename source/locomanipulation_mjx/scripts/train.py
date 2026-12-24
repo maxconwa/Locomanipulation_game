@@ -218,6 +218,8 @@ for it in range(first_it, -(-steps // rollout)):
         put(f"Foot_force/{k}", v)
     for k in ("fell", "timeout", "broken", "episode_s", "ended", "pos_error", "rot_error", "contacts", "waiting", "waiting_new", "level", "enabled", "ramp", "command_speed"):
         put(f"Env/{k}", log[k])
+    for k, v in log.get("goals", {}).items():  # a run script's own, e.g. the pelvis height by goal
+        put(f"Goals/{k}", v)
     for group in ("sport", "stage", "peaks"):
         for k, v in log[group].items():
             put(f"{ {'sport': 'Metrics/sport', 'stage': 'Curriculum/stage', 'peaks': 'Peaks'}[group]}/{k}", v)

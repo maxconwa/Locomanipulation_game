@@ -494,7 +494,8 @@ class ArmTargetsCommand(CommandTerm):
     **Goals (paper rejection sampling on the expanded unified pose & orientation range).** Each arm's goal is drawn by
     rejection sampling (ArmKinematics.sample_reachable with ArmKinematics.propose_unified): the pinch point uniform in
     (unified_pinch_x, unified_pinch_y, unified_pinch_z) (stance frame, y mirrored for the right arm) with its lower z
-    bound curriculum_drop lower, approach pitch in unified_pitch_deg, heading in [-unified_heading_deg,
+    bound curriculum_drop lower and its upper one curriculum_raise higher, approach pitch in
+    unified_pitch_deg, heading in [-unified_heading_deg,
     +unified_heading_deg], and roll in [-unified_roll_deg, +unified_roll_deg], kept when 15-DoF damped least squares
     from the rest pose or one of reach_random_starts random configurations reaches it, with the pelvis lowered by one
     of the drops 0, drop_step, ... curriculum_drop, within reach_check_pos_tol / reach_check_rot_tol inside the joint
@@ -763,6 +764,7 @@ class ArmTargetsCommand(CommandTerm):
             "reach_check_rot_tol": cfg.reach_check_rot_tol,
             "curriculum_drop": cfg.curriculum_drop,
             "drop_step": cfg.drop_step,
+            **({"curriculum_raise": cfg.curriculum_raise} if cfg.curriculum_raise else {}),  # absent: as before it
             "low": [round(v, 6) for v in self._solve_low.flatten().tolist()],
             "high": [round(v, 6) for v in self._solve_high.flatten().tolist()],
             "unified": {
@@ -793,7 +795,7 @@ class ArmTargetsCommand(CommandTerm):
         drops = [round(i * cfg.drop_step, 6) for i in range(steps + 1)]
         if len(drops) > 62:
             raise ValueError(f"{len(drops)} pelvis drops: the masks hold 62")
-        z_range = (cfg.unified_pinch_z[0] - cfg.curriculum_drop, cfg.unified_pinch_z[1])
+        z_range = (cfg.unified_pinch_z[0] - cfg.curriculum_drop, cfg.unified_pinch_z[1] + cfg.curriculum_raise)
 
         def proposer(batch):
             return self._kin.propose_unified(
@@ -973,7 +975,7 @@ class ArmTargetsCommand(CommandTerm):
         heading = torch.rad2deg(torch.atan2(a[..., 1], a[..., 0])).abs()
         inside = ((x >= cfg.unified_pinch_x[0]) & (x <= cfg.unified_pinch_x[1]) & (y >= cfg.unified_pinch_y[0])
                   & (y <= cfg.unified_pinch_y[1]) & (z >= cfg.unified_pinch_z[0] - drop.view(1, m, 1) - 1e-6)
-                  & (z <= cfg.unified_pinch_z[1]) & (pitch >= cfg.unified_pitch_deg[0])
+                  & (z <= self._pinch_top()) & (pitch >= cfg.unified_pitch_deg[0])
                   & (pitch <= cfg.unified_pitch_deg[1]) & (heading <= cfg.unified_heading_deg))
         if cfg.unified_roll_deg < 180.0:
             up = torch.tensor([0.0, 0.0, 1.0], device=dev, dtype=dt).expand_as(a)
@@ -1107,17 +1109,26 @@ class ArmTargetsCommand(CommandTerm):
         bits = torch.stack([(masks >> i) & 1 for i in range(len(self._drops))], dim=-1)
         return torch.where(bits.any(dim=-1), self._drops[bits.float().argmax(dim=-1)], 0.0)
 
+    def _pinch_top(self) -> float:
+        """m, stance frame: the highest pinch point a goal may have at this level: unified_pinch_z[1] + f *
+        curriculum_raise (f as _eligible_rows)."""
+        level = self.level if (self.cfg.curriculum or self.cfg.curriculum_fixed_level) else 1
+        return (self.cfg.unified_pinch_z[1]
+                + (level - 1) / max(self.cfg.curriculum_levels - 1, 1) * self.cfg.curriculum_raise)
+
     def _eligible_rows(self) -> tuple[list[torch.Tensor], list[torch.Tensor], int]:
-        """The level's pool rows per arm (pinch z at least unified_pinch_z[0] - f * curriculum_drop, and reached at a
-        drop no larger) sorted by their torso angle, those angles (draw_torso_pairs' input) and the mask of the drops
-        it allows; f = level_frac with the curriculum or a fixed level, else 0."""
+        """The level's pool rows per arm (pinch z at least unified_pinch_z[0] - f * curriculum_drop and, with a
+        curriculum_raise, at most _pinch_top, and reached at a drop no larger) sorted by their torso angle, those
+        angles (draw_torso_pairs' input) and the mask of the drops it allows; f = level_frac with the curriculum or a
+        fixed level, else 0."""
         level = self.level if (self.cfg.curriculum or self.cfg.curriculum_fixed_level) else 1
         if self._eligible is None or self._eligible[0] != level:
             cfg = self.cfg
             max_drop = (level - 1) / max(cfg.curriculum_levels - 1, 1) * cfg.curriculum_drop
             allowed = sum(1 << i for i, d in enumerate(self._drops.tolist()) if d <= max_drop + 1e-6)
             z_low = cfg.unified_pinch_z[0] - max_drop - 1e-6
-            rows = [torch.nonzero((pinch_z >= z_low) & ((masks & allowed) != 0)).flatten()
+            z_top = self._pinch_top() + 1e-6 if cfg.curriculum_raise else math.inf
+            rows = [torch.nonzero((pinch_z >= z_low) & (pinch_z <= z_top) & ((masks & allowed) != 0)).flatten()
                     for pinch_z, masks in zip(self._pool_pinch_z, self._pool_masks)]
             if min(len(r) for r in rows) == 0:
                 raise RuntimeError(f"no pool rows at level {level}")
@@ -1229,7 +1240,7 @@ class ArmTargetsCommand(CommandTerm):
         """Move the level on the last curriculum_window finished goals' reach; log the window's shares."""
         cfg = self.cfg
         n, hit = self._cur_n, self._cur_hit
-        judged = 3 if cfg.curriculum_standing_only else 0  # the goals the level moves on
+        judged = 3 if cfg.curriculum_standing_only else 2 if cfg.curriculum_judge_in_reach else 0  # the level's goals
         if n[judged] < cfg.curriculum_window:
             return
         share = (hit / n.clamp(min=1.0)).tolist()
@@ -1475,10 +1486,12 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """No arm goal while a pre-pose gantry carries weight (env.support_share() > 0): the rest pose until it lets go."""
     curriculum: bool = True
     """The goal curriculum: levels 1 to curriculum_levels open unified_pinch_z's lower bound down by up to
-    curriculum_drop, to the goals only a crouch reaches."""
+    curriculum_drop, to the goals only a crouch reaches, and its upper bound up by up to curriculum_raise."""
     curriculum_levels: int = 10
     curriculum_drop: float = 0.3
     """m: the deepest pelvis drop a goal may need (the last level's), and how far below unified_pinch_z the pool reaches."""
+    curriculum_raise: float = 0.0
+    """m: how far above unified_pinch_z the last level's goals (and the pool) reach; 0: the upper bound stays."""
     drop_step: float = 0.05
     """m: the pool's grid of pelvis drops, 0 to curriculum_drop."""
     stance_height: float = STANCE_PELVIS_HEIGHT
@@ -1488,6 +1501,9 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     curriculum_standing_only: bool = False
     """False: the level moves on every finished non-rest goal. True: on the goals during which the velocity command
     stood throughout (and the window counts those)."""
+    curriculum_judge_in_reach: bool = False
+    """True: the level moves on the goals that need no crouch (and the window counts those): the harder goals open while
+    the normal ones go well, whatever share of the low ones is reached. Not with curriculum_standing_only."""
     curriculum_up: float = 0.8
     curriculum_down: float = 0.4
     curriculum_reach_pos_tol: float = 0.05

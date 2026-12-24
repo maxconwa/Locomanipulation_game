@@ -61,6 +61,8 @@ class ArmGoals:
         want = [*np.round(self.low, 6), *np.round(self.high, 6)]
         if not np.allclose(want, pool["settings"]["low"] + pool["settings"]["high"], atol=2e-6):
             raise ValueError("the goal pool was built with other joint limits")
+        if pool["settings"].get("curriculum_raise", 0.0) != self.c["curriculum_raise"]:
+            raise ValueError(f"the goal pool was built with curriculum_raise {pool['settings'].get('curriculum_raise', 0.0)}, the config has {self.c['curriculum_raise']}")
         c, a = self.c, lambda x: np.asarray(x.cpu())
         self.drops, self.rest = np.array(pool["drops"]), a(pool["rest_pose"]).astype(np.float64)
         rows = []
@@ -77,6 +79,11 @@ class ArmGoals:
 
     # ------------------------------------------------------------ the pool
 
+    def pinch_top(self, level):
+        """The highest pinch point a goal may have at this level (m, stance frame)."""
+        c = self.c
+        return c["unified_pinch_z"][1] + (level - 1) / max(c["curriculum_levels"] - 1, 1) * c["curriculum_raise"]
+
     def eligible(self, level, scale):
         """(2, rows): what a goal may be drawn from at this curriculum level and warm-start scale (0 -> 1); and the
         pelvis drops allowed, as bits."""
@@ -84,6 +91,8 @@ class ArmGoals:
         max_drop = (level - 1) / max(c["curriculum_levels"] - 1, 1) * c["curriculum_drop"]
         allowed = ((jp.asarray(self.drops) <= max_drop + 1e-6) * (1 << np.arange(len(self.drops)))).sum().astype(jp.int32)
         ok = (p["pinch_z"] >= c["unified_pinch_z"][0] - max_drop - 1e-6) & ((p["mask"] & allowed) != 0)
+        if c["curriculum_raise"]:
+            ok &= p["pinch_z"] <= self.pinch_top(level) + 1e-6
         full, mid = scale >= 1.0, float(np.clip(self.default[0], self.low[0], self.high[0]))
         tol = jp.maximum(c["warm_start_goal_torso_tol"], scale * max(self.high[0] - mid, mid - self.low[0]))
         keep = lambda ok, more: jp.where((ok & more).any(1, keepdims=True), ok & more, ok)  # noqa: E731
@@ -144,7 +153,7 @@ class ArmGoals:
         drop = jp.where(both > 0, self._drop(both), jp.maximum(self._drop(ma[pick, col]), self._drop(mb[pick, col])))
         return jp.stack([p["pose"][0][r[0]], p["pose"][1][r[1]]], 1), q[pick, col], drop
 
-    def segments(self, key, goal, drop, seed, arms, low, high):
+    def segments(self, key, goal, drop, seed, arms, low, high, level=1):
         """The goals (m, 2, 7; stance frame) moved by a short segment on the arms in arms (m, 2): the first of
         segment_tries candidates in the box and reached. -> goals, their solutions, whether one was found."""
         c, k = self.c, jax.random.split(key, 4)
@@ -164,7 +173,7 @@ class ArmGoals:
         heading = jp.abs(jp.degrees(jp.arctan2(R[..., 1, 0], R[..., 0, 0])))
         between = lambda v, r: (v >= r[0]) & (v <= r[1])  # noqa: E731
         inside = (between(x, c["unified_pinch_x"]) & between(y, c["unified_pinch_y"]) & between(pitch, c["unified_pitch_deg"])
-                  & (z >= c["unified_pinch_z"][0] - drop[:, None] - 1e-6) & (z <= c["unified_pinch_z"][1])
+                  & (z >= c["unified_pinch_z"][0] - drop[:, None] - 1e-6) & (z <= self.pinch_top(level))
                   & (heading <= c["unified_heading_deg"]))
         inside = (inside | ~arms).all(-1)
         flat = cand.at[..., 2].add(drop[:, None]).reshape(t * m, 2, 7)  # reached with the pelvis lowered by the drop
@@ -184,7 +193,9 @@ class ArmGoals:
                         "seed_error": z(), "arm_mode": f, "held": f, "rest": f, "needs_legs": f, "z_offset": z(), "left": z(),
                         "waiting": ~f, "segment_ok": f, "segment": f, "walked": f, "age": z(), "hold": z(), "hold5": z(),
                         "reached": f, "reached5": f, "just_reached": f},
-                "all": {"level": jp.ones((), jp.int32), "n": jp.zeros(4), "hit": jp.zeros(4)}}
+                "all": {"level": jp.ones((), jp.int32), "n": jp.zeros(5), "hit": jp.zeros(5),
+                        # the last full window's reach: all, needing a crouch, not needing one, stood throughout, raised
+                        "share": jp.full(5, jp.nan)}}
 
     def reset(self, s, done):
         """New episodes wait on the rest pose for this step's draw."""
@@ -214,15 +225,19 @@ class ArmGoals:
         # judged once, on the step the time runs out: an env waiting for a slot has none left already
         ended = (e["left"] > 0.0) & (e["left"] - dt <= 0.0)
         counted = ended & on & ~e["rest"] & ~e["segment"]
-        kinds = jp.stack([counted, counted & e["needs_legs"], counted & ~e["needs_legs"], counted & ~walked])
+        pinch = e["goal_v"][..., 2] + mv(matrix_from_quat(e["goal_v"][..., 3:]), jp.asarray(self.arms.grasp_offset, e["goal_v"].dtype))[..., 2]
+        raised = (pinch > c["unified_pinch_z"][1] + 1e-6).any(1)  # only a curriculum_raise draws these
+        kinds = jp.stack([counted, counted & e["needs_legs"], counted & ~e["needs_legs"], counted & ~walked, counted & raised])
         n, hit = a["n"] + kinds.sum(1), a["hit"] + (kinds & reached5).sum(1)
-        full, share, level = n[0] >= c["curriculum_window"], hit[0] / jp.maximum(n[0], 1.0), a["level"]
+        judged = 2 if c["curriculum_judge_in_reach"] else 0
+        full, share, level = n[judged] >= c["curriculum_window"], hit[judged] / jp.maximum(n[judged], 1.0), a["level"]
         up = enabled & (share >= c["curriculum_up"]) & (level < c["curriculum_levels"])
         down = enabled & ~up & (share < c["curriculum_down"]) & (level > 1)
         return ({**e, "hold": hold, "just_reached": just, "reached": e["reached"] | just, "hold5": hold5, "reached5": reached5,
                  "walked": walked, "age": e["age"] + dt, "left": e["left"] - dt},
                 {"level": jp.where(full, level + up - down, level).astype(jp.int32), "n": jp.where(full, 0.0, n),
-                 "hit": jp.where(full, 0.0, hit)})
+                 "hit": jp.where(full, 0.0, hit),
+                 "share": jp.where(full, jp.where(n > 0, hit / jp.maximum(n, 1.0), jp.nan), a["share"])})
 
     def _serve(self, key, e, level, scale, hung, root_pos, root_quat, ground):
         """New goals for at most `slots` of the envs that are due."""
@@ -240,7 +255,7 @@ class ArmGoals:
         rest = jax.random.uniform(k[0], (m,)) < c["rest_goal_prob"]
         movable = pick["segment_ok"] & pick["arm_mode"] & ~pick["rest"] & ~pick["held"] & ~rest
         arms = (jax.random.uniform(k[1], (m, 2)) < c["segment_prob"]) & movable[:, None]
-        seg_goal, seg_q, found = self.segments(k[2], pick["goal_v"], -pick["z_offset"], pick["seed"], arms, low, high)
+        seg_goal, seg_q, found = self.segments(k[2], pick["goal_v"], -pick["z_offset"], pick["seed"], arms, low, high, level)
         seg = arms.any(1) & found
         goal_v, start, drop = self.fresh(k[3], m, level, scale)
         goal_v = jp.where(seg[:, None, None], seg_goal, goal_v).astype(e["goal"].dtype)
