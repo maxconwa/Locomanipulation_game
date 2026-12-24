@@ -175,6 +175,9 @@ def read_deploy_settings(run_dir: Path) -> dict:
                                        else arm_cmd.get("unified_roll_deg", 180.0)),
         },
         "reward_share": {agent: [float(v) for v in share[f"lambda_{agent}_range"]] for agent in share["agents"]},
+        # the legs' distance to their target (evals/common/target_odometry.py): what it was trained with
+        **({"target_odometry": {k: env["short_moves"][k] for k in ("odometry", "distance")}}
+           if (env.get("short_moves") or {}).get("odometry") else {}),
         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
                                   if isinstance(term, dict) and "func" in term] for agent in actors},
     }

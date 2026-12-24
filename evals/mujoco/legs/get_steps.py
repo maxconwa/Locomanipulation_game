@@ -112,6 +112,7 @@ def job(spec):
     sim = R.make_sim(settings, a["export"], a["export"], a["plant"], drive=a["drive"])
     if a["mirrored"]:
         sim.actors["legs"] = Mirrored(lambda: R.actor(a["export"], "legs"), mirror_spec(sim.obs_terms["legs"]))
+    sim.track_moves, sim.no_distance, sim.odometry_case = True, a["no_distance"], (a["seed"], e)
     sim.reset(np.random.default_rng(a["seed"] + e))
     R.reset_actors(sim)
     pool = R.GoalPool(settings)
@@ -243,6 +244,7 @@ def main() -> int:
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--tau", type=float)
     p.add_argument("--mirrored", action="store_true")
+    p.add_argument("--no_distance", action="store_true", help="A policy that sees its distance to the target gets 0 instead.")
     p.add_argument("--arms", default="goal", choices=["goal", "rest"])
     p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"])
     p.add_argument("--drive", default="on", choices=["on", "off"])

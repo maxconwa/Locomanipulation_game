@@ -43,7 +43,7 @@ if REPO not in Path(locomanipulation_game.__file__).resolve().parents:
 from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # noqa: E402
 
 from isaaclab.actuators import IdealPDActuator  # noqa: E402
-from isaaclab.managers import EventTermCfg  # noqa: E402
+from isaaclab.managers import EventTermCfg, ObservationTermCfg  # noqa: E402
 from isaaclab.utils.math import quat_from_euler_xyz, quat_mul  # noqa: E402
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
 from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
@@ -52,6 +52,7 @@ import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.tasks.locomanip_marl.hip_roll_drive import reported_joint_state  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, read_run_env, replay_run  # noqa: E402
 
+from evals.common.target_odometry import TargetOdometry  # noqa: E402
 from evals.isaac import env as E  # noqa: E402
 
 CASES = K.load(args.cases)
@@ -167,6 +168,53 @@ def write_sensors(base):
     imu.vib_hz[:], imu.vib_phase[:] = tensor("vib_hz", dev), tensor("vib_phase", dev)
 
 
+ODOMETRY = {"model": None, "step": 0, "out": None}
+
+
+def target_odometry(env) -> torch.Tensor:
+    """The legs' distance to where the move should end, as MuJoCo's test gives it (sim.py): one step of the model per policy step."""
+    if ODOMETRY["model"] is None or not getattr(env, "common_step_counter", 0):
+        return torch.zeros(env.num_envs, 3, device=env.device)
+    if ODOMETRY["step"] != env.common_step_counter:
+        vel, d = env.command_manager.get_term("base_velocity"), env.scene["robot"].data
+        q = d.root_quat_w
+        yaw = torch.atan2(2 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1 - 2 * (q[:, 2] ** 2 + q[:, 3] ** 2))
+        out = ODOMETRY["model"].step(*(x.cpu().numpy() for x in (torch.cat([d.root_pos_w[:, :2], yaw[:, None]], 1), vel.command[:, :3], vel.vel_command_b)))
+        ODOMETRY.update(step=env.common_step_counter, out=torch.tensor(out, dtype=torch.float, device=env.device))
+    return ODOMETRY["out"]
+
+
+def critic_blank(env) -> torch.Tensor:
+    """The critic's five numbers of the JAX port's short moves: the critic plays no part in a test."""
+    return torch.zeros(env.num_envs, 5, device=env.device)
+
+
+def short_move_inputs(env_cfg):
+    """The inputs that a run of the JAX port's short_moves.py has and main's task doesn't."""
+    run = read_run_env(run_dir)
+    if not run.get("short_moves"):
+        return
+    env_cfg.legs_symmetry_loss_scale = 0.0   # training's; its mirror doesn't know the new input
+    if "target_distance" in run["observations"]["critic"]:
+        env_cfg.observations.critic.target_distance = ObservationTermCfg(func=critic_blank)
+    if "target_odometry" in run["observations"]["legs"]:
+        env_cfg.observations.legs.target_odometry = ObservationTermCfg(func=target_odometry)
+        ODOMETRY["model"] = TargetOdometry(run["short_moves"], np.arange(len(CASES["test"])), K.DT, int(CASES["seed"]),
+                                           CASES["test"] == K.TESTS.index("moves"))
+
+
+def check_order(base):
+    """A run with short moves: each actor's inputs in the run's own order. A wrong order has the right size, so nothing else would complain."""
+    run = read_run_env(run_dir)
+    if not run.get("short_moves"):
+        return
+    for agent in base.possible_agents:
+        want = [k for k, v in run["observations"][agent].items() if isinstance(v, dict) and "func" in v]
+        got = list(base.observation_manager.active_terms[agent])
+        if got != want:
+            raise SystemExit(f"{agent}: the env's inputs are {got}, the run's {want}")
+
+
 @hydra_task_config(task, "skrl_mappo_cfg_entry_point")
 def main(env_cfg, agent_cfg: dict):
     n, end = len(CASES["test"]), CASES["end"]
@@ -190,10 +238,12 @@ def main(env_cfg, agent_cfg: dict):
     vel_cfg.resampling_time_range, vel_cfg.rel_standing_envs = (1.0e6, 1.0e6), 1.0
     arm_cfg.debug_vis = vel_cfg.debug_vis = False
 
+    short_move_inputs(env_cfg)
     env = SkrlVecEnvWrapper(gym.make(task, cfg=env_cfg))
     base = env.unwrapped
     if abs(base.step_dt - K.DT) > 1e-9:
         raise SystemExit(f"the cases are for a policy step of {K.DT} s, this run's is {base.step_dt}")
+    check_order(base)
     runner = MarlRunner(env, agent_cfg)
     for agent in base.possible_agents:
         E.check_agent_fits(base, agent, run_dir, checkpoint)
@@ -303,7 +353,7 @@ def main(env_cfg, agent_cfg: dict):
     args.out.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(args.out, **rec, fell=fell, case=np.arange(n), mass=mass, cases=K.digest(CASES), simulator="isaac",
                         policy=checkpoint, correction=args.correction, colliders=args.colliders, shapes=shapes,
-                        commit=str(C.commit()))
+                        commit=str(C.commit()), sees_distance=ODOMETRY["model"] is not None)
     print(f"[policy tests] {n} cases, {int((fell >= 0).sum())} ended early -> {args.out}", flush=True)
 
 

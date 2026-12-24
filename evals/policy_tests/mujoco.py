@@ -199,6 +199,7 @@ def job(spec):
     settings = combined_settings(export, export)
     actors = {"legs": actor(export, "legs"), **({"arms": actor(export, "arms")} if correction else {})}
     sim = CaseSim(actors, settings, c)
+    sim.track_moves, sim.odometry_case = K.TESTS[int(c["test"])] == "moves", (int(every["seed"]), i)
     sim.start(np.random.default_rng([int(every["seed"]), i]))
     R.reset_actors(sim)
     T, end = int(every["end"].max()), int(c["end"])
@@ -226,7 +227,7 @@ def job(spec):
             fell = k
             break
     shapes = collision_shapes(sim.m)
-    return i, rec, fell, float(sim.m.body_mass.sum()), shapes
+    return i, rec, fell, float(sim.m.body_mass.sum()), shapes, "target_odometry" in sim.obs_terms["legs"]
 
 
 def collision_shapes(m) -> str:
@@ -257,7 +258,7 @@ def main() -> int:
     from evals.common import conditions
     np.savez_compressed(a.out, **rec, fell=np.array([g[2] for g in got]), case=np.array(which), mass=np.array([g[3] for g in got]),
                         cases=K.digest(c), simulator="mujoco", policy=str(a.export), correction=a.correction,
-                        colliders=a.colliders, shapes=got[0][4], commit=str(conditions.commit()))
+                        colliders=a.colliders, shapes=got[0][4], commit=str(conditions.commit()), sees_distance=got[0][5])
     print(f"[policy tests] {len(which)} cases, {sum(g[2] >= 0 for g in got)} falls -> {a.out}")
     return 0
 
