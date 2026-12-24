@@ -47,6 +47,7 @@ class VelocityCommand:
         self.alpha = lowpass_gain(c["command_filter_tau"], step_dt)
         self.settle = int(round(c["sport_settle_s"] / step_dt))
         self.short = cfg.get("short_moves")
+        self.follows = None
         self.stds = {"lin": np.array(c["lin_vel_stds"]), "ang": np.array(c["ang_vel_stds"])}
 
     def init(self, n: int) -> dict:
@@ -171,6 +172,9 @@ class VelocityCommand:
                                 ("ang", e["seg_yaw"], jp.abs(e["seg_cmd"][:, 2]))):
             judged = had & (asked >= c["min_cos_speed"])
             hit = judged & ~fell & (err / jp.maximum(e["seg_steps"], 1.0) < self.std(s, key))
+            if self.follows:  # target.py: standing still is no hit, however slow the walk asked for
+                judged &= asked >= self.follows[key]
+                hit &= judged & (err / jp.maximum(e["seg_steps"], 1.0) < self.follows["share"] * asked)
             n = a["counts"][key] + jp.stack([hit.sum(), judged.sum()])
             full, share, old = n[1] >= c["kernel_window_segments"], n[0] / jp.maximum(n[1], 1.0), a["stage"][key]
             up = (share >= c["kernel_promote_share"]) & (old < len(self.stds[key]) - 1)

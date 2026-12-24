@@ -28,6 +28,9 @@ TARGET = dict(
     points=(3, 8), leg_m=(0.5, 1.5), bend_rad=np.pi / 2, next_m=(0.3, 0.6),
     band=4.0, band_steps=40000,                           # "arrived" starts this many times wider and narrows to the law's own over these steps after the warm start
     speed=(0.1, 0.5), turn_speed=(0.2, 1.0), hold_s=(2.0, 6.0), late=2.0,  # late: times the nominal time under way, then the target is replaced
+    # a stretch moves a kernel only if at least this much was asked on average (m/s, rad/s), and counts as a hit only if its error is
+    # under this share of it: else corrections at .15 rad/s let a robot that never turns narrow the turn's kernel to its last stage
+    kernel_follows=dict(lin=0.1, ang=0.2, share=0.5),
     kernel_window_segments=7000)                          # one walk to a target is judged where velocity commands gave about three stretches
 ODOMETRY = dict(every=(3, 10), delay_steps=(2, 15), noise=(0.005, 0.005, 0.005), offset=(0.01, 0.01, 0.01), offset_s=5.0)
 # every: policy steps between readings, per episode (33 to 10 Hz). Measured on the real robot over 15 bags: 30 Hz (7 bags 10 Hz),
@@ -92,6 +95,7 @@ class TargetCommand(VelocityCommand):
 
     def __init__(self, cfg, step_dt):
         super().__init__(cfg, step_dt)
+        self.follows = cfg["target"]["kernel_follows"]
         self.t, self.o, self.eps, self.K = cfg["target"], cfg["target"]["odometry"], cfg["zero_cmd_eps"], cfg["target"]["points"][1]
 
     def init(self, n):
