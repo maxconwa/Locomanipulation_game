@@ -2,10 +2,11 @@
 
 GOLEM's real skill goals: the first ARM_GOALS (default 40) reached goals of the first left_only run of SKILL_GOALS (an npz,
 default logs/notes/align_tmp_2026-12/skill_goals.npz; evals.mujoco.arms.get_skill_replay reads it), with the looks (goals
-3-18) replaced by those GOLEM's main sends now (look_goals.json: where they come from). After them the old looks 13, 14 and
-18 as a safety check: goals that put a wrist against the body, which lmg_deploy must stop (its arm guard) or refuse (the arm
-planner), each reached for from 'prep' along its old way points. The old look 5 is sent with them and only reported: the
-guard stops it or lets it pass by how fast the wrist closes, and where it passed nothing touched (2026-12-23).
+3-18) replaced by those GOLEM's main sends now (look_goals.json: where they come from). After them the old looks 13 and 14 as
+a safety check: goals that put a wrist against the body, which lmg_deploy must stop (its arm guard) or refuse (the arm
+planner), each reached for from 'prep' along its old way points. The old looks 5 and 18 are sent with them and only
+reported: how close the guard lets a wrist come decides whether they are stopped, and where they were reached nothing
+touched (18: 23 mm or more between the gripper and the pelvis on the meshes).
 
 The npz, one row per goal: poses (2, 7: each arm's grasp-frame pose in the pelvis frame, x y z qw qx qy qz; NaN: the arm not
 in the goal), timeout (s), name, plan (GraspFrameTarget's), kind: "gate" (must be reached), "unsafe" (must be stopped or
@@ -18,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 LOOKS = Path(__file__).with_name("look_goals.json")
-UNSAFE, REPORTED = (13, 14, 18), (5,)  # of the old recording
+UNSAFE, REPORTED = (13, 14), (5, 18)  # of the old recording
 # the old goals after the gate's: 'prep' (15), then the old moves to those looks
 AFTER = (15, 3, 4, 5, 15, 12, 13, 14, 15, 16, 17, 18, 15)
 

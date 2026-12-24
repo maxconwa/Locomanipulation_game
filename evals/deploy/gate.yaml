@@ -15,8 +15,8 @@ golem:                       # evals/deploy/golem: the export under lmg_deploy i
                              # the goal's last 0.5 s of feedback
   min_arm_reached: 1.0       # share of goals reached
   # the goals: evals/deploy/golem/goals.py. Since 2026-12-23 goals 3-18, the hand-camera looks, are the ones GOLEM's main
-  # sends (look_goals.json has their source); the old looks 13, 14 and 18 put a wrist against the body and are now a check of
-  # their own: all must be stopped by the arm guard or refused by the planner; the old look 5 is only reported (Max)
+  # sends (look_goals.json has their source); the old looks 13 and 14 put a wrist against the body and are now a check of
+  # their own: both must be stopped by the arm guard or refused by the planner; the old looks 5 and 18 are only reported (Max)
 
 parity:                      # evals/deploy/parity.py (Isaac): lmg_deploy against the training env
   tolerance: 2.0e-3          # every comparison's worst difference (its own default)

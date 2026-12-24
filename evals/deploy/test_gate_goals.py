@@ -26,8 +26,8 @@ def test_the_unsafe_looks_follow_on_their_old_way():
     out = G.build(old(), LOOKS)
     after = [int(out["poses"][i][0, 0]) for i in range(40, len(out["kind"]))]
     assert after == list(G.AFTER)
-    assert [a for a, k in zip(after, out["kind"][40:]) if k == "unsafe"] == [13, 14, 18]
-    assert [a for a, k in zip(after, out["kind"][40:]) if k == "reported"] == [5]
+    assert [a for a, k in zip(after, out["kind"][40:]) if k == "unsafe"] == [13, 14]
+    assert [a for a, k in zip(after, out["kind"][40:]) if k == "reported"] == [5, 18]
 
 
 def test_looks_are_poses_main_would_send():
