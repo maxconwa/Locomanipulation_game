@@ -241,6 +241,10 @@ for it in range(first_it, -(-steps // rollout)):
         for k in ("walking", "standing", "late"):  # per second in that state
             if m[f"share_{k}"] > 0:
                 put(f"Target/reward_per_s_{k}", m[f"reward_{k}"] / m[f"share_{k}"])
+        for k in ("forward", "sideways", "turn"):  # next to Curriculum/stage: a kernel must not run ahead of the robot
+            if m[f"count_{k}"] > 0:
+                put(f"Target/followed_{k}", m[f"done_{k}"] / m[f"asked_{k}"])
+                put(f"Target/right_way_{k}", m[f"right_{k}"] / m[f"count_{k}"])
         put("Target/missed_share", m["missed"] / max(float(m["missed"] + m["ended"]), 1e-9))
         if m["ended"] > 0:
             for k, name in (("miss", "miss_m"), ("miss_yaw", "miss_rad"), ("hit", "share_4cm_008rad"), ("between", "share_4_to_6cm")):

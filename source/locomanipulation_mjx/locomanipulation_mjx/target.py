@@ -30,7 +30,7 @@ TARGET = dict(
     speed=(0.1, 0.5), turn_speed=(0.2, 1.0), hold_s=(2.0, 6.0), late=2.0,  # late: times the nominal time under way, then the target is replaced
     # a stretch moves a kernel only if at least this much was asked on average (m/s, rad/s), and counts as a hit only if its error is
     # under this share of it: else corrections at .15 rad/s let a robot that never turns narrow the turn's kernel to its last stage
-    kernel_follows=dict(lin=0.1, ang=0.2, share=0.5),
+    kernel_follows=dict(lin=0.1, ang=0.2, share=0.5, side_count=100),  # side_count: stretches mostly sideways in a window, from which on they count apart
     kernel_window_segments=7000)                          # one walk to a target is judged where velocity commands gave about three stretches
 ODOMETRY = dict(every=(3, 10), delay_steps=(2, 15), noise=(0.005, 0.005, 0.005), offset=(0.01, 0.01, 0.01), offset_s=5.0)
 # every: policy steps between readings, per episode (33 to 10 Hz). Measured on the real robot over 15 bags: 30 Hz (7 bags 10 Hz),
@@ -107,7 +107,8 @@ class TargetCommand(VelocityCommand):
             "age": z(), "deadline": z(), "hold": z(), "cancel": z(), "wait": no, "kind": jp.zeros(n, jp.int32),
             "odom": {"past": z(self.o["delay_steps"][1] + 1, 3), "offset": z(3), "read": z(3), "yaw": z(), "due": jp.zeros(n, jp.int32),
                      "every": jp.ones(n, jp.int32), "delay": jp.zeros(n, jp.int32)},
-            "width": jp.ones((n, 2)) * 100.0, "been": no, "ended": no, "missed": no, "lost": no, "restart": no, "arrived": no, "miss": z(2)}
+            "width": jp.ones((n, 2)) * 100.0, "been": no, "ended": no, "missed": no, "lost": no, "restart": no, "arrived": no, "miss": z(2), "follow": z(3, 3), "seg_axes": z(2)}
+        s["all"]["counts"]["side"] = jp.zeros_like(s["all"]["counts"]["lin"])
         return s
 
     # ------------------------------------------------------------ what the rewards and the observations read
@@ -205,9 +206,13 @@ class TargetCommand(VelocityCommand):
         e, dt = s["env"], self.dt
         mean, v = cycle_push(e["vel"], vel)
         asked, cmd = cycle_push(e["cmd"], e["command"])
+        # for the log, forwards, sideways and turning apart, where enough is asked: how much is asked, how much of it is done, and whether the right way
+        on3 = jp.abs(asked) >= jp.array([self.follows["lin"], self.follows["lin"], self.follows["ang"]])
+        follow = jp.stack([jp.abs(asked), mean * jp.sign(asked), (mean * asked > 0.0).astype(mean.dtype)], 1) * on3[:, None]
         moving = (jp.linalg.norm(e["command"], axis=1) >= self.eps).astype(mean.dtype)
         size = jp.stack([jp.linalg.norm(e["command"][:, :2], axis=1), jp.zeros_like(moving), jp.abs(e["command"][:, 2])], 1)
-        e = {**e, "vel": v, "cmd": cmd, "seg_steps": e["seg_steps"] + moving, "since": e["since"] + 1.0, "seg_cmd": e["seg_cmd"] + size * moving[:, None],
+        e = {**e, "follow": follow, "vel": v, "cmd": cmd, "seg_steps": e["seg_steps"] + moving, "since": e["since"] + 1.0, "seg_cmd": e["seg_cmd"] + size * moving[:, None],
+             "seg_axes": e["seg_axes"] + jp.abs(e["command"][:, :2]) * moving[:, None],
              "seg_xy": e["seg_xy"] + moving * jp.linalg.norm(asked[:, :2] - mean[:, :2], axis=1),
              "seg_yaw": e["seg_yaw"] + moving * jp.abs(asked[:, 2] - mean[:, 2]), "age": e["age"] + dt * ~e["stand"], "hold": e["hold"] - dt * e["stand"]}
         s = {"env": e, "all": {**s["all"], "ring": self._sample({"env": e, "all": s["all"]}, mean, step)}}

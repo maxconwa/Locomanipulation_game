@@ -18,7 +18,7 @@ def quat(yaw):
     return jp.stack([jp.cos(yaw / 2), 0 * yaw, 0 * yaw, jp.sin(yaw / 2)], 1)
 
 
-def walk(steps, practice=True, cfg=CFG, lag=0.3, noise=True, band=1.0, push=None, turns=1.0):
+def walk(steps, practice=True, cfg=CFG, lag=0.3, noise=True, band=1.0, push=None, turns=1.0, sideways=1.0):
     cfg = {**cfg, "target": {**cfg["target"]}}
     if not noise:
         cfg["target"]["odometry"] = {**cfg["target"]["odometry"], "noise": (0.0,) * 3, "offset": (0.0,) * 3}
@@ -32,7 +32,7 @@ def walk(steps, practice=True, cfg=CFG, lag=0.3, noise=True, band=1.0, push=None
         e = s["env"]
         out = {k: e[k] for k in ("target", "stand", "ended", "missed", "restart", "arrived", "miss", "kind", "command", "at", "fresh", "way", "age", "limits", "lost", "been", "deadline", "hold", "width")}
         out |= {"pose": pose, "obs": c.odometry(s), "critic": c.target_error(s, z, quat(pose[:, 2])), "stage": s["all"]["stage"]["lin"], "stage_ang": s["all"]["stage"]["ang"]}
-        v = v + DT / lag * (e["command"] * jp.array([1.0, 1.0, turns]) - v)
+        v = v + DT / lag * (e["command"] * jp.array([1.0, sideways, turns]) - v)
         if push is not None:  # shoved aside while it stands
             pose = pose + jp.where((e["stand"] & (jp.arange(N) % 2 == 0) & (i % push == 0))[:, None], jp.array([0.1, 0.0, 0.0]), 0.0)
         cos, sin = jp.cos(pose[:, 2]), jp.sin(pose[:, 2])
@@ -102,6 +102,16 @@ def test_a_robot_that_does_not_turn_does_not_narrow_the_turns_kernel():
     assert stages(0.03, ang=0.1, share=np.inf) >= 2  # the rule before
     assert stages(0.03) == 0
     assert stages(1.0) >= 4
+
+
+def test_a_robot_that_does_not_step_sideways_does_not_narrow_the_walks_kernel():
+    def stages(sideways, side_count):
+        cfg = {**CFG, "commands": {**CFG["commands"], "base_velocity": {**CFG["commands"]["base_velocity"], "kernel_window_segments": 100}},
+               "target": {**CFG["target"], "kernel_follows": {**CFG["target"]["kernel_follows"], "side_count": side_count}}}
+        return walk(4000, cfg=cfg, sideways=sideways, band=4.0)[2]["stage"][-1]
+    assert stages(0.3, 10**9) >= 2  # not judged apart
+    assert stages(0.3, 5) == 0
+    assert stages(1.0, 5) >= 3
 
 
 def test_tracking_pays_the_asked_speed_and_not_standing():

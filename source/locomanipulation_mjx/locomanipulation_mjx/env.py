@@ -372,6 +372,8 @@ class Env:
             c = velocity["env"]
             step_log.update({k: c[k].sum() for k in ("ended", "missed", "lost", "restart", "arrived")}, miss=(c["miss"][:, 0] * c["ended"]).sum(), miss_yaw=(c["miss"][:, 1] * c["ended"]).sum(),
                             hit=((c["miss"][:, 0] <= 0.04) & (c["miss"][:, 1] <= 0.08) & c["ended"]).sum(), between=((c["miss"][:, 0] > 0.04) & (c["miss"][:, 0] <= 0.06) & c["ended"]).sum())
+            for i, k in enumerate(("forward", "sideways", "turn")):
+                step_log.update({f"asked_{k}": c["follow"][:, 0, i].sum(), f"done_{k}": c["follow"][:, 1, i].sum(), f"right_{k}": c["follow"][:, 2, i].sum(), f"count_{k}": (c["follow"][:, 0, i] > 0).sum()})
             log["target"] = step_log
         still = jp.linalg.norm(velocity["env"]["command"], axis=1) < L.zero_cmd_eps
         wrists = jp.concatenate([links.pos[:, self.wrist], links.quat[:, self.wrist]], -1)

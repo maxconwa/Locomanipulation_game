@@ -177,11 +177,18 @@ class VelocityCommand:
                 hit &= judged & (err / jp.maximum(e["seg_steps"], 1.0) < self.follows["share"] * asked)
             n = a["counts"][key] + jp.stack([hit.sum(), judged.sum()])
             full, share, old = n[1] >= c["kernel_window_segments"], n[0] / jp.maximum(n[1], 1.0), a["stage"][key]
+            if self.follows and key == "lin":  # sideways is asked for less: judged apart too, the lower share counts
+                side = judged & (e["seg_axes"][:, 1] > e["seg_axes"][:, 0])
+                m = a["counts"]["side"] + jp.stack([(hit & side).sum(), side.sum()])
+                share = jp.where(m[1] >= self.follows["side_count"], jp.minimum(share, m[0] / jp.maximum(m[1], 1.0)), share)
+                counts["side"] = jp.where(full, 0.0, m)
             up = (share >= c["kernel_promote_share"]) & (old < len(self.stds[key]) - 1)
             down = ~up & (share < c["kernel_demote_share"]) & (old > 0)
             stage[key] = jp.where(full, old + up - down, old).astype(jp.int32)
             counts[key] = jp.where(full, 0.0, n)
         cleared = {k: jp.where(mask, 0.0, e[k]) for k in ("seg_steps", "seg_xy", "seg_yaw")}
+        if self.follows:
+            cleared["seg_axes"] = e["seg_axes"] * ~mask[:, None]
         return {"env": {**e, **cleared}, "all": {**a, "counts": counts, "stage": stage}}
 
     # ------------------------------------------------------------ the tracking metrics
