@@ -73,9 +73,10 @@ def job(spec):
             came = came if came is not None or not walk.arrived[0] else k * dt
         return track, hands, trips, came
     rows, standing = [], run(n(T.SETTLE_S))
+    toppled = standing is None  # before its first target: that one counts as a fall
     for i in range(int(c["targets"])):
         row = {"robot": e, "group": T.GROUPS[int(c["group"])], "target": i, "distance": float(np.linalg.norm(c["points"][i, c["count"][i] - 1])), "turn": float(c["end"][i]),
-               "seconds": float(c["seconds"][i]), "fell": True, "tried": standing is not None}
+               "seconds": float(c["seconds"][i]), "fell": True, "tried": standing is not None or (toppled and i == 0)}
         rows.append(row)
         if standing is None:
             continue
