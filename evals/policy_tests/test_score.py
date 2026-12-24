@@ -39,6 +39,12 @@ def test_a_perfect_recording_scores_perfectly():
     assert out["verdict"] == "MARKS MISSING"   # as long as Max has not set every mark
 
 
+def test_the_report_says_when_a_policy_sees_its_distance():
+    c, r = made_up()
+    assert "told how far" not in S.markdown([S.score(r, c)])   # an older recording has no such key
+    assert "told how far" in S.markdown([S.score({**r, "sees_distance": np.array(True)}, c)])
+
+
 def test_a_fall_is_a_fall_whoever_saw_it():
     """A lean only the shared rule sees, and an end only Isaac's own rule sees, both count; nothing after them does."""
     c, r = made_up()

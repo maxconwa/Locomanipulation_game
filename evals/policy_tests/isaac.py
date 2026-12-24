@@ -199,7 +199,20 @@ def short_move_inputs(env_cfg):
         env_cfg.observations.critic.target_distance = ObservationTermCfg(func=critic_blank)
     if "target_odometry" in run["observations"]["legs"]:
         env_cfg.observations.legs.target_odometry = ObservationTermCfg(func=target_odometry)
-        ODOMETRY["model"] = TargetOdometry(run["short_moves"], len(CASES["test"]), K.DT, int(CASES["seed"]), CASES["test"] == K.TESTS.index("moves"))
+        ODOMETRY["model"] = TargetOdometry(run["short_moves"], np.arange(len(CASES["test"])), K.DT, int(CASES["seed"]),
+                                           CASES["test"] == K.TESTS.index("moves"))
+
+
+def check_order(base):
+    """A run with short moves: each actor's inputs in the run's own order. A wrong order has the right size, so nothing else would complain."""
+    run = read_run_env(run_dir)
+    if not run.get("short_moves"):
+        return
+    for agent in base.possible_agents:
+        want = [k for k, v in run["observations"][agent].items() if isinstance(v, dict) and "func" in v]
+        got = list(base.observation_manager.active_terms[agent])
+        if got != want:
+            raise SystemExit(f"{agent}: the env's inputs are {got}, the run's {want}")
 
 
 @hydra_task_config(task, "skrl_mappo_cfg_entry_point")
@@ -230,6 +243,7 @@ def main(env_cfg, agent_cfg: dict):
     base = env.unwrapped
     if abs(base.step_dt - K.DT) > 1e-9:
         raise SystemExit(f"the cases are for a policy step of {K.DT} s, this run's is {base.step_dt}")
+    check_order(base)
     runner = MarlRunner(env, agent_cfg)
     for agent in base.possible_agents:
         E.check_agent_fits(base, agent, run_dir, checkpoint)
@@ -339,7 +353,7 @@ def main(env_cfg, agent_cfg: dict):
     args.out.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(args.out, **rec, fell=fell, case=np.arange(n), mass=mass, cases=K.digest(CASES), simulator="isaac",
                         policy=checkpoint, correction=args.correction, colliders=args.colliders, shapes=shapes,
-                        commit=str(C.commit()))
+                        commit=str(C.commit()), sees_distance=ODOMETRY["model"] is not None)
     print(f"[policy tests] {n} cases, {int((fell >= 0).sum())} ended early -> {args.out}", flush=True)
 
 

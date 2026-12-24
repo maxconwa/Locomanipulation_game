@@ -15,7 +15,7 @@ EXACT = {**CFG, "odometry": {**CFG["odometry"], "every": 1, "delay_steps": (0, 0
 
 def walk(cfg, tracked, share=0.5, raw=(0.2, 0.0, 0.0), hold=100, steps=500, n=2, seed=3):
     """Stand 1 s, move `hold` steps covering `share` of the way, stand. -> per step the pose and the reading."""
-    o, pose, command, out = T.TargetOdometry(cfg, n, 0.01, seed, tracked), np.tile([1.0, -2.0, 0.7], (n, 1)), np.zeros((n, 3)), []
+    o, pose, command, out = T.TargetOdometry(cfg, range(n), 0.01, seed, tracked), np.tile([1.0, -2.0, 0.7], (n, 1)), np.zeros((n, 3)), []
     for k in range(steps):
         asked = np.tile(raw, (n, 1)) if 100 <= k < 100 + hold else np.zeros((n, 3))
         pose = T.ahead(pose, 0.01 * share * command)
@@ -40,6 +40,19 @@ def test_the_errors_have_their_size():
     assert np.allclose(out[-1][1].std(0), size, rtol=0.05) and np.abs(out[-1][1].mean(0)).max() < 0.002
 
 
+def test_a_case_has_the_same_errors_in_both_simulators():
+    """Isaac has one model for the 400 robots, MuJoCo one for each case."""
+    n, rng = 400, np.random.default_rng(0)
+    tracked = np.arange(n) >= 300
+    every, each = T.TargetOdometry(CFG, range(n), 0.01, 5, tracked), [T.TargetOdometry(CFG, [i], 0.01, 5, tracked[i]) for i in range(n)]
+    pose, asked = np.zeros((n, 3)), rng.uniform(-0.3, 0.3, (n, 3))
+    for k in range(60):
+        pose, now = pose + rng.normal(size=(n, 3)) * 0.005, asked * (10 <= k < 40)
+        one = np.concatenate([m.step(pose[i:i + 1], now[i:i + 1], now[i:i + 1]) for i, m in enumerate(each)])
+        assert np.array_equal(every.step(pose, now, now), one), k
+    assert np.abs(one[300:]).max() > 0.02 and len(np.unique(every.delay)) == 11
+
+
 @pytest.mark.skipif("LMG_MJX" not in os.environ, reason="needs LMG_MJX and jax")
 def test_without_random_errors_it_is_the_ports():
     sys.path.insert(0, os.environ["LMG_MJX"])
@@ -56,7 +69,7 @@ def test_without_random_errors_it_is_the_ports():
     extra = {"take": jp.ones(n, bool), "raw": jp.tile(jp.asarray(raw), (n, 1)), "left": jp.full(n, 1.5), "stop": jp.full(n, 9.0),
              "odom": {"noise": z, "offset": z, "blind": jp.zeros(n, bool), "delay": jp.full(n, 7)}}
     s = port.reset(port.init(n), jp.ones(n, bool), jp.zeros(n, bool), ordinary(0.505, True))
-    mine, pose = T.TargetOdometry({"odometry": late, "distance": CFG["distance"]}, n, 0.01, 0, True), np.tile([0.3, 0.1, -0.4], (n, 1))
+    mine, pose = T.TargetOdometry({"odometry": late, "distance": CFG["distance"]}, range(n), 0.01, 0, True), np.tile([0.3, 0.1, -0.4], (n, 1))
     for k in range(500):
         q = np.stack([np.cos(pose[:, 2] / 2), 0 * pose[:, 2], 0 * pose[:, 2], np.sin(pose[:, 2] / 2)], 1)
         s = port.step(s, jp.asarray(np.c_[pose[:, :2], np.ones(n)]), jp.asarray(q), z, k, {**ordinary(9.0, False), "short": extra}, True)

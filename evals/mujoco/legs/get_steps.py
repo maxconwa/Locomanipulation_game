@@ -112,7 +112,7 @@ def job(spec):
     sim = R.make_sim(settings, a["export"], a["export"], a["plant"], drive=a["drive"])
     if a["mirrored"]:
         sim.actors["legs"] = Mirrored(lambda: R.actor(a["export"], "legs"), mirror_spec(sim.obs_terms["legs"]))
-    sim.track_moves, sim.no_distance = True, a["no_distance"]
+    sim.track_moves, sim.no_distance, sim.odometry_case = True, a["no_distance"], (a["seed"], e)
     sim.reset(np.random.default_rng(a["seed"] + e))
     R.reset_actors(sim)
     pool = R.GoalPool(settings)

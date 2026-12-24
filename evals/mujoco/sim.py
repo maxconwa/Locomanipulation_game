@@ -331,6 +331,7 @@ class MarlMujoco:
         # the legs' distance to where the move should end (evals/common/target_odometry.py), for a run that trained on it.
         # track_moves: whether moves keep their target through the stop, as after /skill/step; set before the first step
         self.odometry_cfg, self.track_moves, self.no_distance = settings.get("target_odometry"), False, False
+        self.odometry_case = None          # (seed, case) its errors follow from; None: drawn from the sim's own noise
         self.reward_share = default_reward_share(settings)  # each agent's lambda, which its actor observes
         jid = {n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n) for n in ALL_NAMES}
         self.qadr = np.array([m.jnt_qposadr[jid[n]] for n in ALL_NAMES])
@@ -1033,7 +1034,8 @@ class MarlMujoco:
         self._filter_command()
         if self.odometry_cfg:
             if self._odometry is None:
-                self._odometry = TargetOdometry(self.odometry_cfg, 1, self.policy_dt, int(self.rng.integers(2**31)), self.track_moves, self.no_distance)
+                seed, case = self.odometry_case or (int(self.rng.integers(2**31)), 0)
+                self._odometry = TargetOdometry(self.odometry_cfg, [case], self.policy_dt, seed, self.track_moves, self.no_distance)
             p, q = self.root()
             yaw = math.atan2(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] ** 2 + q[3] ** 2))
             self._odometry.step([[p[0], p[1], yaw]], [self.observed_cmd()], [np.asarray(self.vel_cmd, float)])
