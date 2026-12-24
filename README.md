@@ -20,7 +20,8 @@ package.
   deg of forward, kept when damped least squares reaches them without self-collision; 10% are the rest pose. Half
   carry a hidden world flag: fixed in the world while the robot stands, riding on the pelvis while it walks. A
   curriculum of ten levels adds a height offset to the world-fixed goals, out to [-0.5, +0.1] m: past the standing
-  reach, only the legs changing the pelvis height reach them.
+  reach, only the legs changing the pelvis height reach them. The level moves on the share of goals reached at 5 cm /
+  20 deg (held 1 s): up at 0.8, down under 0.4.
 - **Arms.** A base controller (the goal's joint solution re-solved every step, a synchronized joint-space trajectory
   to it, a gravity offset and an integral of the measured pose error) plus the policy's integrated residual.
 - **Legs.** Joint targets about the standing pose. Their reward has no pelvis-height term, and they see the wrist

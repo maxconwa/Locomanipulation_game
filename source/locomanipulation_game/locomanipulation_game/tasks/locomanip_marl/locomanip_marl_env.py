@@ -378,7 +378,11 @@ class LocoManipMarlEnv(DirectMARLEnv):
                 history[ids] = default[:, term._joint_ids].unsqueeze(1)
         prepose = self._prepose.active[env_ids].float()
         supported = (self._prepose.share0[env_ids] > 0.0).float()
-        return {"Prepose/reset_share": prepose.mean(), "Prepose/supported_share": supported.mean()}
+        log = {"Prepose/reset_share": prepose.mean(), "Prepose/supported_share": supported.mean()}
+        crouched = getattr(self, "crouch_started", None)  # mdp.crouch_reset's starts
+        if crouched is not None:
+            log["Crouch/reset_share"] = crouched[env_ids].float().mean()
+        return log
 
     def physx_body_props(self) -> tuple[torch.Tensor, torch.Tensor]:
         """(masses (num_envs, bodies), material properties (num_envs, shapes, 3)) of the robot as PhysX holds them, on

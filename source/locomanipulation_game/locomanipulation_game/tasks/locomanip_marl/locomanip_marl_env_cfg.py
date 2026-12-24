@@ -350,22 +350,28 @@ class LegsRewardsCfg:
     knee_distance = RewTerm(func=mdp.body_pair_offset_band, weight=0.5, params={
         "asset_cfg": SceneEntityCfg("robot", body_names=KNEE_LINK_NAMES, preserve_order=True), "axis": 1,
         "min_dist": KNEE_DISTANCE_RANGE[0], "max_dist": KNEE_DISTANCE_RANGE[1]})
-    # standing, the knees within KNEE_STANDING_OFFSET of the default pose
+    # standing, the pelvis at the arm goal's height target (mdp.ArmTargetsCommand: the stance unless a low world-fixed
+    # goal asks for a crouch; off while arm_targets.crouch_max_drop is 0)
+    pelvis_height_goal = RewTerm(func=mdp.pelvis_height_for_goal, weight=0.0, params={
+        "command_name": ARM_COMMAND, "velocity_command_name": "base_velocity"})
+    # standing, the knees within KNEE_STANDING_OFFSET of the default pose (met while arm_targets.crouch_allowed())
     knee_standing = RewTerm(func=mdp.joint_offset_band, weight=1.0, params={
         "asset_cfg": SceneEntityCfg("robot", joint_names=".*_knee_joint"), "max_offset": KNEE_STANDING_OFFSET,
-        "command_name": "base_velocity"})
+        "command_name": "base_velocity", "crouch_command": ARM_COMMAND})
     # standing, the feet side by side
     feet_stagger_standing = RewTerm(func=mdp.body_pair_offset_band, weight=1.0, params={
         "asset_cfg": _FEET, "axis": 0, "min_dist": 0.0, "max_dist": STANDING_STAGGER_MAX,
-        "command_name": "base_velocity"})
+        "command_name": "base_velocity", "relax_command": ARM_COMMAND})
     # standing, the load split evenly between the feet (full up to 52/48)
     feet_load_balance_standing = RewTerm(func=mdp.feet_load_balance_band, weight=3.0, params={
-        "sensor_cfg": _FEET_CONTACT_ORDERED, "max_imbalance": 0.02, "command_name": "base_velocity"})
+        "sensor_cfg": _FEET_CONTACT_ORDERED, "max_imbalance": 0.02, "command_name": "base_velocity",
+        "relax_command": ARM_COMMAND})
     orientation = RewTerm(func=mdp.flat_orientation_l2, weight=-30.0)
     lin_vel_z = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
     ang_vel_xy = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.2)
+    # (these three standing terms relaxed while arm_targets.balance_relaxed(): off by default)
     ang_vel_xy_standing = RewTerm(func=mdp.ang_vel_xy_standing_l2, weight=-5.0,
-                                  params={"command_name": "base_velocity"})
+                                  params={"command_name": "base_velocity", "relax_command": ARM_COMMAND})
     # --- effort
     torques = RewTerm(func=mdp.joint_torques_l2, weight=-1.0e-5, params={"asset_cfg": _LEGS})
     ankle_torque = RewTerm(func=mdp.joint_torques_l2, weight=-5.0e-5,
@@ -503,6 +509,12 @@ class MarlEventCfg:
         "feet_body_names": FOOT_LINK_NAMES, "support_body": "torso_link", "support_point": (0.0, 0.0, 0.55),
         "support_stiffness": 3000.0, "support_damping": 400.0, "tether_stiffness": 200.0, "tether_damping": 100.0,
     })
+    # crouched starts (mdp/crouch.py): a share (prob) of the resets the pre-pose did not take begin in a level-pelvis
+    # crouch, the knees 2c and the hip and ankle pitches -c from default, c ~ U(depth_range) rad (0.5: ~0.22 m down).
+    # After prepose. 0: off
+    crouch = EventTerm(func=mdp.crouch_reset, mode="reset", params={
+        "asset_cfg": SceneEntityCfg("robot"), "prob": 0.0, "depth_range": (0.05, 0.5),
+        "feet_body_names": FOOT_LINK_NAMES})
     # the motors' kp/kd and strength per env and joint, drawn at each reset
     actuator_scales = EventTerm(func=mdp.randomize_actuator_scales, mode="reset", params=dict(ACTUATOR_SCALES))
     # frames without an inertial in the URDF, which the USD import gave 1 kg each

@@ -81,31 +81,38 @@ def body_pair_offset_band(
     min_dist: float = 0.0,
     max_dist: float = 0.05,
     command_name: str | None = None,
+    relax_command: str | None = None,
 ) -> torch.Tensor:
     """In [0, 1]: 1 while one component of the two bodies' offset in the pelvis heading frame, |offset[axis]| (0
     fore-aft, 1 lateral), is within [min_dist, max_dist], exp(-100 x) at x m outside (0.37 at 1 cm, 0.05 at 3 cm): a
     reward for staying in the band only, the stance's width and stagger scored apart. With command_name, paid only
-    while standing is commanded (0 otherwise)."""
+    while standing is commanded (0 otherwise). With relax_command (the arm command), 1 while its balance_relaxed()."""
     data = env.scene[asset_cfg.name].data
     offset = data.body_pos_w[:, asset_cfg.body_ids[0]] - data.body_pos_w[:, asset_cfg.body_ids[1]]
     dist = quat_apply_inverse(yaw_quat(data.root_quat_w), offset)[:, axis].abs()
     outside = torch.clamp(min_dist - dist, min=0.0) + torch.clamp(dist - max_dist, min=0.0)
     score = torch.exp(-outside * 100.0)
+    if relax_command is not None:
+        score = torch.where(env.command_manager.get_term(relax_command).balance_relaxed(), 1.0, score)
     if command_name is not None:
         score = score * standing_command(env, env.command_manager.get_command(command_name)).float()
     return score
 
 
 def feet_load_balance_band(
-    env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, max_imbalance: float = 0.1, command_name: str = "base_velocity"
+    env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, max_imbalance: float = 0.1, command_name: str = "base_velocity",
+    relax_command: str | None = None,
 ) -> torch.Tensor:
     """In [0, 1] while standing is commanded (0 otherwise): each foot's share of the two feet's vertical contact force
     (mean over the policy step's physics substeps), exp(-20 * the excess of |share - 0.5| over max_imbalance), so 1
-    up to 60/40 at 0.1, 0.37 at 65/35, 0.14 at 70/30. Both feet unloaded scores as all on one."""
+    up to 60/40 at 0.1, 0.37 at 65/35, 0.14 at 70/30. Both feet unloaded scores as all on one. With relax_command (the
+    arm command), 1 while its balance_relaxed()."""
     sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
     fz = sensor.data.net_forces_w_history[:, :, sensor_cfg.body_ids, 2].clamp(min=0.0).mean(dim=1)
     share = fz[:, 0] / fz.sum(dim=1).clamp(min=1.0)
     score = torch.exp(-torch.clamp((share - 0.5).abs() - max_imbalance, min=0.0) * 20.0)
+    if relax_command is not None:
+        score = torch.where(env.command_manager.get_term(relax_command).balance_relaxed(), 1.0, score)
     return score * standing_command(env, env.command_manager.get_command(command_name)).float()
 
 

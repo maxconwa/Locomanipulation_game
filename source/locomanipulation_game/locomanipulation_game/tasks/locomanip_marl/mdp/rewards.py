@@ -15,6 +15,8 @@ from isaaclab.managers import ManagerTermBase, RewardTermCfg, SceneEntityCfg
 from isaaclab.sensors import ContactSensor
 from isaaclab.utils.math import quat_apply_inverse, yaw_quat
 
+from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
+
 from ..golem_safety import GOLEM_LIMITS
 from ..terrain import ground_height
 from .legs_rewards import STANCE_THRESHOLD, leg_phase, standing_command
@@ -74,11 +76,13 @@ class action_term_accel_l2(ManagerTermBase):
         return accel * getattr(env, "action_accel_scale", 1.0)
 
 
-def ang_vel_xy_standing_l2(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+def ang_vel_xy_standing_l2(env: ManagerBasedRLEnv, command_name: str, relax_command: str | None = None) -> torch.Tensor:
     """The pelvis's roll and pitch rate squared (base frame, rad^2/s^2) while standing is commanded (the stand/walk
-    gate), 0 otherwise."""
+    gate), 0 otherwise. With relax_command (the arm command), 0 while its balance_relaxed()."""
     w = env.scene["robot"].data.root_ang_vel_b[:, :2]
     standing = standing_command(env, env.command_manager.get_command(command_name))
+    if relax_command is not None:
+        standing = standing & ~env.command_manager.get_term(relax_command).balance_relaxed()
     return torch.sum(torch.square(w), dim=1) * standing.float()
 
 
@@ -195,15 +199,30 @@ def arm_target_pos_capped(env: ManagerBasedRLEnv, command_name: str, arm: int, c
 
 
 def joint_offset_band(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, max_offset: float, scale: float = 0.05,
-                      command_name: str | None = None) -> torch.Tensor:
+                      command_name: str | None = None, crouch_command: str | None = None) -> torch.Tensor:
     """In [0, 1]: the mean over asset_cfg's joints of 1 within max_offset (rad) of the default pose, exp(-x / scale) at
-    x rad beyond it. With command_name, paid only while standing is commanded (0 otherwise)."""
+    x rad beyond it. With command_name, paid only while standing is commanded (0 otherwise). With crouch_command (the
+    arm command), 1 while its crouch_allowed(): a crouch then costs nothing here."""
     data = env.scene[asset_cfg.name].data
     offset = (data.joint_pos[:, asset_cfg.joint_ids] - data.default_joint_pos[:, asset_cfg.joint_ids]).abs()
     score = torch.exp(-torch.clamp(offset - max_offset, min=0.0) / scale).mean(dim=1)
+    if crouch_command is not None:
+        allowed = env.command_manager.get_term(crouch_command).crouch_allowed()
+        score = torch.where(allowed, torch.ones_like(score), score)
     if command_name is not None:
         score = score * standing_command(env, env.command_manager.get_command(command_name)).float()
     return score
+
+
+def pelvis_height_for_goal(env: ManagerBasedRLEnv, command_name: str, velocity_command_name: str, band: float = 0.02,
+                           scale: float = 0.1) -> torch.Tensor:
+    """In [0, 1], paid only while standing is commanded: 1 with the pelvis (above the ground) within band m of the arm
+    command's pelvis_height_target() (the stance, or lower for a low world-fixed goal), exp(-x / scale) at x m
+    beyond."""
+    target = env.command_manager.get_term(command_name).pelvis_height_target()
+    height = env.scene["robot"].data.root_pos_w[:, 2] - ground_height(env)
+    score = torch.exp(-torch.clamp((height - target).abs() - band, min=0.0) / scale)
+    return score * standing_command(env, env.command_manager.get_command(velocity_command_name)).float()
 
 
 def target_near_bounds(env: ManagerBasedRLEnv, action_name: str, margin: float,

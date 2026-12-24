@@ -27,6 +27,8 @@ from isaaclab.utils.math import (
     subtract_frame_transforms,
 )
 
+from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
+
 from ..terrain import ground_height
 from .arm_kinematics import ArmKinematics
 from .legs_rewards import standing_command
@@ -424,6 +426,22 @@ class ArmTargetsCommand(CommandTerm):
     the pelvis height reach it (needs_legs). The level moves on the share of finished non-rest goals reached at the
     curriculum's own tolerance (curriculum_reach_pos_tol / _rot_tol held reach_hold_s), every curriculum_window
     goals: up at curriculum_up or more, down under curriculum_down. curriculum_fixed_level pins it (evals).
+
+    **Out-of-reach gate** (curriculum_gate "out_of_reach"). A goal with a height offset is out_of_reach when the arms
+    alone cannot reach it from where the pelvis is at the draw: damped least squares (out_of_reach_check_iters more
+    iterations from the draw's solution) leaves a wrist more than out_of_reach_tol from it. The level then moves on
+    those goals alone, reached at curriculum_out_of_reach_pos_tol / _rot_tol held reach_hold_s (the legs brought the
+    goal into the arms' reach): up at curriculum_up_out_of_reach or more, or when a window holds fewer than
+    curriculum_min_out_of_reach of them (nothing to judge: the legs are not needed yet); down under
+    curriculum_down_out_of_reach. The arms' own precision does not move the level.
+
+    **Pelvis height for a goal** (pelvis_height_target, for the legs' reward; off with crouch_max_drop 0). The
+    stance's pelvis height, lowered for a world-fixed goal whose lower wrist would sit under crouch_z_ref in the pelvis
+    frame with the pelvis at the stance: by that shortfall, at most crouch_max_drop. With anchor_on_stance the
+    world-fixed goals are placed on the stance's pelvis height, so the target does not follow a crouch down.
+    crouch_allowed() (the legs' knee_standing is met while it holds): while that target is under the stance, or with
+    knees_free_on_world_goals while any world-fixed goal is up, whatever its height. balance_relaxed() (the legs'
+    standing balance terms relaxed): with balance_free_on_world_goals, while any world-fixed goal is up.
     """
 
     cfg: ArmTargetsCommandCfg
@@ -451,9 +469,12 @@ class ArmTargetsCommand(CommandTerm):
         self.held = flags()  # wait_for_release: the rest pose held until the gantry lets go
         self.rest_goal = flags()  # this arm goal is the rest pose
         self.needs_legs = flags()  # this goal carries a curriculum height offset
+        self.out_of_reach = flags()  # ... and the arms alone cannot reach it from the pelvis as it was at the draw
         self.z_offset = zeros()  # that offset (m)
         self.hold5 = zeros()  # the curriculum's own reach: time held within its tolerance, and reached once
         self.reached5 = flags()
+        self.hold_oor = zeros()  # the out-of-reach gate's reach: time held within its tolerance, and reached once
+        self.reached_oor = flags()
         self.hold_time = zeros()
         self.just_reached = flags()
         self.goal_reached = flags()  # this goal, once
@@ -461,8 +482,9 @@ class ArmTargetsCommand(CommandTerm):
         self._errors_step = -1
         # -- the goal curriculum
         self.level = cfg.curriculum_fixed_level or 1
-        self._cur_n = torch.zeros(3, device=self.device)  # finished goals: all, needs_legs, the rest
-        self._cur_hit = torch.zeros(3, device=self.device)
+        # finished goals: all, needs_legs, the rest, out_of_reach (the last judged at the out-of-reach tolerance)
+        self._cur_n = torch.zeros(4, device=self.device)
+        self._cur_hit = torch.zeros(4, device=self.device)
         self._cur_log: dict[str, float] = {}
 
         # each arm goal's closest approach (mean of both wrists' position error, m)
@@ -475,6 +497,9 @@ class ArmTargetsCommand(CommandTerm):
         self._goal_steps, self._goal_pos_err, self._goal_rot_err = zeros(), zeros(), zeros()
         self._rest_steps, self._rest_pos_err = zeros(), zeros()
         self._legs_n, self._legs_height = zeros(), zeros()
+        # standing on world-fixed goals: those that ask for a crouch (their pelvis height and target), and the rest
+        self._crouch_n, self._crouch_height, self._crouch_target = zeros(), zeros(), zeros()
+        self._stand_n, self._stand_height = zeros(), zeros()
         self._best_err_sum, self._best_err_n = zeros(), zeros()
 
         # -- the URDF's arms from the pelvis, the torso at its default
@@ -567,9 +592,13 @@ class ArmTargetsCommand(CommandTerm):
         _add_weighted_mean(extras, "goal_orientation_error", self._goal_rot_err[ids], self._goal_steps[ids])
         _add_weighted_mean(extras, "rest_position_error", self._rest_pos_err[ids], self._rest_steps[ids])
         _add_weighted_mean(extras, "needs_legs_pelvis_height", self._legs_height[ids], self._legs_n[ids])
+        _add_weighted_mean(extras, "crouch_goal_pelvis_height", self._crouch_height[ids], self._crouch_n[ids])
+        _add_weighted_mean(extras, "crouch_goal_target_height", self._crouch_target[ids], self._crouch_n[ids])
+        _add_weighted_mean(extras, "stance_goal_pelvis_height", self._stand_height[ids], self._stand_n[ids])
         _add_weighted_mean(extras, "goal_best_error", self._best_err_sum[ids], self._best_err_n[ids])
         for buffer in (self._goal_steps, self._goal_pos_err, self._goal_rot_err, self._rest_steps, self._rest_pos_err,
-                       self._legs_n, self._legs_height, self._best_err_sum, self._best_err_n):
+                       self._legs_n, self._legs_height, self._best_err_sum, self._best_err_n, self._crouch_n,
+                       self._crouch_height, self._crouch_target, self._stand_n, self._stand_height):
             buffer[ids] = 0.0
         self.invalidate_errors()
         extras.update(super().reset(env_ids))
@@ -631,7 +660,18 @@ class ArmTargetsCommand(CommandTerm):
         # the pelvis height during the goals that carry a height offset
         legs = (self.needs_legs & self.arm_mode).float()
         self._legs_n += legs
-        self._legs_height += (self.robot.data.root_pos_w[:, 2] - ground_height(self._env)) * legs
+        height = self.robot.data.root_pos_w[:, 2] - ground_height(self._env)
+        self._legs_height += height * legs
+        if self.goals_enabled:  # standing on world-fixed goals, split by the class doc's pelvis height for the goal
+            target = STANCE_PELVIS_HEIGHT - self._goal_drop(self.cfg.crouch_metric_max_drop)
+            fixed = self.world_fixed & self.arm_mode & ~self.rest_goal & self.still()
+            crouch = (fixed & (target < STANCE_PELVIS_HEIGHT - 0.01)).float()
+            stand = (fixed & (target >= STANCE_PELVIS_HEIGHT - 0.01)).float()
+            self._crouch_n += crouch
+            self._crouch_height += height * crouch
+            self._crouch_target += target * crouch
+            self._stand_n += stand
+            self._stand_height += height * stand
 
         within = (pos_error < self.cfg.reach_pos_tol).all(dim=1) & (rot_error < self.cfg.reach_rot_tol).all(dim=1)
         step_dt = self._env.step_dt
@@ -648,12 +688,19 @@ class ArmTargetsCommand(CommandTerm):
         within5 = (pos_error < cfg.curriculum_reach_pos_tol).all(dim=1) & (rot_error < cfg.curriculum_reach_rot_tol).all(dim=1)
         self.hold5 = torch.where(within5 & self.arm_mode, self.hold5 + step_dt, torch.zeros_like(self.hold5))
         self.reached5 |= (self.hold5 >= cfg.reach_hold_s) & self.arm_mode
+        within_oor = ((pos_error < cfg.curriculum_out_of_reach_pos_tol).all(dim=1)
+                      & (rot_error < cfg.curriculum_out_of_reach_rot_tol).all(dim=1))
+        self.hold_oor = torch.where(within_oor & self.arm_mode, self.hold_oor + step_dt, torch.zeros_like(self.hold_oor))
+        self.reached_oor |= (self.hold_oor >= cfg.reach_hold_s) & self.arm_mode
         counted = ended & ~self.rest_goal
         if counted.any():
             hit = self.reached5 & counted
             for i, sel in enumerate((counted, counted & self.needs_legs, counted & ~self.needs_legs)):
                 self._cur_n[i] += sel.sum()
                 self._cur_hit[i] += (hit & sel).sum()
+            sel = counted & self.out_of_reach
+            self._cur_n[3] += sel.sum()
+            self._cur_hit[3] += (self.reached_oor & sel).sum()
             self._step_curriculum()
         best = torch.minimum(self.goal_best_error, pos_error.mean(dim=1))
         self.goal_best_error = torch.where(self.arm_mode, best, self.goal_best_error)
@@ -669,9 +716,11 @@ class ArmTargetsCommand(CommandTerm):
         self.goal_best_error[env_ids] = float("inf")
         self.goal_reached[env_ids] = False
         self.hold_time[env_ids] = 0.0
-        for flag in (self.world_flag, self.world_fixed, self.held, self.rest_goal, self.needs_legs, self.reached5):
+        for flag in (self.world_flag, self.world_fixed, self.held, self.rest_goal, self.needs_legs, self.reached5,
+                     self.out_of_reach, self.reached_oor):
             flag[env_ids] = False
         self.hold5[env_ids] = 0.0
+        self.hold_oor[env_ids] = 0.0
         self.z_offset[env_ids] = 0.0
         self.seed_error[env_ids] = 0.0
         if self.cfg.wait_for_release and hasattr(self._env, "support_share"):
@@ -720,7 +769,7 @@ class ArmTargetsCommand(CommandTerm):
 
         # placed on the pelvis as it is, in world for the height offset, then back in the pelvis frame (believed_b)
         root_pos, root_quat = self.robot.data.root_pos_w[arm_ids], self.robot.data.root_quat_w[arm_ids]
-        anchor = _apply(root_pos, root_quat, targets_b.to(self.believed_b.dtype))
+        anchor = _apply(self._anchor_pos(arm_ids, fixed), root_quat, targets_b.to(self.believed_b.dtype))
         offset = torch.zeros(m, device=self.device)
         if cfg.curriculum or cfg.curriculum_fixed_level:
             low, high = (self.level_frac * z for z in cfg.curriculum_z_offset)
@@ -733,8 +782,54 @@ class ArmTargetsCommand(CommandTerm):
         # goal's solution stalls on a growing share of goals: 21% of the first, 63% of the fifth)
         seed = self._solve(believed, start_q, cfg.draw_solve_iters)
         seed[rest] = self._default_arm_q
+        needs_legs = fixed & (offset.abs() > 1e-6)
+        # out of the arms' reach from the pelvis as it is: a longer solve still leaves a wrist out_of_reach_tol away
+        out_of_reach = torch.zeros_like(needs_legs)
+        idx = needs_legs.nonzero(as_tuple=True)[0]
+        if len(idx) > 0:
+            q = self._solve(believed[idx], seed[idx], cfg.out_of_reach_check_iters)
+            p, _ = self._kin._arm_links(q.to(self._kin.dtype))
+            err = (p[:, :, 6].to(believed.dtype) - believed[idx][..., :3]).norm(dim=-1).amax(dim=1)
+            out_of_reach[idx] = err > cfg.out_of_reach_tol
         return {"believed_b": believed, "goal_w": anchor, "world_flag": flag, "world_fixed": fixed, "rest_goal": rest,
-                "needs_legs": fixed & (offset.abs() > 1e-6), "z_offset": offset, "seed_q": seed}
+                "needs_legs": needs_legs, "out_of_reach": out_of_reach, "z_offset": offset, "seed_q": seed}
+
+    def _anchor_pos(self, ids: torch.Tensor, sel: torch.Tensor | None = None) -> torch.Tensor:
+        """(len(ids), 3): the pelvis position a world-fixed goal of ids is placed on: the pelvis's, its height at the
+        stance with anchor_on_stance (only where sel, when given)."""
+        pos = self.robot.data.root_pos_w[ids].clone()
+        if self.cfg.anchor_on_stance:
+            stance = ground_height(self._env)[ids] + STANCE_PELVIS_HEIGHT
+            pos[:, 2] = stance if sel is None else torch.where(sel, stance, pos[:, 2])
+        return pos
+
+    def _goal_drop(self, max_drop: float) -> torch.Tensor:
+        """(num_envs,) m: how far the class doc's pelvis height for the goal is under the stance, capped at max_drop."""
+        lower = self.targets_w()[..., 2].amin(dim=1) - ground_height(self._env)  # the lower wrist goal's height
+        drop = (self.cfg.crouch_z_ref - (lower - STANCE_PELVIS_HEIGHT)).clamp(0.0, max_drop)
+        active = self.world_fixed & self.arm_mode & ~self.rest_goal
+        return torch.where(active, drop, torch.zeros_like(drop))
+
+    def pelvis_height_target(self) -> torch.Tensor:
+        """(num_envs,) m above the ground: the class doc's pelvis height for the goal."""
+        target = torch.full((self.num_envs,), STANCE_PELVIS_HEIGHT, device=self.device)
+        if self.cfg.crouch_max_drop <= 0.0:
+            return target
+        return target - self._goal_drop(self.cfg.crouch_max_drop)
+
+    def crouch_allowed(self) -> torch.Tensor:
+        """(num_envs,) bool: a crouch costs the legs' knee_standing nothing now: while a world-fixed arm goal is up
+        with knees_free_on_world_goals, else while pelvis_height_target() is under the stance."""
+        if self.cfg.knees_free_on_world_goals:
+            return self.world_fixed & self.arm_mode & ~self.rest_goal
+        return self.pelvis_height_target() < STANCE_PELVIS_HEIGHT - 1.0e-3
+
+    def balance_relaxed(self) -> torch.Tensor:
+        """(num_envs,) bool: the legs' standing balance terms (feet stagger and load balance met, the roll and pitch
+        rate free) relaxed now: with balance_free_on_world_goals, while a world-fixed arm goal is up."""
+        if not self.cfg.balance_free_on_world_goals:
+            return torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        return self.world_fixed & self.arm_mode & ~self.rest_goal
 
     def _solve(self, command_b: torch.Tensor, start_q: torch.Tensor, iters: int) -> torch.Tensor:
         """(n, num_arms, 7): iters damped-least-squares iterations from start_q toward command_b, inside the joint
@@ -779,7 +874,7 @@ class ArmTargetsCommand(CommandTerm):
             entering = want & ~self.world_fixed
             if entering.any():  # anchored in the world where the pelvis-frame goal is now
                 ids = entering.nonzero(as_tuple=True)[0]
-                self.goal_w[ids] = _apply(root_pos[ids], root_quat[ids], self.believed_b[ids])
+                self.goal_w[ids] = _apply(self._anchor_pos(ids), root_quat[ids], self.believed_b[ids])
             self.world_fixed = want
             ids = want.nonzero(as_tuple=True)[0]
             if len(ids) > 0:
@@ -803,11 +898,19 @@ class ArmTargetsCommand(CommandTerm):
         self._cur_log = {"Curriculum/arm_reach_share": share[0],
                          "Curriculum/arm_reach_share_needs_legs": share[1] if n[1] > 0 else float("nan"),
                          "Curriculum/arm_reach_share_in_reach": share[2],
-                         "Curriculum/arm_needs_legs_goal_share": float(n[1] / n[0])}
+                         "Curriculum/arm_needs_legs_goal_share": float(n[1] / n[0]),
+                         "Curriculum/arm_reach_share_out_of_reach": share[3] if n[3] > 0 else float("nan"),
+                         "Curriculum/arm_out_of_reach_goal_share": float(n[3] / n[0])}
         if cfg.curriculum and not cfg.curriculum_fixed_level:
-            if share[0] >= cfg.curriculum_up and self.level < cfg.curriculum_levels:
+            if cfg.curriculum_gate == "out_of_reach":
+                judged = n[3] >= cfg.curriculum_min_out_of_reach
+                up = not judged or share[3] >= cfg.curriculum_up_out_of_reach
+                down = judged and share[3] < cfg.curriculum_down_out_of_reach
+            else:
+                up, down = share[0] >= cfg.curriculum_up, share[0] < cfg.curriculum_down
+            if up and self.level < cfg.curriculum_levels:
                 self.level += 1
-            elif share[0] < cfg.curriculum_down and self.level > 1:
+            elif down and self.level > 1:
                 self.level -= 1
         self._cur_log["Curriculum/arm_goal_level"] = float(self.level)
         n.zero_()
@@ -924,11 +1027,44 @@ class ArmTargetsCommandCfg(CommandTermCfg):
     """Finished non-rest goals per judgement."""
     curriculum_up: float = 0.8
     curriculum_down: float = 0.4
-    curriculum_reach_pos_tol: float = 0.005
-    curriculum_reach_rot_tol: float = math.radians(5.0)
-    """The curriculum's own reach test: both wrists held within these (m, rad) for reach_hold_s."""
+    curriculum_reach_pos_tol: float = 0.05
+    curriculum_reach_rot_tol: float = math.radians(20.0)
+    """The curriculum's own reach test: both wrists held within these (m, rad) for reach_hold_s. Coarse on purpose:
+    training samples the legs' actions, whose noise shakes the pelvis (~0.1 m/s, ~0.8 rad/s standing), and no arm
+    holds 5 mm through that (the 5 mm / 5 deg share was 0.00 with the base controller alone: the level never left 1)."""
     curriculum_fixed_level: int = 0
     """Pin the level (evals; 0: the curriculum's own, from the saved state)."""
+    curriculum_gate: str = "all"
+    """What moves the level: "all" (every finished non-rest goal, curriculum_up / _down) or "out_of_reach" (only the
+    goals out of the arms' standing reach, the class doc's out-of-reach gate)."""
+    out_of_reach_tol: float = 0.02
+    out_of_reach_check_iters: int = 30
+    """A goal with a height offset is out_of_reach when out_of_reach_check_iters more damped-least-squares iterations
+    from the draw's solution leave a wrist more than out_of_reach_tol (m) from it."""
+    curriculum_out_of_reach_pos_tol: float = 0.05
+    curriculum_out_of_reach_rot_tol: float = math.radians(20.0)
+    """The out-of-reach gate's reach test: both wrists held within these (m, rad) for reach_hold_s."""
+    curriculum_up_out_of_reach: float = 0.6
+    curriculum_down_out_of_reach: float = 0.3
+    curriculum_min_out_of_reach: int = 50
+    """Out-of-reach goals a window needs to be judged on them; with fewer the level goes up."""
+
+    # -- the pelvis height for a goal (the class doc)
+    anchor_on_stance: bool = False
+    """World-fixed goals placed on the pelvis as if it stood at STANCE_PELVIS_HEIGHT above the ground (its x, y and
+    attitude as they are), not at its height now: a crouched robot's goals are not drawn lower."""
+    crouch_z_ref: float = 0.20
+    """m, pelvis frame: the lowest wrist goal height the arms take standing; a world-fixed goal under it at the
+    stance asks the pelvis down by the shortfall."""
+    crouch_max_drop: float = 0.0
+    """m: the most pelvis_height_target() asks below the stance (the deepest crouched start is about 0.22 m); 0: the
+    stance always."""
+    crouch_metric_max_drop: float = 0.22
+    """m: the cap for the logged split (crouch_goal_* / stance_goal_pelvis_height), whatever crouch_max_drop is."""
+    knees_free_on_world_goals: bool = False
+    """crouch_allowed() while any world-fixed arm goal is up (no height asked for: the reward share decides)."""
+    balance_free_on_world_goals: bool = False
+    """balance_relaxed() while any world-fixed arm goal is up."""
 
     goal_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_goal_pose", 0.1)
     current_pose_visualizer_cfg: VisualizationMarkersCfg = _frame_marker("/Visuals/Command/arm_body_pose", 0.1)
