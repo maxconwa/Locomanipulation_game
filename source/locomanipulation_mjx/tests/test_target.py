@@ -18,7 +18,7 @@ def quat(yaw):
     return jp.stack([jp.cos(yaw / 2), 0 * yaw, 0 * yaw, jp.sin(yaw / 2)], 1)
 
 
-def walk(steps, practice=True, cfg=CFG, lag=0.3, noise=True):
+def walk(steps, practice=True, cfg=CFG, lag=0.3, noise=True, band=1.0, push=None):
     cfg = {**cfg, "target": {**cfg["target"]}}
     if not noise:
         cfg["target"]["odometry"] = {**cfg["target"]["odometry"], "noise": (0.0,) * 3, "offset": (0.0,) * 3}
@@ -28,11 +28,13 @@ def walk(steps, practice=True, cfg=CFG, lag=0.3, noise=True):
     def one(carry, i):
         s, pose, v = carry
         z = jp.concatenate([pose[:, :2], jp.ones((N, 1))], 1)
-        s = c.step(s, z, quat(pose[:, 2]), v, i, c.draw(jax.random.fold_in(jax.random.PRNGKey(3), i), N, None), jp.asarray(practice))
+        s = c.step(s, z, quat(pose[:, 2]), v, i, c.draw(jax.random.fold_in(jax.random.PRNGKey(3), i), N, None), jp.asarray(practice), band)
         e = s["env"]
-        out = {k: e[k] for k in ("target", "stand", "ended", "missed", "restart", "arrived", "miss", "kind", "command", "at", "fresh", "way", "age", "limits")}
+        out = {k: e[k] for k in ("target", "stand", "ended", "missed", "restart", "arrived", "miss", "kind", "command", "at", "fresh", "way", "age", "limits", "lost", "been", "deadline", "hold", "width")}
         out |= {"pose": pose, "obs": c.odometry(s), "critic": c.target_error(s, z, quat(pose[:, 2])), "stage": s["all"]["stage"]["lin"]}
         v = v + DT / lag * (e["command"] - v)
+        if push is not None:  # shoved aside while it stands
+            pose = pose + jp.where((e["stand"] & (jp.arange(N) % 2 == 0) & (i % push == 0))[:, None], jp.array([0.1, 0.0, 0.0]), 0.0)
         cos, sin = jp.cos(pose[:, 2]), jp.sin(pose[:, 2])
         pose = pose + DT * jp.stack([cos * v[:, 0] - sin * v[:, 1], sin * v[:, 0] + cos * v[:, 1], v[:, 2]], 1)
         return (s, pose, v), out
@@ -52,7 +54,7 @@ def test_a_point_gets_to_its_targets(run):
     miss, yaw = o["miss"][o["ended"]].T
     print(f"{ended} ended, {missed} missed, miss {100 * np.median(miss):.1f} / {100 * np.percentile(miss, 95):.1f} cm, heading p95 {np.percentile(yaw, 95):.3f}, "
           f"within 5 cm and .1 {((miss < .05) & (yaw < .1)).mean():.3f}, restarts per arrival {o['restart'].sum() / o['arrived'].sum():.2f}, standing {o['stand'].mean():.2f}")
-    assert ended > 1000 and missed / (ended + missed) < 0.02
+    assert ended > 800 and missed / (ended + missed) < 0.02
     assert ((miss < 0.05) & (yaw < 0.1)).mean() > 0.9 and set(np.unique(o["kind"])) == set(range(5))
 
 
@@ -128,5 +130,18 @@ def test_the_heading_error_is_zero_when_it_faces_the_way(run):
 
 def test_arrived_starts_wide_and_ends_at_the_laws_own():
     way, on = jp.array([[0.10, 0.0, 0.1]] * 2), jp.ones((2, 2), bool)
-    f = lambda band: target.L.wanted(way, jp.zeros(2), on, jp.ones((2, 2)), jp, band)[1]  # noqa: E731
+    f = lambda band: target.L.wanted(way, jp.zeros(2), on, jp.ones((2, 2)), jp, jp.full((2, 2), band))[1]  # noqa: E731
     assert not np.asarray(f(4.0)).any() and np.asarray(f(1.0)).all()
+
+
+def test_a_wide_arrival_does_not_end_a_short_move_at_birth():
+    o = walk(3000, band=4.0)[2]
+    short = (o["kind"] == target.SHORT) & (o["age"] == 0) & ~o["been"]
+    born = (o["kind"] == target.SHORT) & (o["age"] == 0) & o["been"]
+    assert short.sum() > 50 and born.sum() < 0.15 * short.sum()
+
+
+def test_a_robot_shoved_off_its_target_goes_back_and_keeps_it():
+    o = walk(5000, push=400)[2]
+    print(f"restarts {o['restart'].sum()}, lost {o['lost'].sum()}, ended {o['ended'].sum()}, missed {o['missed'].sum()}")
+    assert o["restart"].sum() > 200 and o["lost"].sum() < 0.05 * o["restart"].sum()

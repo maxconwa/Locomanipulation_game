@@ -27,7 +27,8 @@ TARGET = dict(
     warm_long_m=(1.0, 5.0), short_m=(0.03, 0.6), long_m=(0.6, 5.0), axis_share=0.5, own_heading_share=0.5, turn_rad=(0.1, np.pi),
     points=(3, 8), leg_m=(0.5, 1.5), bend_rad=np.pi / 2, next_m=(0.3, 0.6),
     band=4.0, band_steps=40000,                           # "arrived" starts this many times wider and narrows to the law's own over these steps after the warm start
-    speed=(0.1, 0.5), turn_speed=(0.2, 1.0), hold_s=(2.0, 6.0), late=1.3)
+    speed=(0.1, 0.5), turn_speed=(0.2, 1.0), hold_s=(2.0, 6.0), late=2.0,  # late: times the nominal time under way, then the target is replaced
+    kernel_window_segments=7000)                          # one walk to a target is judged where velocity commands gave about three stretches
 ODOMETRY = dict(every=(3, 10), delay_steps=(2, 15), noise=(0.005, 0.005, 0.005), offset=(0.01, 0.01, 0.01), offset_s=5.0)
 # every: policy steps between readings, per episode (33 to 10 Hz). Measured on the real robot over 15 bags: 30 Hz (7 bags 10 Hz),
 # delay median 16 to 37 ms, at most 125 ms, noise 1 to 2 mm standing. The offset's size is assumed; real drift that turns the
@@ -43,6 +44,7 @@ def apply(cfg: dict) -> dict:
                       "history_length": 0, "flatten_history_dim": True}
     cfg["target"] = {**copy.deepcopy(TARGET), "odometry": copy.deepcopy(ODOMETRY)}
     legs, obs = cfg["rewards"]["legs"], cfg["observations"]
+    cfg["commands"]["base_velocity"]["kernel_window_segments"] = TARGET["kernel_window_segments"]
     for name, still in (("track_lin_vel_xy", dict(min_speed=0.05, floor=0.3)), ("track_ang_vel_z", dict(min_speed=0.1, floor=0.3))):
         p = legs[name]["params"]
         legs[name] = {**legs[name], **here("track_asked_cycle_exp", command_name=p["command_name"], component=p["component"], still=still)}
@@ -101,7 +103,7 @@ class TargetCommand(VelocityCommand):
             "age": z(), "deadline": z(), "hold": z(), "cancel": z(), "wait": no, "kind": jp.zeros(n, jp.int32),
             "odom": {"past": z(self.o["delay_steps"][1] + 1, 3), "offset": z(3), "read": z(3), "yaw": z(), "due": jp.zeros(n, jp.int32),
                      "every": jp.ones(n, jp.int32), "delay": jp.zeros(n, jp.int32)},
-            "ended": no, "missed": no, "restart": no, "arrived": no, "miss": z(2)}
+            "width": jp.ones((n, 2)) * 100.0, "been": no, "ended": no, "missed": no, "lost": no, "restart": no, "arrived": no, "miss": z(2)}
         return s
 
     # ------------------------------------------------------------ what the rewards and the observations read
@@ -185,7 +187,10 @@ class TargetCommand(VelocityCommand):
         cos, sin = jp.cos(here[:, 2])[:, None], jp.sin(here[:, 2])[:, None]
         floor = here[:, None, :2] + jp.stack([cos * points[..., 0] - sin * points[..., 1], sin * points[..., 0] + cos * points[..., 1]], -1)
         assert floor.shape == (n, K, 2)
-        return {"points": floor, "end": wrap(here[:, 2] + jp.where(route, new["route_end"], rel[:, 2])), "count": count, "at": jp.zeros(n, jp.int32),
+        # "arrived" may be wider early on, but never more than a third of the way or turn asked for: else a short move is over at birth
+        far, turn = jp.linalg.norm(points[:, 0], axis=1) + length, jp.abs(rel[:, 2])
+        width = jp.stack([jp.where((kind == STILL) | (kind == TURN), 100.0, far / 3.0 / L.STOP), jp.where(kind == TURN, turn / 3.0 / L.STOP_TURN, 100.0)], 1)
+        return {"width": jp.maximum(width, 1.0), "been": jp.zeros(n, bool), "points": floor, "end": wrap(here[:, 2] + jp.where(route, new["route_end"], rel[:, 2])), "count": count, "at": jp.zeros(n, jp.int32),
                 "next": new["next"], "limits": new["limits"], "shift": e["odom"]["offset"], "age": jp.zeros(n), "deadline": t["late"] * nominal,
                 "hold": jp.where(e["wait"] | (kind == STILL), new["wait"], new["hold"]), "kind": kind, "on": jp.broadcast_to((kind != STILL)[:, None], (n, 2)),
                 "cancel": jp.where(practice & new["cancels"] & ~stop, new["cancel"] * nominal, jp.inf), "since": jp.zeros(n)}
@@ -200,7 +205,7 @@ class TargetCommand(VelocityCommand):
         size = jp.stack([jp.linalg.norm(e["command"][:, :2], axis=1), jp.zeros_like(moving), jp.abs(e["command"][:, 2])], 1)
         e = {**e, "vel": v, "cmd": cmd, "seg_steps": e["seg_steps"] + moving, "since": e["since"] + 1.0, "seg_cmd": e["seg_cmd"] + size * moving[:, None],
              "seg_xy": e["seg_xy"] + moving * jp.linalg.norm(asked[:, :2] - mean[:, :2], axis=1),
-             "seg_yaw": e["seg_yaw"] + moving * jp.abs(asked[:, 2] - mean[:, 2]), "age": e["age"] + dt, "hold": e["hold"] - dt * e["stand"]}
+             "seg_yaw": e["seg_yaw"] + moving * jp.abs(asked[:, 2] - mean[:, 2]), "age": e["age"] + dt * ~e["stand"], "hold": e["hold"] - dt * e["stand"]}
         s = {"env": e, "all": {**s["all"], "ring": self._sample({"env": e, "all": s["all"]}, mean, step)}}
         pose = jp.concatenate([root_pos[:, :2], yaw_of(root_quat)[:, None]], 1)
         e = {**e, "odom": self._read(e, pose, new["odom"])}
@@ -213,6 +218,7 @@ class TargetCommand(VelocityCommand):
         way = self._true_way(e, root_pos, root_quat)
         miss = jp.stack([jp.linalg.norm(way[:, :2], axis=1), jp.abs(way[:, 2])], 1)
         due = e["fresh"] | ended | missed | stop
+        real, been = e["kind"] != STILL, e["been"]  # "stay here" is all but free: not counted
         e = where(due, {**e, **self._new_target(e, here, new, stop | (e["fresh"] & e["wait"]), practice)}, e)
         rows = jp.arange(pose.shape[0])
         near = jp.linalg.norm(e["points"][rows, e["at"]] - here[:, :2], axis=1) < e["next"]
@@ -224,10 +230,10 @@ class TargetCommand(VelocityCommand):
         target = jp.concatenate([e["points"][rows, at], yaw[:, None]], 1)
         # -- the way there and the speed
         way = L.way(here, target, xp=jp)
-        raw, on = L.wanted(way, ahead, e["on"], e["limits"], jp, band)
+        raw, on = L.wanted(way, ahead, e["on"], e["limits"], jp, jp.minimum(e["width"], band))
         arrived = ~on.any(1)
         e = {**e, "at": at, "ahead": ahead, "way": way, "on": on, "raw": raw, "command": L.follow(e["command"], raw, dt, jp), "stand": arrived,
-             "target": target - e["shift"], "ended": ended, "missed": missed, "miss": miss, "arrived": arrived & (due | ~s["env"]["stand"]),
+             "target": target - e["shift"], "been": e["been"] | arrived, "ended": ended & real, "missed": missed & real, "lost": missed & real & been, "miss": miss, "arrived": arrived & (due | ~s["env"]["stand"]),
              "restart": ~arrived & ~due & s["env"]["stand"], "fresh": jp.zeros_like(due), "wait": jp.zeros_like(due)}
         # -- a stretch of walking is judged when it ends, by the speeds asked during it
         count = jp.maximum(e["seg_steps"], 1.0)[:, None]

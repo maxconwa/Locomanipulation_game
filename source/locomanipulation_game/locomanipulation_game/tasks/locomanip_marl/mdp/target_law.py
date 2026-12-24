@@ -51,11 +51,12 @@ def turn_wanted(way, left, xp=np):
 
 
 def wanted(way, left, on, limits, xp=np, band=1.0):
-    """band: training's, how many times wider "arrived" is taken early on; 1 everywhere else. -> the speed wanted (N, 3: forward, left, turning) before the limits on its change, and the new `on`."""
-    d = _length(way[:, :2], xp)
+    """band: training's (N, 2), how many times wider "arrived" is taken early on, position and heading; 1 everywhere else. -> the speed wanted (N, 3: forward, left, turning) before the limits on its change, and the new `on`."""
+    d, (b, b_turn) = _length(way[:, :2], xp), (band, band) if isinstance(band, float) else (band[:, 0], band[:, 1])
     turn, far = turn_wanted(way, left, xp)
-    go = xp.where(on[:, 0], d > band * STOP, d > band * START) | (left > 0.0)
-    rot = xp.where(on[:, 1], xp.abs(turn) > band * STOP_TURN, xp.abs(turn) > band * START_TURN)
+    b_turn = 1.0 + (b_turn - 1.0) * (1.0 - far)  # on the way there it faces the way as always
+    go = xp.where(on[:, 0], d > b * STOP, d > b * START) | (left > 0.0)
+    rot = xp.where(on[:, 1], xp.abs(turn) > b_turn * STOP_TURN, xp.abs(turn) > b_turn * START_TURN)
     ahead = way[:, 0] / d
     speed = xp.clip(GAIN * (d + left), SLOWEST, xp.maximum(limits[:, 0], SLOWEST)) * ((1.0 - far) + far * xp.maximum(ahead, 0.0)) * go
     spin = xp.sign(turn) * xp.clip(TURN_GAIN * xp.abs(turn), SLOWEST_TURN, xp.maximum(limits[:, 1], SLOWEST_TURN)) * rot

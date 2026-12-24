@@ -370,7 +370,7 @@ class Env:
         velocity = self.velocity.step(velocity, p, quat, vel, w["step"], self.velocity.draw(k_vel2, n, self.velocity._walked(velocity["env"])), *practice)
         if self.targets:
             c = velocity["env"]
-            step_log.update({k: c[k].sum() for k in ("ended", "missed", "restart", "arrived")}, miss=(c["miss"][:, 0] * c["ended"]).sum(), miss_yaw=(c["miss"][:, 1] * c["ended"]).sum(),
+            step_log.update({k: c[k].sum() for k in ("ended", "missed", "lost", "restart", "arrived")}, miss=(c["miss"][:, 0] * c["ended"]).sum(), miss_yaw=(c["miss"][:, 1] * c["ended"]).sum(),
                             hit=((c["miss"][:, 0] <= 0.04) & (c["miss"][:, 1] <= 0.08) & c["ended"]).sum(), between=((c["miss"][:, 0] > 0.04) & (c["miss"][:, 0] <= 0.06) & c["ended"]).sum())
             log["target"] = step_log
         still = jp.linalg.norm(velocity["env"]["command"], axis=1) < L.zero_cmd_eps
