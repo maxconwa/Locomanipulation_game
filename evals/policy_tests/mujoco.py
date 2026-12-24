@@ -199,6 +199,7 @@ def job(spec):
     settings = combined_settings(export, export)
     actors = {"legs": actor(export, "legs"), **({"arms": actor(export, "arms")} if correction else {})}
     sim = CaseSim(actors, settings, c)
+    sim.track_moves = K.TESTS[int(c["test"])] == "moves"
     sim.start(np.random.default_rng([int(every["seed"]), i]))
     R.reset_actors(sim)
     T, end = int(every["end"].max()), int(c["end"])

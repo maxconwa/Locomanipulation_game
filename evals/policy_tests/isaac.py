@@ -43,7 +43,7 @@ if REPO not in Path(locomanipulation_game.__file__).resolve().parents:
 from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # noqa: E402
 
 from isaaclab.actuators import IdealPDActuator  # noqa: E402
-from isaaclab.managers import EventTermCfg  # noqa: E402
+from isaaclab.managers import EventTermCfg, ObservationTermCfg  # noqa: E402
 from isaaclab.utils.math import quat_from_euler_xyz, quat_mul  # noqa: E402
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
 from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
@@ -52,6 +52,7 @@ import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.tasks.locomanip_marl.hip_roll_drive import reported_joint_state  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, read_run_env, replay_run  # noqa: E402
 
+from evals.common.target_odometry import TargetOdometry  # noqa: E402
 from evals.isaac import env as E  # noqa: E402
 
 CASES = K.load(args.cases)
@@ -167,6 +168,40 @@ def write_sensors(base):
     imu.vib_hz[:], imu.vib_phase[:] = tensor("vib_hz", dev), tensor("vib_phase", dev)
 
 
+ODOMETRY = {"model": None, "step": 0, "out": None}
+
+
+def target_odometry(env) -> torch.Tensor:
+    """The legs' distance to where the move should end, as MuJoCo's test gives it (sim.py): one step of the model per policy step."""
+    if ODOMETRY["model"] is None or not getattr(env, "common_step_counter", 0):
+        return torch.zeros(env.num_envs, 3, device=env.device)
+    if ODOMETRY["step"] != env.common_step_counter:
+        vel, d = env.command_manager.get_term("base_velocity"), env.scene["robot"].data
+        q = d.root_quat_w
+        yaw = torch.atan2(2 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1 - 2 * (q[:, 2] ** 2 + q[:, 3] ** 2))
+        out = ODOMETRY["model"].step(*(x.cpu().numpy() for x in (torch.cat([d.root_pos_w[:, :2], yaw[:, None]], 1), vel.command[:, :3], vel.vel_command_b)))
+        ODOMETRY.update(step=env.common_step_counter, out=torch.tensor(out, dtype=torch.float, device=env.device))
+    return ODOMETRY["out"]
+
+
+def critic_blank(env) -> torch.Tensor:
+    """The critic's five numbers of the JAX port's short moves: the critic plays no part in a test."""
+    return torch.zeros(env.num_envs, 5, device=env.device)
+
+
+def short_move_inputs(env_cfg):
+    """The inputs that a run of the JAX port's short_moves.py has and main's task doesn't."""
+    run = read_run_env(run_dir)
+    if not run.get("short_moves"):
+        return
+    env_cfg.legs_symmetry_loss_scale = 0.0   # training's; its mirror doesn't know the new input
+    if "target_distance" in run["observations"]["critic"]:
+        env_cfg.observations.critic.target_distance = ObservationTermCfg(func=critic_blank)
+    if "target_odometry" in run["observations"]["legs"]:
+        env_cfg.observations.legs.target_odometry = ObservationTermCfg(func=target_odometry)
+        ODOMETRY["model"] = TargetOdometry(run["short_moves"], len(CASES["test"]), K.DT, int(CASES["seed"]), CASES["test"] == K.TESTS.index("moves"))
+
+
 @hydra_task_config(task, "skrl_mappo_cfg_entry_point")
 def main(env_cfg, agent_cfg: dict):
     n, end = len(CASES["test"]), CASES["end"]
@@ -190,6 +225,7 @@ def main(env_cfg, agent_cfg: dict):
     vel_cfg.resampling_time_range, vel_cfg.rel_standing_envs = (1.0e6, 1.0e6), 1.0
     arm_cfg.debug_vis = vel_cfg.debug_vis = False
 
+    short_move_inputs(env_cfg)
     env = SkrlVecEnvWrapper(gym.make(task, cfg=env_cfg))
     base = env.unwrapped
     if abs(base.step_dt - K.DT) > 1e-9:
