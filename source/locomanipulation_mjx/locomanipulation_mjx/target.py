@@ -48,9 +48,9 @@ def apply(cfg: dict) -> dict:
     cfg["target"] = {**copy.deepcopy(TARGET), "odometry": copy.deepcopy(ODOMETRY)}
     legs, obs = cfg["rewards"]["legs"], cfg["observations"]
     cfg["commands"]["base_velocity"]["kernel_window_segments"] = TARGET["kernel_window_segments"]
-    for name, still in (("track_lin_vel_xy", dict(min_speed=0.05, floor=0.3, min_turn=0.1)), ("track_ang_vel_z", dict(min_speed=0.1, floor=0.3))):
+    for name in ("track_lin_vel_xy", "track_ang_vel_z"):
         p = legs[name]["params"]
-        legs[name] = {**legs[name], **here("track_asked_cycle_exp", command_name=p["command_name"], component=p["component"], still=still)}
+        legs[name] = {**legs[name], **here("track_asked_cycle_exp", command_name=p["command_name"], component=p["component"], still=dict(lin=0.05, ang=0.1))}
     legs["pose_target_linear"] = {**legs["pose_target_linear"], "weight": 6.0, **here("target_closeness", pos_cap=0.6, yaw_cap=0.5, yaw_scale=legs["pose_target_linear"]["params"]["yaw_scale"])}
     legs["pelvis_still_standing"] = {**legs["pose_target"], "weight": 1.0, **here("pelvis_still_standing_exp", command_name="base_velocity", std=0.03)}
     del obs["legs"]["velocity_commands"]
@@ -62,22 +62,21 @@ def apply(cfg: dict) -> dict:
 
 @term(memory=lambda L, p: {"samples": np.zeros((L.window, 6 if p["component"] == "lin_xy" else 2)), "count": np.zeros(())})
 def track_asked_cycle_exp(s, L, m, command_name, component, still):
-    """main's track_velocity_cycle_exp with the asked speed also as its mean over the cycle (it changes all the time), and
-    without what standing still would earn: 1 for the asked speed, 0 for standing, from min_speed on.
-    lin_xy where only a turn is asked for: times the share of that turn that is done. Else a robot is paid in full for standing with a
-    far target at its side, where the law asks for no walking yet, and loses that by turning to it (the runs of 24 Dec 2026)."""
-    if component == "lin_xy":
-        v, c, std = s.root_vel_b[:, :2], s.command[:, :2], s.lin_vel_std
-        both, m = cycle_push(m, jp.concatenate([v, c, s.root_omega_b[:, 2:3], s.command[:, 2:3]], 1))
-        (mean, asked), (turned, turn) = jp.split(both[:, :4], 2, 1), (both[:, 4], both[:, 5])
-        size = jp.abs(turn)
-        done = jp.where(size >= still["min_turn"], jp.clip(turned * jp.sign(turn) / jp.maximum(size, 1e-6), 0.0, 1.0), 1.0)
-    else:
-        v, c, std = s.root_omega_b[:, 2:3], s.command[:, 2:3], s.ang_vel_std
-        both, m = cycle_push(m, jp.concatenate([v, c], 1))
-        (mean, asked), done = jp.split(both, 2, 1), 1.0
-    k, k0 = jp.exp(-jp.square(asked - mean).sum(1) / std**2), jp.exp(-jp.square(asked).sum(1) / std**2)
-    return jp.where(jp.linalg.norm(asked, axis=1) >= still["min_speed"], (k - k0) / jp.maximum(1.0 - k0, still["floor"]), k * done), m
+    """main's track_velocity_cycle_exp with the asked speed also as its mean over the cycle (it changes all the time), times the share of
+    it that is done, along it: 1 for the asked speed, 0 for standing, less than 0 the other way, however little is asked for.
+    lin_xy where only a turn is asked for (the target far and beside or behind the robot): the share of the turn instead. Else a robot is
+    paid in full for standing there and loses that by turning to the target (the runs of 24 Dec 2026)."""
+    lin = component == "lin_xy"
+    both, m = cycle_push(m, jp.concatenate([s.root_vel_b[:, :2], s.command[:, :2], s.root_omega_b[:, 2:3], s.command[:, 2:3]] if lin else [s.root_omega_b[:, 2:3], s.command[:, 2:3]], 1))
+
+    def done(mean, asked, least):
+        size = jp.square(asked).sum(1)
+        return jp.where(size >= least**2, jp.clip((mean * asked).sum(1) / jp.maximum(size, 1e-9), -1.0, 1.0), 1.0), size >= least**2
+    mean, asked = (both[:, :2], both[:, 2:4]) if lin else (both[:, :1], both[:, 1:2])
+    share, on = done(mean, asked, still["lin" if lin else "ang"])
+    if lin:
+        share = jp.where(on, share, done(both[:, 4:5], both[:, 5:6], still["ang"])[0])
+    return jp.exp(-jp.square(asked - mean).sum(1) / (s.lin_vel_std if lin else s.ang_vel_std) ** 2) * share, m
 
 
 @term

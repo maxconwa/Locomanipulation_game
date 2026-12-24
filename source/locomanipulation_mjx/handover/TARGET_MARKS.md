@@ -8,7 +8,15 @@ Code: `target.py`, `mdp/target_law.py` (its docstrings say what the policy sees 
 (track_asked_cycle_exp, target_closeness, pelvis_still_standing), the kernels' window (7,000), and the arm goal pool, rebuilt with main's
 builder for the new wrist limits (sha256 da5380f3...; same settings, not the same rows). So a result says "better" or "worse", not why.
 
-**Stopped early** if at 20,000 steps the mean episode is under 30 s (22 Dec run: 34 s at 14,400), if the warm start isn't over by 60,000, or if
+**First run, 24 Dec 13:57 (b32ea48), stopped at 37,488 steps in the warm start: it never turned** (right way .54 of the time, 2 % of the asked turn). It
+stood with far targets at its side 41 % of the time: the law asks for no walking there yet, so standing was paid as perfect walking. Changed since:
+1. walking and turning are paid by the share of the asked speed that is done; where only a turn is asked for, the walking's pay follows the turn;
+2. a stretch narrows a kernel only if it also does more than half of what was asked, turns from .2 rad/s on; sideways stretches are judged apart;
+3. the log shows the share done and the right way, forwards, sideways and turning, next to the kernels' stages.
+The pay on a grid of 12,096 places of the target: following the law is the best of five ways to behave in every one, by 2.0 a second or more over standing.
+
+**Stopped early** also if at 30,000 steps Metrics/sport/turn_sense is under .65, Target/right_way_sideways under .60 or Target/followed_forward under .40
+(mean of 1,000 steps). And if at 20,000 steps the mean episode is under 30 s (22 Dec run: 34 s at 14,400), if the warm start isn't over by 60,000, or if
 there is more than 1 fall per robot-minute at 60,000.
 Arrivals too, as 1 - Target/missed_share (stood there 2 to 6 s in all before twice the nominal time was over), mean of 2,000 steps, "stay here" not
 counted: expected 50 % just after the warm start with the wide zone (the 22 Dec policy driven by the law: 49 %), and 40 % when the zone is the law's own,
