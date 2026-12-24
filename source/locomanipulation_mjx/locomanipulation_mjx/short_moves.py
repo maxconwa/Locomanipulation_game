@@ -29,6 +29,11 @@ ODOMETRY = dict(every=10, delay_steps=(5, 15), noise=(0.005, 0.005, 0.005), offs
 # after 8 s and no more after 35 s); the noise and everything about yaw are assumed, and nothing is from the real robot.
 
 
+def planned_end(enabled_at: int, after: int, rollout: int, cap: int) -> int:
+    """The run's last step: the end of the rollout that is `after` steps past the warm start's end, at most cap's."""
+    return min(-(-(enabled_at + after) // rollout), -(-cap // rollout)) * rollout
+
+
 def apply(cfg: dict, variant: int) -> dict:
     if variant not in (1, 2, 3):
         raise ValueError(f"variant {variant}")

@@ -46,6 +46,7 @@ ap.add_argument("--resume_lr", type=float, nargs=2, default=None, metavar=("LEGS
 ap.add_argument("--friction", default="static", choices=FRICTIONS, help="which of Isaac's two coefficients holds a foot; stickslip: the static one until it slips, then the dynamic")
 ap.add_argument("--short_moves", type=int, default=0, choices=[0, 1, 2, 3], help="short_moves.py: 1 practice, 2 the distance pays too, 3 the policy sees it too")
 ap.add_argument("--short_start", type=int, default=None, help="for a smoke test: the short moves' start in steps after the warm start's end; -1: from step 0")
+ap.add_argument("--after_warm", type=int, default=None, help="end this many steps after the warm start's end instead of at --steps, which stays the cap")
 ap.add_argument("--family", default="PPO")
 ap.add_argument("--logs", type=Path, default=REPO / "logs/skrl/locomanip_marl")
 a = ap.parse_args()
@@ -189,6 +190,7 @@ signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 signal.signal(signal.SIGINT, lambda *_: stop.append(1))
 print(f"[TRAIN] {run}\n[TRAIN] {steps} steps x {a.envs} envs, observations {sizes}", flush=True)
 began, saved, enabled, times, memory_mb, compiled = time.time(), start, False, [], 0, 0.0
+last = float("inf")
 first_it = start // rollout
 for it in range(first_it, -(-steps // rollout)):
     t = time.time()
@@ -252,6 +254,9 @@ for it in range(first_it, -(-steps // rollout)):
     if log["enabled"] and not enabled:
         enabled = True
         print(f"[TRAIN] warm start over by step {at}", flush=True)
+        if a.after_warm is not None:
+            last = short_moves.planned_end(int(S["warm"]["enabled_at"]), a.after_warm, rollout, steps)
+            print(f"[TRAIN] warm start ended at step {int(S['warm']['enabled_at'])}, planned end {last}", flush=True)
     if it % 10 == 0 or it < first_it + 3:
         m = log["sport"]
         print(f"[TRAIN] {at:7d} {ms:5.1f} ms/step  reward {log['reward']['legs']:+.4f} {log['reward']['arms']:+.4f}  episode {log['episode_s']:6.1f} s  falls {100 * log['fell']:.3f} %/step"
@@ -264,7 +269,7 @@ for it in range(first_it, -(-steps // rollout)):
     if at - saved >= every:
         save(at, S)
         saved = at
-    if stop or time.time() > until or (a.minutes and time.time() - began > 60 * a.minutes):
+    if stop or at >= last or time.time() > until or (a.minutes and time.time() - began > 60 * a.minutes):
         break
 if saved != at:
     save(at, S)

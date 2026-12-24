@@ -209,6 +209,11 @@ def test_the_mirror_knows_the_new_input():
     assert list(b.mirror[0][k:]) == [k, k + 1, k + 2] and list(b.mirror[1][k:]) == [1, -1, -1]
 
 
+def test_planned_end():
+    assert short_moves.planned_end(52512, 100000, 48, 200016) == 152544  # the control's warm start
+    assert short_moves.planned_end(72000, 100000, 48, 200016) == 172032 and short_moves.planned_end(110000, 100000, 48, 200016) == 200016
+
+
 def test_variants_add_up():
     names = lambda c, g: [k for k, v in c["observations"][g].items() if isinstance(v, dict)]  # noqa: E731
     one, two, three = (short_moves.apply(CFG, v) for v in (1, 2, 3))
