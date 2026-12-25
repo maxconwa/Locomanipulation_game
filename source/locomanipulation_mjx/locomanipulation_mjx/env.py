@@ -339,7 +339,7 @@ class Env:
         goals = self.goals.step(goals, k_goal, p, quat, jp.zeros(n), wrists, still, hung, w["enabled"], ramp)
         g = goals["env"]
         late = g["waiting"] | (g["left"] <= 0.0)
-        log.update(waiting=late.mean(), waiting_new=g["waiting"].mean(), waiting_max_s=-jp.minimum(g["left"], 0.0).max(where=late, initial=0.0),
+        log.update(waiting=late.mean(), waiting_new=g["waiting"].mean(), waiting_max_s=(-jp.minimum(g["left"], 0.0)).max(where=late, initial=0.0),
                    level=goals["all"]["level"], enabled=w["enabled"], ramp=ramp, sport=w["sport"], stage=velocity["all"]["stage"])
         s = {**s, "data": d, "env": e, "velocity": velocity, "goals": goals, "warm": w,
              "rewards": {b: self.rewards[b].reset(memory[b], done) for b in AGENTS}, "key": key}

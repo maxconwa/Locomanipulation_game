@@ -153,5 +153,5 @@ for seed in a.seeds:
                  *(np.mean([x["terms"]["legs"][names.index(k)] for x in logs]) for k in SHOW)])
     print(f"  seed {seed}: cos {m['cos']:.3f} lin_err {m['lin_err']:.3f}, warm-up included {whole['cos']:.3f} {whole['lin_err']:.3f} ({time.time() - t0:.0f} s, {t1 - t0:.0f} to the first step)", flush=True)
 r = np.array(rows)
-print(f"[PROBE] off={sorted(off) if off != set(PARTS) else 'all'} hz={a.hz} delay={cfg['action_delay_range']} it={a.iterations} {a.friction} {a.cone} {a.impratio:g} inner={a.inner} soles={a.soles} stale_hips={a.stale_hips} envs={a.envs} seeds={len(a.seeds)}: "
+print(f"[PROBE] off={sorted(off) if off != set(PARTS) else 'all'} hz={a.hz} delay={cfg['action_delay_range']} it={a.iterations} {a.friction} {a.cone} {a.impratio:g} inner={a.inner} soles={a.soles} speed_cap={a.speed_cap} grippers={a.grippers} stale_hips={a.stale_hips} envs={a.envs} seeds={len(a.seeds)}: "
       + ", ".join(f"{k} {v:.3f}+-{sd:.3f}" for k, v, sd in zip(("cos", "lin_err", "ang_err", "speed_ratio", "turn", "falls%", "wrist_cm", *SHOW), r.mean(0), r.std(0))), flush=True)

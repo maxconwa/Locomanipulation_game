@@ -2,8 +2,11 @@
 Comments, docstrings and formatting don't count: the hash is of the syntax tree."""
 import ast
 import hashlib
+import json
 
-from .shared import GAME
+import yaml
+
+from .shared import GAME, REPO
 
 SKIP = ("skills", "arms_only", "legs_only", "whole_body", "run_files", "com_cache")  # other tasks, Isaac-only helpers
 
@@ -19,10 +22,18 @@ def _strip(tree):
 
 
 def digest(text: str) -> str:
-    return hashlib.sha256(ast.dump(_strip(ast.parse(text))).encode()).hexdigest()[:16]
+    # Python 3.12 adds an empty type_params to every function and class
+    return hashlib.sha256(ast.dump(_strip(ast.parse(text))).replace(", type_params=[]", "").encode()).hexdigest()[:16]
+
+
+def digest_yaml(text: str) -> str:
+    return hashlib.sha256(json.dumps(yaml.safe_load(text)).encode()).hexdigest()[:16]
 
 
 def hashes() -> dict[str, str]:
-    files = [*(GAME / "assets").glob("*.py"), *(GAME / "tasks/locomanip_marl").rglob("*.py")]
-    return {f.relative_to(GAME).as_posix(): digest(f.read_text()) for f in sorted(files)
-            if f.name != "__init__.py" and not any(s in f.stem for s in SKIP)}
+    task = GAME / "tasks/locomanip_marl"
+    files = [f for f in (*(GAME / "assets").glob("*.py"), *task.rglob("*.py")) if f.name != "__init__.py" and not any(s in f.stem for s in SKIP)]
+    out = {f.relative_to(GAME).as_posix(): digest(f.read_text()) for f in sorted(files)}
+    for f in sorted([*(GAME / "assets").glob("*.yaml"), task / "agents/skrl_mappo_cfg.yaml"]):
+        out[f.relative_to(GAME).as_posix()] = digest_yaml(f.read_text())
+    return out | {"scripts/skrl/train.py": digest((REPO / "scripts/skrl/train.py").read_text())}
