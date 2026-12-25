@@ -40,7 +40,8 @@ it.
 
 Writes logs/evals/<run>/isaac/arms/scorecard_<N>[_sampled]<conditions>.{json,md}, and the reference
 scorecard_ik_only<conditions>.{json,md}; <conditions> is empty pinned, and coupled
-_with_<legs run>_<M>[_level<k>][_share<v>|_share<L>-<A>] (_level only when not 10).
+_with_<legs run>_<M>[_level<k>][_share<v>|_share<L>-<A>] (_level only when not 10), then [_colliders_<v>] with
+env.colliders=<v> on the command line.
 """
 
 import argparse
@@ -62,7 +63,7 @@ parser.add_argument("--num_envs", type=int, default=D["num_envs"])
 parser.add_argument("--goals", type=int, default=D["goals"], help="Arm goals per env (and per phase).")
 parser.add_argument("--seed", type=int, default=D["seed"])
 parser.add_argument("--level", type=int, default=D["level"],
-                    help="Coupled: the goal curriculum's level the standing goals' height offsets are drawn at.")
+                    help="Coupled: the goal curriculum's level the goals (standing and walking) are drawn at.")
 parser.add_argument("--stochastic", action="store_true")
 parser.add_argument("--ik_only", action="store_true", help="Zero arms actions: the base controller alone (the reference).")
 parser.add_argument("--force", action="store_true")

@@ -14,16 +14,18 @@ commands per robot drawn as training draws them (sampled_program() on the export
 rest, the paper's locomotion evaluation.
 
 The arms: without an arms policy every arm joint is held at 0 rad, the rest pose; with one, its arms run goals from
-its export's pool (a new one every GOAL_EVERY_S, riding on the pelvis) and the scorecard adds the "Coupled" section;
+its export's pool (a new one every GOAL_EVERY_S, riding on the stance frame) and the scorecard adds the "Coupled" section;
 the two exports must agree on the settings both bodies live by (evals/mujoco/policy.py).
 
 --reward_share v: the lambda both actors observe, or L/A: the legs' L, the arms' A; in the file name. Without it each
 agent's is 0.5, or the nearest its run trained with. The lambdas are stamped into the conditions either way.
 
-Plant: isaac (the training plant's joint dynamics, the default) or robocasa (GOLEM's sim's). No GOLEM e-stop model.
+Plant: isaac (the default: training's armatures, but not the joint friction training has drawn since 2026-12-16) or
+robocasa (GOLEM's sim's joint dynamics, the measured friction included). No GOLEM e-stop model.
 CPU only: any python with mujoco, torch, numpy, scipy, pyyaml.
 
-Writes logs/evals/<run>/mujoco/legs/scorecard_<N>[_robocasa][_traincmd][_with_<arms run>_<M>][_share<v>].{json,md}.
+Writes logs/evals/<run>/mujoco/legs/scorecard_<N>[_robocasa][_traincmd][_with_<arms run>_<M>][_share<v>]
+[_drive][_obs<v>ms][_full][_ind].{json,md}.
 """
 
 from __future__ import annotations

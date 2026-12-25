@@ -17,7 +17,7 @@ skills_acceptance_drive.{jsonl,md}; off (default): rigid joints, as the bar was 
 
 Appends one row per checkpoint to logs/evals/<run>/mujoco/arms/skills_acceptance[_drive].{jsonl,md}; each row records
 the torch version (the networks' rounding moves an 11 s rollout by ~cm between torch 2.4 and 2.7). CPU only (MuJoCo);
-needs get_skill_replay (fix/settle-diag) and a mujoco python (CL_ASSETS_DIR set as for the other MuJoCo evals).
+needs a mujoco python (CL_ASSETS_DIR set as for the other MuJoCo evals).
 """
 
 from __future__ import annotations

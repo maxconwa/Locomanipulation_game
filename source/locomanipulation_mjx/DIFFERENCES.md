@@ -1,5 +1,8 @@
 # Known differences from the Isaac Lab task
 
+**Old list, no longer kept up: use `docs/isaac_jax_parity.md`, "What stays different".** Out of date here: which options are
+the default for training, and the open points on arm goals (done).
+
 For the comparison with the Isaac-trained policies. Measured numbers are marked; the rest is by construction.
 
 | What | Isaac | Here | Size |

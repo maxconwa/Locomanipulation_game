@@ -74,7 +74,7 @@ def add_drive_argument(p):
     """--drive on|off, the MuJoCo evals' hip-roll drive model (GOLEM's sim's default) or rigid joints."""
     p.add_argument("--drive", default="off", choices=["on", "off"],
                    help="on: the robot's hip-roll drive (evals/mujoco/drive.py: a rotor carrying the PD, a gear spring,"
-                        " the encoder on the rotor, the targets 4 ms late; GOLEM's sim's default); off: rigid joints.")
+                        " the encoder on the rotor, the targets 4 ms late; GOLEM's sim has the same drive, with 4-16 ms drawn per reset); off: rigid joints.")
 
 
 def obs_delay_condition(ms: float) -> dict:

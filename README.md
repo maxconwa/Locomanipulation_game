@@ -7,6 +7,12 @@ arm. Each agent gets a share of the other's task reward, with a weight (lambda) 
 level of collaboration can be commanded at deployment. Policies deploy to the real robot through GOLEM's `lmg_deploy`
 package.
 
+## In MuJoCo Warp and JAX
+
+`source/locomanipulation_mjx/` trains the same task without Isaac. It reads this task's configuration from a snapshot, so
+after a change to the task's code or config its `tests/test_drift.py` fails until the port has been brought in step
+(`source/locomanipulation_mjx/README.md`; what differs: `docs/isaac_jax_parity.md`).
+
 ## The task
 
 `LocoManip-Marl-Paper-v0` (`tasks/locomanip_marl/locomanip_marl_env_cfg.py`) is the paper's task and the default of

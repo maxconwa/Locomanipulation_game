@@ -37,8 +37,8 @@ fall), whether the robot fell during it, and the pelvis height over it (mean, lo
 CPU only.
 
 Writes logs/evals/<run>/mujoco/arms/scorecard_<N><conditions>.{json,md}, and the reference
-scorecard_ik_only<conditions>.{json,md}; <conditions> is [_robocasa][_with_<legs run>_<M>[_level<k>]][_share<v>|
-_share<L>-<A>] (_level only when not 10).
+scorecard_ik_only<conditions>.{json,md}; <conditions> is [_robocasa][_with_<legs run>_<M>[_level<k>]][_stands][_share<v>|
+_share<L>-<A>][_drive][_obs<v>ms][_full][_ind] (_level only when not 10).
 """
 
 from __future__ import annotations
@@ -246,7 +246,7 @@ def main():
     p.add_argument("--goals", type=int, default=D["goals"], help="Arm goals per robot (and per phase).")
     p.add_argument("--seed", type=int, default=D["seed"])
     p.add_argument("--level", type=int, default=LEVEL,
-                   help="Coupled: the goal curriculum's level the standing goals' height offsets are drawn at.")
+                   help="Coupled: the goal curriculum's level the goals (standing and walking) are drawn at.")
     p.add_argument("--plant", default=D["plant"], choices=["isaac", "robocasa"])
     C.add_drive_argument(p)
     C.add_obs_delay_argument(p)

@@ -27,7 +27,7 @@ Reported:
   - per drop: the pelvis height, what the goal needs (stance height - drop), the share reached (5 cm / 20 deg held
     1 s) and the wrists' end position error.
 
-Writes logs/evals/<run>/mujoco/arms/crouch_<N>[_with_<legs run>_<M>].{json,md}; the json keeps every goal's record
+Writes logs/evals/<run>/mujoco/arms/crouch_<N>[_with_<legs run>_<M>][_full][_ind].{json,md}; the json keeps every goal's record
 ("per_goal", robot-major, in the order given).
 """
 

@@ -1,7 +1,7 @@
 """The robot's colliders in the MuJoCo evals.
 
     "full"  every link collides, with the shapes training has: the USD's own (colliders_isaac.json, read from
-            h1_2_magpie.usd by feat/mjwarp-jax's extract_colliders.py) and the added ones (assets/h1_2_colliders.py). The
+            h1_2_magpie.usd by locomanipulation_mjx/scripts/extract_colliders.py) and the added ones (assets/h1_2_colliders.py). The
             feet keep the MJCF's, so the ground contact is as before
     "old"   the MJCF's own: the feet, a sphere in the pelvis, the left hip pitch, the wrists and the grippers (the evals from
             before 2026-12-22)
