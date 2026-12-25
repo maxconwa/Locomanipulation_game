@@ -289,7 +289,7 @@ for it in range(first_it, -(-steps // rollout)):
         if m["ended"] > 0:
             for k, name in (("miss", "miss_m"), ("miss_yaw", "miss_rad"), ("hit", "share_4cm_008rad"), ("between", "share_4_to_6cm")):
                 put(f"Target/{name}", m[k] / ended)
-        kept.append({**{k: float(v) for k, v in m.items() if np.ndim(v) == 0}, "falls": 60.0 / env.step_dt * float(log["fell"]), "inputs": log.get("inputs")})
+        kept.append({**{k: float(v) for k, v in m.items() if not isinstance(v, dict)}, "falls": 60.0 / env.step_dt * float(log["fell"]), "inputs": log.get("inputs")})
         put("Target/restarts_per_arrival", m["restart"] / max(float(m["arrived"]), 1e-9))
         put("Target/held_share", m["ended"] / max(float(m["missed"] + m["ended"]), 1e-9))
         put("Target/falls_per_robot_minute", kept[-1]["falls"])

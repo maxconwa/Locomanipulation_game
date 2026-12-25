@@ -179,7 +179,7 @@ def test_the_force_comes_only_after_stops(run):
     top = waypoint.C.largest(c)
     assert size.max() <= top + 1e-6 and np.abs(np.diff(size, axis=0)).max() < top * math.pi * DT / c["seconds"][0] * 1.05  # smooth
     have = (o["around"][-1] > 0).mean()
-    forward = (o["force"][..., 1] == 0)[on].mean()
+    forward = (o["force"][..., 0] > 0)[on].mean()
     print(f"{begins.sum()} pushes, {100 * have:.0f} % of the robots have them, {100 * forward:.0f} % straight ahead")
     assert not on[:, o["around"][-1] == 0].any() and abs(have - c["episodes"]) < 0.1 and abs(forward - c["forward"]) < 0.08
 
@@ -215,9 +215,13 @@ LONG = dict(hold_s=(1e3, 1e3), shares=(0.0, 1.0, 0.0, 0.0, 0.0), cancel_share=0.
 
 
 def shoved(metres, after):
-    """Shoved once along +x, `after` s after it arrived. How far it is off at the end, and what it did."""
-    push = lambda i, e: jp.where((jp.abs(e["quiet"] - after) < 0.4 * DT)[:, None] & (e["tried"] == 0)[:, None], jp.array([metres, 0.0, 0.0]), 0.0)  # noqa: E731
+    """Shoved along +x, `after` s after it arrived; not those that had corrected before. One that opens again starts to count afresh,
+    so it can be shoved again, but only in the first 12 of the 30 s: all have time to walk back. Of the shoved ones: how far they are off at the end, and what they did."""
+    push = lambda i, e: jp.where((jp.abs(e["quiet"] - after) < 0.4 * DT)[:, None] & (e["tried"] == 0)[:, None] & (i < 1200), jp.array([metres, 0.0, 0.0]), 0.0)  # noqa: E731
     o = walk(3000, 128, change=LONG, move=push)[1]
+    hits = (np.linalg.norm(np.diff(o["pose"][..., :2], axis=0), axis=2) > 0.9 * metres).sum(0)
+    assert (hits > 0).mean() > 0.6
+    o = {k: v[:, hits > 0] for k, v in o.items() if k != "stage"}
     return np.linalg.norm(o["way"][-1, :, :2], axis=1), o
 
 
@@ -228,8 +232,8 @@ def test_after_two_seconds_the_move_is_over_unless_it_is_pushed_far():
     again = (o["restart"][1:] & final).any(0)
     assert np.median(off) > 0.10 and final.any(0).all() and far.mean() < 0.2 and not again[~far].any()  # it stays, and sees that it is off
     off, o = shoved(0.30, 3.0)
-    assert np.percentile(off, 95) < 0.08 and o["reopened"].any(0).mean() > 0.95 and o["stand"][-1].all()
-    off, o = shoved(0.15, 1.0)  # before that it corrects
+    assert np.percentile(off, 95) < 0.08 and o["reopened"].any(0).all() and o["stand"][-1].all()
+    off, o = shoved(0.15, 1.0)  # before that it corrects, but for one shoved across the target to less than 8 cm on its other side
     assert np.percentile(off, 95) < 0.08 and o["restart"].any(0).mean() > 0.95 and not o["reopened"].any()
 
 

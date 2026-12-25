@@ -24,11 +24,12 @@ FLOOR = L.least(L.PICKED["slowest"])  # m/s, rad/s: no limit is drawn under them
 RANGES = dict(speed=(FLOOR[0], 0.5), turn_speed=(FLOOR[1], 1.0), start_steps=-1, ramp_steps=1, band=1.0, band_steps=1)
 # per second; start_jump: the chance of a jump in the very step a target is given, after it was put on the floor. How often is assumed.
 FAULTS = dict(drop_rate=0.1, drop_s=(0.0, 0.5), jump_rate=0.05, jump_m=(0.0, 0.05), start_jump=0.05)
-# In units of the reward: per restart, per missed target, per second under way beyond the nominal time. Which way pays, from the logged rates (standing
-# 9.8, late 7.5, walking 6.3 a second), averaged over whole targets of 2 to 12 s: without a cost for being late, arriving just before the deadline
-# pays as much as arriving at once, and no cost for a missed target changes that, for such a robot misses none. With 3 a second arriving
-# at once is ahead of it by 1.0 or more and of never arriving by 1.8; a missed target then needs no cost of its own.
-COSTS = dict(restart=1.0, missed=0.0, late=3.0)
+# In units of the reward: per restart, per missed target, per second under way beyond the nominal time. What pays, from the rates measured with
+# the start here (standing 13.32, late 10.35, walking 9.69 a second, before these costs), averaged over whole targets of 2 to 12 s under way, held
+# for 4 s: without a cost for being late, arriving at once is only .1 to .4 a second ahead of arriving just before the deadline, and no cost for
+# a missed target changes that, for such a robot misses none. 2.3 is the least that puts it 1.0 ahead; never arriving is then at least 1.7
+# behind, so a missed target needs no cost of its own. Two restarts per target are 2.1 behind at 2 s, .8 at 12 s.
+COSTS = dict(restart=1.0, missed=0.0, late=2.3)
 STILL_STD = 0.06                      # m/s, pelvis_still_standing's: at 5 cm/s of sway .03 no longer pulls
 LEARN = dict(critic_only_steps=960, legs_lr=1e-4, max_lr=5e-4, min_lr=1e-5, critic_lr=1e-3, legs_std=0.30)
 LEAST_STD = 0.05                      # of a new input's scaler
@@ -67,12 +68,12 @@ def begin(s: dict, cfg: dict) -> dict:
 
 
 # Mean and standard deviation of the new inputs, for their scalers, which never change after. The policy's 8 (target_law.inputs); the critic's 12:
-# the same from the true pose, arrived, the share of the time gone, the hidden force forward and left. Measured with the start driven by the law
-# in this training env: MEASURED_WITH.
-MEASURED_WITH = "not measured yet: even over the inputs' ranges"
-_LOW, _HIGH = np.array([(-L.CUT, L.CUT)] * 2 + [(-L.FINE, L.FINE)] * 2 + [(-1.0, 1.0)] * 2 + [RANGES["speed"], RANGES["turn_speed"], (0.0, 1.0), (0.0, 1.0), (-0.2, 0.2), (-0.2, 0.2)]).T
-CRITIC = dict(mean=(_LOW + _HIGH) / 2.0, std=(_HIGH - _LOW) / math.sqrt(12.0))
-LEGS = {k: v[:L.INPUTS] for k, v in CRITIC.items()}
+# the same from the true pose, arrived, the share of the time gone, the hidden force forward and left. The means of what changes its sign
+# in the mirror (y, y, the sine, the force to the left; measured -.034, -.003, -.004, 0) are set to 0.
+MEASURED_WITH = "agent_79152 driven by the law in this training env, noise and hidden force included: train.py --measure, seed 42, 128 robots, 3,024 steps, 25 Dec 2026"
+LEGS = dict(mean=[0.4014, 0.0, 0.0675, 0.0, 0.0, 0.6787, 0.3499, 0.6496], std=[0.6287, 0.3817, 0.1273, 0.0852, 0.4957, 0.5418, 0.0860, 0.1983])
+CRITIC = dict(mean=[0.3923, 0.0, 0.0670, 0.0, 0.0, 0.6789, 0.3499, 0.6496, 0.1268, 0.3201, 0.0027, 0.0],
+              std=[0.6258, 0.3804, 0.1279, 0.0854, 0.4957, 0.5414, 0.0860, 0.1983, 0.3328, 0.2511, 0.0181, 0.0063])
 
 
 def scalers(cfg: dict) -> dict:
