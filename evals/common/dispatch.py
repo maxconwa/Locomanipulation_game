@@ -37,6 +37,24 @@ def select(run_dir, steps: str):
     return ckpts
 
 
+def score_all(run: str, steps: str, score) -> int:
+    """score(checkpoint path) -> exit code, for each selected checkpoint in this process. One that can't be scored (a
+    SystemExit with a message) doesn't stop the others. Returns 1 if any failed or none was found."""
+    run_dir = runs.resolve(run)
+    ckpts = select(run_dir, steps)
+    if not ckpts:
+        print(f"[evals] {runs.short(run_dir)}: no checkpoints selected ({steps})")
+        return 1
+    failed = 0
+    for _, path in ckpts:
+        try:
+            failed += bool(score(str(path)))
+        except SystemExit as e:
+            print(f"[evals] {path}: {e}")
+            failed += e.code not in (None, 0)
+    return 1 if failed else 0
+
+
 def run_steps(module: str, run: str, steps: str, out_base, force: bool, passthrough: list[str]) -> int:
     """For each selected checkpoint without a cached json (out_base(checkpoint) -> path without extension), run
     `python -m <module> --checkpoint <ckpt> <passthrough>`. Returns 1 if any failed."""

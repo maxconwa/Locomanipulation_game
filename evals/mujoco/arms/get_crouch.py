@@ -309,10 +309,7 @@ def main():
     a = p.parse_args()
     if a.run:
         from evals.common import dispatch
-        code = 0
-        for _, ckpt in dispatch.select(runs.resolve(a.run), a.steps):
-            code |= score_one(a, str(ckpt))
-        return code
+        return dispatch.score_all(a.run, a.steps, lambda ckpt: score_one(a, ckpt))
     if not a.checkpoint:
         p.error("--checkpoint or --run")
     return score_one(a, os.path.abspath(a.checkpoint))

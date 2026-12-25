@@ -264,17 +264,15 @@ def main():
     a = p.parse_args()
     if a.run:
         from evals.common import dispatch
-        ckpts = dispatch.select(runs.resolve(a.run), a.steps)
         code = 0
-        if not a.ik_only and ckpts:
+        if not a.ik_only:
             # the reference first, under the same conditions: one for the run pinned or with another run's legs, one
             # per step with the run's own legs (each step has its own)
             ref = argparse.Namespace(**{**vars(a), "ik_only": True, "out": None})
-            for _, ckpt in (ckpts if a.legs_checkpoint == "same" else ckpts[-1:]):
-                code |= score_one(ref, str(ckpt))
-        for _, ckpt in ckpts:
-            code |= score_one(a, str(ckpt))
-        return code
+            last = dispatch.select(runs.resolve(a.run), a.steps)[-1:]
+            code = dispatch.score_all(a.run, a.steps if a.legs_checkpoint == "same" else ",".join(str(s) for s, _ in last) or a.steps,
+                                      lambda ckpt: score_one(ref, ckpt))
+        return code | dispatch.score_all(a.run, a.steps, lambda ckpt: score_one(a, ckpt))
     if a.checkpoint:
         return score_one(a, os.path.abspath(a.checkpoint))
     p.error("--checkpoint or --run")

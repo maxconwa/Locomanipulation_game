@@ -262,6 +262,8 @@ def make(run: str, backend: str, body: str, keys: list[str], train_panels: list[
         written.append(training_figure(run_dir, prior, train_panels, hours,
                                        f"{runs.short(run_dir)}: training curves (sampled actions, the run's own"
                                        f" randomization)", str(d / f"plot_training_{tag}.png")))
+    if not all(written):
+        print(f"[plots] {runs.short(run_dir)}: {written.count(None)} of {len(written)} figures left out, nothing to plot in them")
     for w in written:
         if w:
             print(f"[plots] wrote {w}")

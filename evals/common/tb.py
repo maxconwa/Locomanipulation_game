@@ -26,6 +26,8 @@ def _accumulator(run_dir: str):
 def tags(run_dir: str | Path) -> set[str]:
     try:
         return set(_accumulator(str(run_dir)).Tags()["scalars"])
+    except ImportError:  # without tensorboard every curve would be left out silently
+        raise
     except Exception:  # noqa: BLE001  (no events, a corrupt file)
         return set()
 

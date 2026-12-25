@@ -41,10 +41,9 @@ def main():
     from evals.common import outputs
     from evals.mujoco import common
     from evals.mujoco.arms import get_skill_replay as SR
-    from evals.mujoco.arms import skills_acceptance as SA
     if not common.load_deploy_cfg(sys.argv[1])["arm_goals"]:
         return
-    path = outputs.need(os.environ.get("SKILL_GOALS") or SA.GOALS, "GOLEM's skill goals (SKILL_GOALS)")
+    path = outputs.need(os.environ.get("SKILL_GOALS") or outputs.SKILL_GOALS, "GOLEM's skill goals (SKILL_GOALS)")
     run = SR.skill_runs(path, "upper_ik", "left_only")[0]
     old = SR.skill_goals(path, run, "upper_ik", np.zeros((2, 3)))[:int(os.environ.get("ARM_GOALS", "40"))]
     np.savez(sys.argv[2], **build([{**g, "name": f"{run}/{g['name']}"} for g in old], json.loads(LOOKS.read_text())))
