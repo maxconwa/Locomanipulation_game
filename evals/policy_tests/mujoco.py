@@ -77,7 +77,7 @@ class CaseSim(MarlMujoco):
         self.imu_cfg = {"noise": 0.015 * math.sqrt(K.DT / m.opt.timestep), "vibration": 1.4, "axes": np.array([0.6, 1.0, 0.4])}
         # (LowstateImuCfg; the noise as strong behind the gyro's low-pass as at training's one sample per policy step)
         self.t = 0.0
-        self.target_rate, self.push = 0.0, None
+        self.target_rate, self.push, self.pelvis_force = 0.0, None, None
         self.worst, self.worst_joint = np.full(3, -np.inf), np.zeros(3, int)
 
     # -- the motors and encoders
@@ -158,6 +158,8 @@ class CaseSim(MarlMujoco):
         self.worst, self.knee_tau = np.full(3, -np.inf), np.zeros(2)
         for _ in range(self.substeps):
             d.xfrc_applied[:] = 0.0
+            if self.pelvis_force is not None:  # get_targets.py --carry
+                d.xfrc_applied[self.pelvis, :2] = self.pelvis_force
             if self.push is not None:
                 arm, force = self.push
                 w = self.wrists[arm]

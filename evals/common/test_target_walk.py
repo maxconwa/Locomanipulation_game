@@ -130,3 +130,43 @@ def test_it_learns_a_carry_from_its_first_stop():
     assert ends[0.2][0] < 0.05 and ends[0.2][1] == 1    # one is enough, and it stays although it aimed .15 m beside
     w.give(pose, [[[0.5, 0.0]]], 0.0, [1], [[0.5, 1.0]])
     assert (w.beside == 0).all()                        # the next target starts from the setting
+
+
+def test_a_limit_the_law_would_not_keep_is_refused():
+    import pytest
+    w = TargetWalk(ODOMETRY, DT, [0], 0, slowest=L.PICKED["slowest"])
+    for bad in ([0.15, 1.0], [0.5, 0.2]):
+        with pytest.raises(ValueError, match="slowest"):
+            w.give(np.zeros((1, 3)), [[[0.5, 0.0]]], 0.0, [1], [bad])
+    w.give(np.zeros((1, 3)), [[[0.5, 0.0]]], 0.0, [1], [[0.2, 0.3]])
+    TargetWalk(ODOMETRY, DT, [0], 0).give(np.zeros((1, 3)), [[[0.5, 0.0]]], 0.0, [1], [[0.12, 0.2]])  # the law's own settings
+
+
+def test_after_two_seconds_the_move_is_over_unless_it_is_pushed_far():
+    quiet, n = {**ODOMETRY, "noise": (0.0,) * 3, "offset": (0.0,) * 3}, 20
+    for shove, back in ((0.15, False), (0.30, True)):
+        w, pose = TargetWalk(quiet, DT, np.arange(n), 0, **L.PICKED), np.zeros((n, 3))
+        w.give(pose, np.tile([[[0.5, 0.0]]], (n, 1, 1)), 0.0, np.ones(n, int), np.tile([0.5, 1.0], (n, 1)))
+        for k in range(3000):
+            pose[:, 0] += shove * (k == 1200)  # arrived long ago
+            w.step(pose)
+            pose = L.place(pose, DT * w.command)
+        off = np.linalg.norm(pose[:, :2] - [0.5, 0.0], axis=1)
+        assert w.arrived.all() and ((off < 0.08).all() and (w.restarts == 1).all() if back else (off > 0.10).all() and not w.restarts.any())
+        assert np.allclose(np.linalg.norm(w.way[:, :2], axis=1), off, atol=0.01)  # it goes on seeing the true way
+
+
+def test_the_hidden_force_follows_the_stops_and_the_case():
+    from evals.common.target_walk import C
+    n = 60
+    w, pose, sizes = TargetWalk(ODOMETRY, DT, np.arange(n), 3, carry=C.CARRY, **L.PICKED), np.zeros((n, 3)), []
+    other = TargetWalk(ODOMETRY, DT, np.arange(n), 3, **L.PICKED)
+    for x in (w, other):
+        x.give(pose, np.tile([[[0.5, 0.0]]], (n, 1, 1)), 0.0, np.ones(n, int), np.tile([0.5, 1.0], (n, 1)))
+    for _ in range(600):
+        w.step(pose)
+        other.step(pose)
+        np.testing.assert_array_equal(w.command, other.command)  # the law doesn't know of it, the other draws are the same
+        sizes.append(np.linalg.norm(w.force, axis=1))
+        pose = L.place(pose, DT * w.command)
+    assert 0.4 < (np.max(sizes, 0) > 0).mean() < 0.8 and np.max(sizes) <= C.largest(C.CARRY)

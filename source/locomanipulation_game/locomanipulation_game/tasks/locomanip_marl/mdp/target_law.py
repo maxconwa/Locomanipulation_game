@@ -20,6 +20,16 @@ FASTER, SLOWER, TURN_CHANGE = 1.0, 0.75, 2.0  # m/s^2, m/s^2, rad/s^2
 CUT, FINE = 1.5, 0.2                    # m: where the policy's two copies of the position are cut, the direction kept
 LAG = 0.42                              # s: how old a reading is, plus the robot's own lag: where a stop from a walk ends
 INPUTS = 8
+# The settings picked for a policy trained on velocity commands (24 Dec 2026, MuJoCo): gain, slowest and near for wanted(); tries: how often it
+# corrects after arriving; final: s, arrived this long without a break the move is over: the command stays 0 until the next target, wherever
+# the robot drifts to, while the inputs go on showing the true way. reopen: m, rad, s: only a robot that the readings show further off than this for
+# this long (a push) walks again, with fresh tries. train.py --waypoint, the tests (get_targets.py --picked) and a controller that runs such a policy read them here.
+PICKED = dict(gain=1.5, slowest=2.0, near=(0.04, 0.08, 0.05, 0.12), tries=2, final=2.0, reopen=(0.20, 0.30, 0.5))
+
+
+def least(slowest=1.0):
+    """(m/s, rad/s) the law's slowest speeds: it would not keep a limit under them."""
+    return slowest * SLOWEST, slowest * SLOWEST_TURN
 
 
 def wrap(a, xp=np):
@@ -89,10 +99,11 @@ def stay(command, xp=np):
     return xp.concatenate([command[:, :2] * (LAG + v / (2.0 * SLOWER))[:, None], turn[:, None]], 1)
 
 
-def nominal(rel, limits, left=0.0, xp=np):
-    """(N,) s: a generous time for the law to get to rel (N, 3; stance frame), its turns, speeding up and settling included."""
+def nominal(rel, limits, left=0.0, xp=np, gain=1.0, slowest=1.0, near=None):
+    """(N,) s: a generous time for the law to get to rel (N, 3; stance frame), its turns, speeding up and settling included. gain, slowest, near: wanted()'s."""
+    (lo, lo_turn), done = least(slowest), (near or (STOP, START, STOP_TURN, START_TURN))[2]
     d, far = _length(rel[:, :2], xp), _length(rel[:, :2], xp) + left > 0.5 * sum(FAR)
-    turn = lambda a: xp.abs(a) / xp.maximum(limits[:, 1], SLOWEST_TURN) + (xp.abs(a) > STOP_TURN)  # noqa: E731
-    bearing, v = xp.arctan2(rel[:, 1], rel[:, 0]), xp.maximum(limits[:, 0], SLOWEST)
+    turn = lambda a: xp.abs(a) / xp.maximum(limits[:, 1], lo_turn) + (xp.abs(a) > done)  # noqa: E731
+    bearing, v = xp.arctan2(rel[:, 1], rel[:, 0]), xp.maximum(limits[:, 0], lo)
     turns = xp.where(far, turn(bearing) + turn(wrap(rel[:, 2] - bearing, xp)), turn(rel[:, 2]))
-    return 1.5 + (d + left) / v + xp.log(xp.maximum(xp.minimum(v, d + left) / SLOWEST, 1.0)) + turns
+    return 1.5 + (d + left) / v + xp.log(xp.maximum(xp.minimum(v, d + left) / lo, 1.0)) / gain + turns
