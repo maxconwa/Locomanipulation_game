@@ -29,10 +29,20 @@ def _law():
 L = _law()
 
 
+# NOT READY, off by default: with these values it also stops good moves of real policies (24 Dec 2026: 61 of 162).
+# When to give a target up and stand (step(); None: never). lost_* and window_*: a reading that can't be true, LMG 4090's rule
+# (short_moves.FAULTS). apart_*: the reading's way differs from the way asked for by more than this, plus this share of the
+# metres asked. way_*, time_*: more metres asked or more seconds gone than the plan, times the share, plus this.
+GUARD = dict(lost_s=0.3, lost_speed=1.5, lost_step=0.05, window_s=0.5, window_speed=1.0, apart_m=0.12, apart_share=0.5, way_share=1.5, way_m=0.2, time_share=1.5, time_s=5.0)
+
+
 class TargetWalk:
-    def __init__(self, odometry: dict, dt: float, cases, seed: int, points: int = 12, gain: float = 1.0, slowest: float = 1.0, lowpass_s: float = 0.0):
+    def __init__(self, odometry: dict, dt: float, cases, seed: int, points: int = 12, gain: float = 1.0, slowest: float = 1.0, lowpass_s: float = 0.0,
+                 near: tuple | None = None, settle_s: float = 0.0, tries: float = math.inf, guard: dict | None = None):
         """points: the longest route's. gain, slowest, lowpass_s: for a policy trained on velocity commands; lowpass_s > 0
-        replaces the law's limits on the command's change by its own training's low-pass."""
+        replaces the law's limits on the command's change by its own training's low-pass. near: the law's other distances for
+        "arrived". settle_s: once arrived it stands this long before it looks again (a robot coasts past the target). tries: how often it corrects after arriving,
+        then it stands. guard: GUARD."""
         self.o, self.dt, self.cases, self.K = odometry, dt, np.atleast_1d(np.asarray(cases, int)), points
         self.gain, self.slowest, self.alpha = gain, slowest, 1.0 - math.exp(-dt / lowpass_s) if lowpass_s > 0 else None
         self.n = n = len(self.cases)
@@ -46,7 +56,17 @@ class TargetWalk:
         self.points, self.end, self.count, self.at = z(points, 2), z(), np.ones(n, int), np.zeros(n, int)
         self.limits, self.next, self.clock, self.age = np.tile([0.5, 1.0], (n, 1)), z(), z(), z()
         self.on, self.command, self.way, self.shift = np.zeros((n, 2), bool), z(3), z(3), z(3)
+        self.near, self.settle, self.tries, self.quiet = near, settle_s, tries, np.zeros(n)
+        self.guard, self.lost, self.stopped, self.why = guard, np.zeros(n, bool), np.zeros(n, bool), np.zeros(n, int)
+        self.bias, self.ref, self.read_age, self.ref_age = z(2), z(2), z(), z()
+        self.gone, self.turned, self.moved, self.began, self.plan = z(), z(), z(2), z(2), z(3)  # asked since the target was given: m, rad, m on the floor; the reading then; planned m, rad, s
+        self.fault = {"kind": np.zeros(n, int), "at": np.full(n, np.inf), "push": z(2)}  # bad_reading()
         self.asked, self.arrived, self.restarts = None, np.zeros(n, bool), np.zeros(n, int)
+
+    def bad_reading(self, kind, at, push):
+        """For a test: the reading fails `at` seconds after the last target was given. kind: 0 not at all, 1 no more readings,
+        2 a jump by push (N, 2; m), 3 it runs away at push (m/s)."""
+        self.fault = {"kind": np.asarray(kind, int), "at": np.asarray(at, float), "push": np.asarray(push, float)}
 
     def _normal(self):
         return np.stack([g.standard_normal(3) for g in self.rng])
@@ -71,8 +91,24 @@ class TargetWalk:
             stay = math.exp(-self.dt / o["offset_s"])
             self.offset = stay * self.offset + math.sqrt(1.0 - stay**2) * self._normal() * o["offset"]
         late, due, noise = self.past[np.arange(self.n), self.delay], (self.due <= 0) | first, self._normal() * o["noise"]
-        self.read = np.where(due[:, None], late + self.offset + noise, self.read)
-        self.at_yaw = np.where(due, late[:, 2], self.at_yaw)
+        f, on, dt = self.fault, self.age >= self.fault["at"], self.dt
+        self.bias = self.bias + f["push"] * (((f["kind"] == 2) & on & (self.age < f["at"] + dt)) + dt * ((f["kind"] == 3) & on))[:, None]
+        arrives = due & ~((f["kind"] == 1) & on)
+        fresh = late + self.offset + noise
+        fresh[:, :2] += self.bias
+        if self.guard and not first:  # LMG 4090's rule for noticing: no reading for long, a leap, or too fast over half a second
+            g, to = self.guard, lambda x: np.linalg.norm(fresh[:, :2] - x[:, :2], axis=1)
+            self.read_age, self.ref_age = self.read_age + dt, self.ref_age + dt
+            leap = arrives & (to(self.read) > g["lost_speed"] * self.read_age + g["lost_step"])
+            away = arrives & (to(self.ref) > g["window_speed"] * self.ref_age + g["lost_step"])
+            self.lost = self.lost | (~arrives & (self.read_age > g["lost_s"] + 0.5 * dt)) | leap | away
+            new = arrives & (self.ref_age >= g["window_s"] + 0.5 * dt)
+            self.ref, self.ref_age = np.where(new[:, None], fresh[:, :2], self.ref), np.where(new, 0.0, self.ref_age)
+            self.read_age = np.where(arrives, 0.0, self.read_age)
+        elif first:
+            self.ref = fresh[:, :2]
+        self.read = np.where(arrives[:, None], fresh, self.read)
+        self.at_yaw = np.where(arrives, late[:, 2], self.at_yaw)
         self.due = np.where(self.due <= 0, self.every - 1, self.due - 1)
 
     def give(self, pose, points, end, count, limits, next_m=0.45, clock=0.0, who=None):
@@ -92,6 +128,10 @@ class TargetWalk:
         self.asked = np.where(who[:, None], meant, pose if self.asked is None else self.asked)
         new = {"points": floor[..., :2], "end": floor[:, 0, 2], "count": count, "at": 0, "limits": np.asarray(limits, float), "next": k(next_m), "clock": k(clock),
                "age": 0.0, "shift": self.offset, "on": True, "arrived": False, "restarts": 0}
+        way = np.concatenate([np.linalg.norm(full[:, :1], axis=2), np.linalg.norm(np.diff(full, axis=1), axis=2)], 1).sum(1)
+        new |= {"gone": 0.0, "turned": 0.0, "moved": 0.0, "began": here[:, :2], "lost": False, "stopped": False, "why": 0,
+                "plan": np.stack([way, np.abs(L.wrap(end)) + np.where(way > 1.0, 2 * np.pi, 0.0),
+                                  np.maximum(L.nominal(np.concatenate([full[:, 0], end[:, None]], 1), np.asarray(limits, float), way - np.linalg.norm(full[:, 0], axis=1)), self.clock * count)], 1)}
         for name, x in new.items():
             old = getattr(self, name)
             setattr(self, name, np.where(who.reshape((-1,) + (1,) * (old.ndim - 1)), x, old))
@@ -109,9 +149,24 @@ class TargetWalk:
         yaw = np.where(self.at >= self.count - 1, self.end, np.arctan2(leg[:, 1], leg[:, 0]))
         target = np.concatenate([self.points[rows, self.at], yaw[:, None]], 1)
         self.way = L.way(here, target)
-        want, on = L.wanted(self.way, left, self.on, self.limits, gain=self.gain, slowest=self.slowest)
-        now = ~on.any(1)
+        want, on = L.wanted(self.way, left, self.on, self.limits, gain=self.gain, slowest=self.slowest, near=self.near)
+        rest = self.arrived & ((self.quiet < self.settle) | (self.restarts >= self.tries))
+        want, on = np.where(rest[:, None], 0.0, want), on & ~rest[:, None]
+        if self.guard:  # one stop for the rest of this target: it stands until the next is given
+            g = self.guard
+            off = np.linalg.norm(here[:, :2] - self.began - self.moved, axis=1)  # the reading's way against the way asked for
+            why = np.select([self.lost, off > g["apart_m"] + g["apart_share"] * self.gone, self.gone > g["way_share"] * self.plan[:, 0] + g["way_m"],
+                             self.age > g["time_share"] * self.plan[:, 2] + g["time_s"]], [1, 2, 3, 4], 0)
+            self.why = np.where(self.stopped, self.why, why)
+            self.stopped = self.stopped | (why > 0)
+            want, on = np.where(self.stopped[:, None], 0.0, want), on & ~self.stopped[:, None]
+        now = ~on.any(1) & ~self.stopped
         self.restarts = self.restarts + (self.arrived & ~now)
+        self.quiet = np.where(now, self.quiet + self.dt, 0.0)
         self.on, self.arrived, self.age = on, now, self.age + self.dt
         self.command = L.follow(self.command, want, self.dt) if self.alpha is None else self.command + self.alpha * (want - self.command)
+        c, s = np.cos(pose[:, 2]), np.sin(pose[:, 2])
+        v = self.command * self.dt
+        self.gone, self.turned = self.gone + np.linalg.norm(v[:, :2], axis=1), self.turned + np.abs(v[:, 2])
+        self.moved = self.moved + np.stack([c * v[:, 0] - s * v[:, 1], s * v[:, 0] + c * v[:, 1]], 1)
         self.target = target - self.shift  # where the odometry put it, on the true floor

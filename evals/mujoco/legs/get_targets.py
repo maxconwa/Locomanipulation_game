@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from evals.common import target_cases as T
-from evals.common.target_walk import ODOMETRY, TargetWalk, L
+from evals.common.target_walk import GUARD, ODOMETRY, TargetWalk, L
 
 REST_S, AT_REST = 0.5, 0.05
 
@@ -48,7 +48,7 @@ def job(spec):
         settings["arm_residual_scales"] = [0.0] * len(settings["arm_residual_scales"])
     sim = R.make_sim(settings, a["export"], a["export"], a["plant"], drive=a["drive"])
     seed, dt = int(every["seed"]), sim.policy_dt
-    sim.walk = walk = TargetWalk(ODOMETRY, dt, [e], seed, gain=a["gain"], slowest=a["slowest"], lowpass_s=a["lowpass"])
+    sim.walk = walk = TargetWalk(ODOMETRY, dt, [e], seed, gain=a["gain"], slowest=a["slowest"], lowpass_s=a["lowpass"], near=tuple(a["near"]) if a["near"] else None, settle_s=a["settle"], tries=a["tries"], guard=GUARD if a["guard"] else None)
     sim.reset(np.random.default_rng(seed + e))
     R.reset_actors(sim)
     if a["goals"]:
@@ -64,17 +64,18 @@ def job(spec):
 
     def run(steps):
         nonlocal obs, over
-        track, hands, trips, came = np.zeros((steps, 3)), np.zeros(steps), 0, None
+        track, hands, asked, trips, came = np.zeros((steps, 3)), np.zeros(steps), np.zeros(steps, bool), 0, None
         for k in range(steps):
             obs = sim.step(obs)
             if R.fell(sim):
                 return None
             track[k], hands[k] = pose_of(sim), R.wrist_errors(sim)[0].mean()
+            asked[k] = np.linalg.norm(walk.command[0]) > 1e-6
             worst = trip_shares(sim.measured_q(), sim.measured_dq(), sim.last_tau, limits)[0]
             now = bool(worst[0] > 0 or (worst[1:] > 1).any())
             trips, over = trips + (now and not over), now
             came = came if came is not None or not walk.arrived[0] else k * dt
-        return track, hands, trips, came
+        return track, hands, asked, trips, came
     rows, standing = [], run(n(T.SETTLE_S))
     toppled = standing is None  # before its first target: that one counts as a fall
     for i in range(int(c["targets"])):
@@ -88,15 +89,19 @@ def job(spec):
         standing = run(n(c["seconds"][i]))
         if standing is None:
             continue
-        track, hands, trips, came = standing
+        track, hands, asked, trips, came = standing
         rest = track[-n(REST_S):]
         mean = np.r_[rest[:, :2].mean(0), math.atan2(np.sin(rest[:, 2]).mean(), np.cos(rest[:, 2]).mean())]
         off = lambda goal: (float(np.linalg.norm(mean[:2] - goal[:2])), float(abs(L.wrap(mean[2] - goal[2]))))  # noqa: E731
         (miss, yaw), (floor, yaw_floor) = off(walk.asked[0]), off(walk.target[0])
         cos, sin = math.cos(start[2]), math.sin(start[2])
         line = start[:2] + np.r_[np.zeros((1, 2)), c["points"][i][:c["count"][i]]] @ np.array([[cos, sin], [-sin, cos]])
-        row.update(fell=False, miss=miss, yaw=yaw, miss_floor=floor, yaw_floor=yaw_floor, came=came, restarts=int(walk.restarts[0]), trips=trips, hands=float(np.median(hands)),
-                   rest_speed=float(np.sqrt((np.diff(rest[:, :2], axis=0) ** 2).sum(1).mean()) / dt), off_route=float(np.percentile(off_route(track[:, :2], line), 95)))
+        ahead = walk.asked[0][:2] - start[:2]
+        far = float(np.linalg.norm(ahead))
+        past = (track[:, :2] - walk.asked[0][:2]) @ (ahead / far) if far > 0.01 else np.zeros(len(track))  # beyond the target, along the move
+        row.update(past_most=float(past.max()), past_end=float(past[-n(REST_S):].mean()), bearing=float(math.atan2(*c["points"][i][c["count"][i] - 1][::-1])), fell=False, miss=miss, yaw=yaw, miss_floor=floor, yaw_floor=yaw_floor, came=came, restarts=int(walk.restarts[0]), trips=trips, hands=float(np.median(hands)),
+                   rest_speed=float(np.sqrt((np.diff(rest[:, :2], axis=0) ** 2).sum(1).mean()) / dt), off_route=float(np.percentile(off_route(track[:, :2], line), 95)),
+                   asked_at_rest=float(asked[-n(REST_S):].mean()), stopped=int(walk.why[0]) if a["guard"] else 0, quiet_s=float(np.argmax(asked[::-1]) if asked.any() else len(asked)) * dt)  # is it still asked to move; for how long it has not been
     return rows
 
 
@@ -158,6 +163,10 @@ def main():
     p.add_argument("--gain", type=float, default=1.0)
     p.add_argument("--slowest", type=float, default=1.0)
     p.add_argument("--lowpass", type=float, default=0.0)
+    p.add_argument("--near", type=float, nargs=4, metavar=("STOP", "START", "STOP_TURN", "START_TURN"), help="m, m, rad, rad: when it has arrived, when it corrects again; default: the law's.")
+    p.add_argument("--settle", type=float, default=0.0, help="s it stands after arriving before it looks again.")
+    p.add_argument("--tries", type=float, default=math.inf, help="How often it corrects after arriving.")
+    p.add_argument("--guard", action="store_true", help="Give a target up on a bad reading, too long a way or too long a time (target_walk.GUARD).")
     p.add_argument("--correction", choices=["on", "off"], default="on")
     p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"])
     p.add_argument("--drive", default="on", choices=["on", "off"])

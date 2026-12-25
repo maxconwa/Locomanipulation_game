@@ -3,7 +3,7 @@ odometry's errors are as big as training's."""
 import numpy as np
 
 from evals.common import target_cases as T
-from evals.common.target_walk import ODOMETRY, L, TargetWalk
+from evals.common.target_walk import GUARD, ODOMETRY, L, TargetWalk
 
 DT = 0.01
 
@@ -58,3 +58,25 @@ def test_the_cases_are_the_committed_ones():
     with np.load(Path(T.__file__).with_name("target_cases.npz")) as f:
         for k, v in T.make().items():
             np.testing.assert_array_equal(f[k], v)
+
+
+def test_it_corrects_no_more_often_than_asked():
+    n = 40
+    w = TargetWalk(ODOMETRY, DT, np.arange(n), 3, near=(0.04, 0.08, 0.05, 0.12), tries=2)
+    pose, r = np.zeros((n, 3)), np.random.default_rng(0)
+    w.give(pose, r.uniform(-0.3, 0.3, (n, 1, 2)), np.zeros(n), np.ones(n, int), np.tile([0.5, 1.0], (n, 1)))
+    for k in range(3000):
+        w.step(pose)
+        pose = L.place(pose, DT * w.command) + (k % 400 == 399) * np.array([0.12, 0.0, 0.0])  # pushed away again and again
+    assert w.restarts.max() == 2 and w.arrived.all() and not w.command.any()
+
+
+def test_a_bad_reading_is_noticed():
+    n, still = 30, np.zeros((30, 3))
+    for kind, push in ((0, 0.0), (1, 0.0), (2, 0.5), (3, 2.0)):
+        w = TargetWalk(ODOMETRY, DT, np.arange(n), 3, guard={**GUARD, "apart_m": 9.0, "way_m": 9.0, "time_s": 99.0})
+        w.give(still, np.zeros((n, 1, 2)), np.zeros(n), np.ones(n, int), np.tile([0.5, 1.0], (n, 1)))
+        w.bad_reading(np.full(n, kind), np.full(n, 1.0), np.tile([push, 0.0], (n, 1)))
+        for _ in range(300):
+            w.step(still)
+        assert w.stopped.all() if kind else not w.stopped.any()
