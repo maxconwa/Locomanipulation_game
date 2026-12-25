@@ -44,11 +44,14 @@ def job(spec):
     every = T_load(a["cases"])
     c = {k: v[e] for k, v in every.items() if v.ndim}
     settings = combined_settings(a["export"], a["export"])
+    if settings.get("clock_rule"):
+        raise SystemExit(f"{a['export']}: its gait clock runs on by a rule of its own training that isn't here; the scores would not be its own")
     if a["correction"] == "off":
         settings["arm_residual_scales"] = [0.0] * len(settings["arm_residual_scales"])
     sim = R.make_sim(settings, a["export"], a["export"], a["plant"], drive=a["drive"])
     seed, dt = int(every["seed"]), sim.policy_dt
-    sim.walk = walk = TargetWalk(ODOMETRY, dt, [e], seed, gain=a["gain"], slowest=a["slowest"], lowpass_s=a["lowpass"], near=tuple(a["near"]) if a["near"] else None, settle_s=a["settle"], tries=a["tries"], guard=GUARD if a["guard"] else None)
+    sim.odometry_case = (seed, e)  # a policy that reads its distance: the same delays and noise as in Isaac
+    sim.walk = walk = TargetWalk(ODOMETRY, dt, [e], seed, gain=a["gain"], slowest=a["slowest"], lowpass_s=a["lowpass"], near=tuple(a["near"]) if a["near"] else None, settle_s=a["settle"], tries=a["tries"], turns=a["turns"], aim=tuple(a["aim"]), guard=GUARD if a["guard"] else None)
     sim.reset(np.random.default_rng(seed + e))
     R.reset_actors(sim)
     if a["goals"]:
@@ -142,7 +145,8 @@ def markdown(s, a):
     head = ("| | targets | falls | miss median / 95 %, cm | from the odometry's place | heading 95 %, rad | within 4 cm, .08 | within 5 cm, .1, at rest | at rest | arrived | time median, s | off the route 95 %, cm | trips / min | hands, cm |\n|" + "---|" * 14)
     body = [f"| {k} | {v['targets']} | {v['falls']} (+{v['not_tried']}) | {cm(v['miss_median'])} / {cm(v['miss_p95'])} | {cm(v['miss_floor_median'])} / {cm(v['miss_floor_p95'])} | {v['yaw_p95']:.2f} | {100 * v['within_4cm_008']:.0f} % |"
             f" {100 * v['within_5cm_01_at_rest']:.0f} % | {100 * v['at_rest']:.0f} % | {100 * v['came']:.0f} % | {v['seconds_median']:.1f} | {cm(v['off_route_p95'])} | {v['trips_per_min']:.2f} | {v['hands_cm'] or math.nan:.1f} |" for k, v in s.items()]
-    return f"# Targets (MuJoCo): {a['export']}\n\nMuJoCo {a['mujoco']}, cases {a['digest'][:12]}, hand goals {a['goals_digest'][:12]}, correction {a['correction']}, plant {a['plant']}, gain {a['gain']}, slowest {a['slowest']}, low-pass {a['lowpass']} s, commit {a['commit']}.\n\n" + "\n".join([head, *body]) + "\n"
+    return (f"# Targets (MuJoCo): {a['export']}\n\nMuJoCo {a['mujoco']}, cases {a['digest'][:12]}, hand goals {a['goals_digest'][:12]}, correction {a['correction']}, plant {a['plant']}, gain {a['gain']}, slowest {a['slowest']}, low-pass {a['lowpass']} s, near {a['near'] or 'as in the law'}, settle {a['settle']} s, tries {a['tries']}, turns {a['turns']}, aim {a['aim']}, guard {a['guard']},"
+            f" colliders {a['colliders']}, drive {a['drive']}, only {a['only'] or 'all'}, commit {a['commit']}.\n\n" + "\n".join([head, *body]) + "\n")
 
 
 def main():
@@ -166,6 +170,8 @@ def main():
     p.add_argument("--near", type=float, nargs=4, metavar=("STOP", "START", "STOP_TURN", "START_TURN"), help="m, m, rad, rad: when it has arrived, when it corrects again; default: the law's.")
     p.add_argument("--settle", type=float, default=0.0, help="s it stands after arriving before it looks again.")
     p.add_argument("--tries", type=float, default=math.inf, help="How often it corrects after arriving.")
+    p.add_argument("--turns", type=float, help="corrections of the heading alone, with a budget of their own (default: they count as --tries).")
+    p.add_argument("--aim", type=float, nargs=2, default=[0.0, 0.0], metavar=("FORWARD", "LEFT"), help="m, in the target's frame: aim there instead, for a policy that always ends beside.")
     p.add_argument("--guard", action="store_true", help="Give a target up on a bad reading, too long a way or too long a time (target_walk.GUARD).")
     p.add_argument("--correction", choices=["on", "off"], default="on")
     p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"])

@@ -178,6 +178,8 @@ def read_deploy_settings(run_dir: Path) -> dict:
         # the legs' distance to their target (evals/common/target_odometry.py): what it was trained with
         **({"target_odometry": {k: env["short_moves"][k] for k in ("odometry", "distance")}}
            if (env.get("short_moves") or {}).get("odometry") else {}),
+        # legs whose gait clock runs on after the command until they are at the target: only their own training's rule does that
+        **({"clock_rule": True} if any((env.get("short_moves") or {}).get(k) for k in ("correct", "whole")) else {}),
         **({"target": env["target"]} if env.get("target") else {}),  # legs that walk to targets (evals/common/target_walk.py)
         **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
                                   if isinstance(term, dict) and "func" in term] for agent in actors},

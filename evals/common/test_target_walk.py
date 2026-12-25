@@ -80,3 +80,32 @@ def test_a_bad_reading_is_noticed():
         for _ in range(300):
             w.step(still)
         assert w.stopped.all() if kind else not w.stopped.any()
+
+
+def test_it_aims_beside_the_target_in_the_targets_frame():
+    quiet = {**ODOMETRY, "noise": (0.0,) * 3, "offset": (0.0,) * 3}
+    w, pose = TargetWalk(quiet, DT, [0], 0, aim=(-0.10, 0.20)), np.zeros((1, 3))
+    w.give(pose, [[[0.5, 0.0]]], np.pi / 2, [1], [[0.5, 1.0]])
+    for _ in range(1500):
+        w.step(pose)
+        pose = L.place(pose, DT * w.command)
+    np.testing.assert_allclose(pose[0, :2], [0.5 - 0.20, -0.10], atol=0.045)  # it faces left: forward is +y, left is -x
+    np.testing.assert_allclose(w.target[0], [0.5, 0.0, np.pi / 2], atol=1e-9)
+
+
+def test_the_heading_has_a_budget_of_its_own():
+    quiet = {**ODOMETRY, "noise": (0.0,) * 3, "offset": (0.0,) * 3}
+    ends = {}
+    for turns in (None, 1):
+        w, pose = TargetWalk(quiet, DT, [0], 0, tries=0, turns=turns), np.zeros((1, 3))
+        w.give(pose, [[[0.5, 0.0]]], 0.0, [1], [[0.5, 1.0]])
+        for k in range(2000):
+            if k in (900, 1400):
+                pose[0, 2] += 0.3  # pushed round, twice
+            w.step(pose)
+            pose = L.place(pose, DT * w.command)
+        ends[turns] = pose[0, 2], int(w.restarts[0]), int(w.turn_restarts[0])
+    w.give(pose, [[[0.5, 0.0]]], 0.0, [1], [[0.5, 1.0]])
+    assert w.turn_restarts[0] == 0  # a new target starts with a full budget
+    assert ends[None][0] > 0.5 and ends[None][1:] == (0, 0)      # no corrections at all: both pushes stay
+    assert 0.2 < ends[1][0] < 0.4 and ends[1][1:] == (0, 1)      # the first is corrected, the second stays

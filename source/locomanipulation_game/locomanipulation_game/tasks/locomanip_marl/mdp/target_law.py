@@ -70,7 +70,7 @@ def wanted(way, left, on, limits, xp=np, band=1.0, gain=1.0, slowest=1.0, near=N
 def follow(command, want, dt, xp=np):
     """The command one step on: towards `want`, its change limited."""
     dv, dw = want[:, :2] - command[:, :2], want[:, 2] - command[:, 2]
-    rate = xp.where(_length(want[:, :2], xp) > _length(command[:, :2], xp), FASTER, SLOWER) * dt
+    rate = xp.where(_length(want[:, :2], xp) > _length(command[:, :2], xp) + 1e-3, FASTER, SLOWER) * dt  # the margin: else rounding decides at a steady speed
     v = command[:, :2] + dv * xp.minimum(1.0, rate / _length(dv, xp))[:, None]
     return xp.concatenate([v, (command[:, 2] + xp.clip(dw, -TURN_CHANGE * dt, TURN_CHANGE * dt))[:, None]], 1)
 
