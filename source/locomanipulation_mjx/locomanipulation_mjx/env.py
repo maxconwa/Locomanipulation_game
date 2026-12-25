@@ -16,7 +16,7 @@ from .arm_goals import ArmGoals, to_frame
 from .kinematics import Arms, main_kinematics
 from .maths import quat_apply_inverse
 from .target import TargetCommand
-from .velocity import VelocityCommand, where
+from .velocity import VelocityCommand, where, yaw_of
 
 FEET = ["left_ankle_roll_link", "right_ankle_roll_link"]
 AGENTS = ("legs", "arms")
@@ -252,6 +252,10 @@ class Env:
         links, t = self.fk(d.qpos, d.qvel, self.com), e["t"] * self.step_dt
         hands = self.pushes.wrench(e["pushes"], links.pos[:, self.wrist], links.quat[:, self.wrist], self.com[:, self.wrist])
         xfrc = jp.zeros_like(d.xfrc_applied).at[:, self.m.body("torso_link").id].set(self.start.rope(e["gantry"], t, links))
+        if self.targets and self.velocity.carry:
+            c, yaw = self.velocity.carried(s["velocity"]), yaw_of(links.quat[:, self.pelvis])
+            cos, sin = jp.cos(yaw), jp.sin(yaw)
+            xfrc = xfrc.at[:, self.m.body("pelvis").id, :2].set(self.start.weight[:, None] * jp.stack([cos * c[:, 0] - sin * c[:, 1], sin * c[:, 0] + cos * c[:, 1]], 1))
         for i, b in enumerate(self.push_bodies):
             xfrc = xfrc.at[:, b].set(hands[:, i])
         drive = {**s["drive"], **e["rotor"], "rigid": e["rigid"]}
@@ -311,6 +315,10 @@ class Env:
             terms[b] = v.mean(0)
             v_sum[b] = v.sum(1)
             floor[b] = (v_sum[b] <= 0.0).mean()  # its step reward is cut to 0: the terms no longer count
+        if self.targets and self.velocity.t.get("costs"):  # waypoint.py: beside the terms, so that the cut at 0 can't swallow them
+            c, k = s["velocity"]["env"], self.velocity.t["costs"]
+            is_late = ~c["stand"] & (c["age"] > c["deadline"] / self.velocity.t["late"])
+            own["legs"] = own["legs"] - k["restart"] * (c["restart"] & ~c["reopened"]) - k["missed"] * c["missed"] - k["late"] * self.step_dt * is_late
         if self.velocity.short:
             c = s["velocity"]["env"]
             zero_floor = v_sum["legs"] <= 0.0
@@ -322,6 +330,9 @@ class Env:
             groups = {"walking": ~c["stand"] & ~late, "standing": c["stand"], "late": late}
             step_log = {**{f"share_{k}": m.mean() for k, m in groups.items()}, **{f"reward_{k}": (v_sum["legs"] * m).mean() for k, m in groups.items()},
                         "fell_walking": (fell & ~c["stand"]).sum(), "fell_standing": (fell & c["stand"]).sum(), "change": state.change}
+            if self.velocity.carry:
+                pushed = jp.abs(self.velocity.carried(s["velocity"])).max(1) > 0.0
+                step_log.update(share_carried=pushed.mean(), fell_carried=(fell & pushed).sum())
         lam = self._lambdas(e["share"], ramp)
         reward = {b: own[b] + lam[b] * track[OTHER[b]] for b in AGENTS}
         size = jp.linalg.norm(state.foot_force, axis=-1).max(1)  # per foot, the step's peak

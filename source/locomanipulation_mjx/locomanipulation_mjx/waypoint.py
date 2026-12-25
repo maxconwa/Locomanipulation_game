@@ -1,0 +1,108 @@
+"""Training for walking to a target from a policy that already walks (train.py --waypoint --start_from <agent_N.pt>). Built on
+target.py, whose rewards, targets and odometry it keeps; without the option nothing here is used. What is different:
+
+- the legs keep their speed input, which is the law's own speed, and get the 8 target inputs after all others. With their
+  weights at zero (ppo.widen) the policy starts as exactly the one it came from, driven by the law;
+- the law runs at the settings picked for such a policy (target_law.PICKED): corrections and the end of a move included;
+- in a part of the episodes a hidden force carries the robot on at every stop (mdp/target_carry.py); only the critic sees it;
+- readings drop out and jump; walking again after arriving, being late and missing a target cost something;
+- every kind of target from step 0, "arrived" as narrow as the law's, the tracking kernels stay where the start left them;
+- at first only the critics learn, then the legs too, with a small, capped rate, little exploration noise and no entropy bonus.
+  The arms' actor and every scaler stay as they are for the whole run."""
+import copy
+import math
+
+import jax.numpy as jp
+import numpy as np
+
+from . import target
+from .shared import task
+from .target import L
+
+C = task("mdp/target_carry")
+FLOOR = L.least(L.PICKED["slowest"])  # m/s, rad/s: no limit is drawn under them
+RANGES = dict(speed=(FLOOR[0], 0.5), turn_speed=(FLOOR[1], 1.0), start_steps=-1, ramp_steps=1, band=1.0, band_steps=1)
+# per second; start_jump: the chance of a jump in the very step a target is given, after it was put on the floor. How often is assumed.
+FAULTS = dict(drop_rate=0.1, drop_s=(0.0, 0.5), jump_rate=0.05, jump_m=(0.0, 0.05), start_jump=0.05)
+# In units of the reward: per restart, per missed target, per second under way beyond the nominal time. Which way pays, from the logged rates (standing
+# 9.8, late 7.5, walking 6.3 a second), averaged over whole targets of 2 to 12 s: without a cost for being late, arriving just before the deadline
+# pays as much as arriving at once, and no cost for a missed target changes that, for such a robot misses none. With 3 a second arriving
+# at once is ahead of it by 1.0 or more and of never arriving by 1.8; a missed target then needs no cost of its own.
+COSTS = dict(restart=1.0, missed=0.0, late=3.0)
+STILL_STD = 0.06                      # m/s, pelvis_still_standing's: at 5 cm/s of sway .03 no longer pulls
+LEARN = dict(critic_only_steps=960, legs_lr=1e-4, max_lr=5e-4, min_lr=1e-5, critic_lr=1e-3, legs_std=0.30)
+LEAST_STD = 0.05                      # of a new input's scaler
+
+
+def apply(cfg: dict, carry: bool = True, **learn) -> dict:
+    old_inputs = copy.deepcopy(cfg["observations"]["legs"])
+    cfg = target.apply(cfg)
+    cfg["observations"]["legs"] = {**old_inputs, "target": cfg["observations"]["legs"]["target"]}  # the old ones in their old places, the new one last
+    cfg["target"].update({**copy.deepcopy(RANGES), "law": copy.deepcopy(L.PICKED), "faults": dict(FAULTS), "costs": dict(COSTS), "kernels_fixed": True})
+    if carry:
+        cfg["target"]["carry"] = copy.deepcopy(C.CARRY)
+    cfg["rewards"]["legs"]["pelvis_still_standing"]["params"]["std"] = STILL_STD
+    cfg["waypoint"] = w = {**LEARN, **learn}
+    agent = cfg["agent"]["agent"]
+    agent["learning_rate_scheduler_kwargs"]["legs"].update(min_lr=min(w["min_lr"], w["legs_lr"]), max_lr=w["max_lr"])
+    agent["entropy_loss_scale"] = {**agent["entropy_loss_scale"], "legs": 0.0}
+    low, high = {**cfg["agent"]["log_std_bounds"], **cfg["policy_log_std_bounds"]}["legs"]
+    cfg["policy_log_std_bounds"]["legs"] = [low, min(high, math.log(w["legs_std"]))]
+    return cfg
+
+
+def clock_of(old: dict) -> dict:
+    """The new run's clock: step 0, the warm start over for as long as it was in the run it starts from, so that the ramps go on where they stood."""
+    if not old.get("enabled") or "enabled_at" not in old:
+        raise ValueError("--start_from takes a checkpoint from after the warm start, with its clock in curriculum/")
+    return {"step": 0, "enabled": True, "enabled_at": old["enabled_at"] - old["step"], "streak": old["streak"]}
+
+
+def begin(s: dict, cfg: dict) -> dict:
+    """The learner's state at the start, from ppo.widen's: the legs' noise under its limit, their rate."""
+    w, (low, high) = cfg["waypoint"], cfg["policy_log_std_bounds"]["legs"]
+    legs = s["legs"]
+    policy = {**legs["params"]["policy"], "log_std": jp.clip(legs["params"]["policy"]["log_std"], low, high)}
+    return {**s, "legs": {**legs, "params": {**legs["params"], "policy": policy}, "lr": jp.full_like(legs["lr"], w["legs_lr"])}}
+
+
+# Mean and standard deviation of the new inputs, for their scalers, which never change after. The policy's 8 (target_law.inputs); the critic's 12:
+# the same from the true pose, arrived, the share of the time gone, the hidden force forward and left. Measured with the start driven by the law
+# in this training env: MEASURED_WITH.
+MEASURED_WITH = "not measured yet: even over the inputs' ranges"
+_LOW, _HIGH = np.array([(-L.CUT, L.CUT)] * 2 + [(-L.FINE, L.FINE)] * 2 + [(-1.0, 1.0)] * 2 + [RANGES["speed"], RANGES["turn_speed"], (0.0, 1.0), (0.0, 1.0), (-0.2, 0.2), (-0.2, 0.2)]).T
+CRITIC = dict(mean=(_LOW + _HIGH) / 2.0, std=(_HIGH - _LOW) / math.sqrt(12.0))
+LEGS = {k: v[:L.INPUTS] for k, v in CRITIC.items()}
+
+
+def scalers(cfg: dict) -> dict:
+    n = L.INPUTS + 2 + 2 * bool(cfg["target"].get("carry"))
+    made = lambda x, n: {"mean": np.array(x["mean"][:n]), "var": np.maximum(x["std"][:n], LEAST_STD) ** 2}  # noqa: E731
+    return {"legs": made(LEGS, L.INPUTS), "critic": made(CRITIC, n)}
+
+
+# ---------------------------------------------------------------- when train.py stops by itself. past: a dict per rollout, step: its last
+
+def _mean(past, key, after, to):
+    """Over the rollouts that end in (after, to]; nan with none."""
+    x = [r[key] for r in past if after < r["step"] <= to]
+    return float(np.mean(x)) if x else math.nan
+
+
+def too_many_falls(past, start, limit) -> str:
+    """Why to stop, or "". The first 5,000 steps count only for the limit of 1.0: all episodes start at once there."""
+    at = past[-1]["step"]
+    few, many = (_mean(past, "falls", at - n, at) for n in (500, 1000))
+    if (at - start >= 500 and few > 1.0) or (at - start >= 6000 and many > limit):
+        return f"falls per robot-minute: {few:.2f} over 500 steps, {many:.2f} over 1,000 (limits 1.0 and {limit})"
+    return ""
+
+
+def fading(past) -> str:
+    """Why to stop, or "": from step 30,000 on the last 5,000 steps against steps 5,000 to 10,000, at least two of three worse."""
+    at = past[-1]["step"]
+    if at < 30000:
+        return ""
+    now, then = ({k: _mean(past, k, *r) for k in ("reward", "lin_err", "falls", "cos", "action_change")} for r in ((at - 5000, at), (5000, 10000)))
+    worse = [now["reward"] < 0.95 * then["reward"], now["lin_err"] > 1.10 * then["lin_err"], now["falls"] > 1.35 * then["falls"]]
+    return "" if sum(worse) < 2 else "slowly worse: " + ", ".join(f"{k} {then[k]:.4f} -> {now[k]:.4f}" for k in now)

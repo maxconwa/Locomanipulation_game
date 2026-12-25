@@ -21,7 +21,7 @@ import torch
 import yaml
 from torch.utils.tensorboard import SummaryWriter
 
-from locomanipulation_mjx import actuation, config, ppo, short_moves, target
+from locomanipulation_mjx import actuation, config, ppo, short_moves, target, waypoint
 from locomanipulation_mjx.env import AGENTS, FORCE_BINS, FRICTIONS, Env
 from locomanipulation_mjx.shared import REPO
 
@@ -46,6 +46,16 @@ ap.add_argument("--resume_lr", type=float, nargs=2, default=None, metavar=("LEGS
 ap.add_argument("--friction", default="static", choices=FRICTIONS, help="which of Isaac's two coefficients holds a foot; stickslip: the static one until it slips, then the dynamic")
 ap.add_argument("--short_moves", type=int, default=0, choices=[0, 1, 2, 3], help="short_moves.py: 1 practice, 2 the distance pays too, 3 the policy sees it too")
 ap.add_argument("--target", action="store_true", help="target.py: the legs walk to targets (x, y, heading) instead of following a velocity command")
+ap.add_argument("--waypoint", action="store_true", help="waypoint.py: targets for legs that go on from a policy trained on velocity commands; needs --start_from (or --resume)")
+ap.add_argument("--start_from", type=Path, default=None, help="with --waypoint: a new run from this run's checkpoints/agent_<step>.pt, whose networks may have fewer inputs. "
+                "Its step counter starts at 0; the warm start is over, the ramps, the kernels and the arm goals' level stand where they stood")
+ap.add_argument("--critic_only_steps", type=int, default=waypoint.LEARN["critic_only_steps"], help="with --waypoint: at first only the critics learn, for this many steps")
+ap.add_argument("--legs_lr", type=float, default=waypoint.LEARN["legs_lr"], help="with --waypoint: the legs' learning rate at the start")
+ap.add_argument("--max_lr", type=float, default=waypoint.LEARN["max_lr"], help="with --waypoint: its upper limit")
+ap.add_argument("--no_carry", action="store_true", help="with --waypoint: without the hidden force after stops")
+ap.add_argument("--max_falls", type=float, default=None, help="falls per robot-minute: stop, with a checkpoint, if the mean of 1,000 steps is over it once the first 5,000 are past, or that of any 500 steps over 1.0")
+ap.add_argument("--fade", action="store_true", help="stop, with a checkpoint, if the policy slowly gets worse (waypoint.fading)")
+ap.add_argument("--measure", action="store_true", help="no update and no checkpoint: only what the policy does here, exploration noise included")
 ap.add_argument("--short_start", type=int, default=None, help="for a smoke test: the short moves' (or every kind of target's) start in steps after the warm start's end; -1: from step 0")
 ap.add_argument("--after_warm", type=int, default=None, help="end this many steps after the warm start's end instead of at --steps, which stays the cap")
 ap.add_argument("--family", default="PPO")
@@ -62,6 +72,14 @@ if a.target:
     cfg = target.apply(cfg)
     if a.short_start is not None:
         cfg["target"]["start_steps"] = a.short_start
+if a.waypoint:
+    if a.target or a.short_moves or a.after_warm is not None or bool(a.start_from) == bool(a.resume):
+        raise SystemExit("--waypoint goes with either --start_from or --resume, not with --target, --short_moves or --after_warm")
+    if a.critic_only_steps % cfg["agent"]["agent"]["rollouts"]:
+        raise SystemExit("--critic_only_steps: whole rollouts")
+    cfg = waypoint.apply(cfg, not a.no_carry, critic_only_steps=a.critic_only_steps, legs_lr=a.legs_lr, max_lr=a.max_lr)
+elif a.start_from:
+    raise SystemExit("--start_from is for --waypoint")
 agent, rollout = cfg["agent"]["agent"], cfg["agent"]["agent"]["rollouts"]
 steps = a.steps or cfg["agent"]["trainer"]["timesteps"]
 every = a.checkpoint_every or agent["experiment"]["checkpoint_interval"]
@@ -76,6 +94,11 @@ if a.resume:
     clock = {"step": start, **resumed["env"].get("clock", {})}
     if start % rollout or start >= steps or clock["step"] != start or (resumed["env"]["arm_goals_enabled"] and "enabled_at" not in clock):
         raise SystemExit("--resume takes a checkpoint at the end of a rollout, before --steps; one from after the warm start needs its clock in curriculum/")
+if a.start_from:
+    old = int(a.start_from.stem.rsplit("_", 1)[1])
+    resumed = {"nets": torch.load(a.start_from, map_location="cpu", weights_only=False),
+               "env": torch.load(a.start_from.parents[1] / f"curriculum/state_{old}.pt", map_location="cpu", weights_only=False)["env_state"]}
+    clock = waypoint.clock_of(resumed["env"].get("clock", {}))
 run = a.logs / f"{a.family}-{datetime.now():%Y-%m-%d_%H%M}_{a.name}"
 if run.exists():
     raise SystemExit(f"{run} exists: a run of this name started this minute")
@@ -103,11 +126,17 @@ def readme(result=""):
 
 readme()
 key = jax.random.PRNGKey(a.seed)
-S, out = env.init(jax.random.fold_in(key, 1 if not a.resume else 10**8 + start), **({"clock": clock, "level": int(resumed["env"]["arm_targets"]["curriculum_level"])} if a.resume else {}))
+S, out = env.init(jax.random.fold_in(key, 1 if not a.resume else 10**8 + start), **({"clock": clock, "level": int(resumed["env"]["arm_targets"]["curriculum_level"])} if a.resume or a.start_from else {}))
 obs, lam = out["obs"], out["lambda_next"]
 sizes = {k: v.shape[1] for k, v in obs.items()}
 learner = ppo.Learner(cfg, sizes, {"legs": 12, "arms": 15}, a.envs)
 s, memory = learner.init(jax.random.fold_in(key, 2)), learner.memory()
+if a.start_from:
+    s = waypoint.begin(ppo.widen(ppo.from_torch(s, resumed["nets"]), sizes, waypoint.scalers(cfg)), cfg)
+    stage = S["velocity"]["all"]["stage"]
+    S["velocity"]["all"]["stage"] = {k: jp.full_like(stage[k], int(resumed["env"]["base_velocity"][f"{k}_kernel_stage"])) for k in stage}
+    with open(run / "params/backend.txt", "a") as f:
+        f.write(f"starts from {a.start_from.resolve()}: its networks and scalers, additional inputs at weight 0 (their scalers: {waypoint.MEASURED_WITH}), Adam from zero\n")
 if a.resume:
     s = ppo.from_torch(s, resumed["nets"])
     if adam.exists():
@@ -135,7 +164,7 @@ def act_and_step(S, s, memory, obs, lam, key, roll, t):
     return S, jax.tree.map(lambda x: x * ~over[:, None], new), out["obs"], out["lambda_next"], roll
 
 
-def learn(s, roll, first, obs, lam, warm):
+def learn(s, roll, first, obs, lam, warm, hold=None):
     """The update, and the rollout's log in means and peaks."""
     log = dict(roll["log"])
     down = log.pop("down")  # (T, N, 2): a step is a foot leaving the ground and staying off it for 0.1 s
@@ -144,7 +173,13 @@ def learn(s, roll, first, obs, lam, warm):
     walk = {"steps_per_s": lifts.mean(), "robots_stepping": (lifts > 0).mean(), "air_share": (~down).mean(), "both_down": down.all(-1).mean()}
     if "cut" in log:
         log["speed_cap"] = {**log["speed_cap"], "longest_run": jp.full(rollout, actuation.longest_run(log.pop("cut"), (roll["terminated"] + roll["truncated"]) > 0))}
-    s, learned = learner.update(s, {**{k: v for k, v in roll.items() if k != "log"}, "memory": first}, obs["critic"], lam, warm)
+    if a.measure:
+        learned = {b: {"kl": jp.zeros(()), "lr": jp.zeros(()), "std": jp.exp(learner.log_std(s[b]["params"]["policy"])).mean()} for b in AGENTS}
+        if a.waypoint:  # the new inputs' statistics, for waypoint.py's scalers
+            new = {k: roll["obs"][k][..., -len(v["mean"]):] for k, v in waypoint.scalers(cfg).items()}
+            log["inputs"] = {k: jp.stack([v.mean((0, 1)), jp.square(v).mean((0, 1))])[None] for k, v in new.items()}
+    else:
+        s, learned = learner.update(s, {**{k: v for k, v in roll.items() if k != "log"}, "memory": first}, obs["critic"], lam, warm, hold)
     counts, sums = log.pop("foot_force_counts").sum(0), {k: log.pop(k) for k in ("ended", "episode_s", "episode_return")}
     ended = jp.maximum(sums["ended"].sum(), 1)
     peaks = {k: log[k].max() for k in ("waiting", "waiting_max_s", "rows_max", "foot_force_max")}
@@ -162,14 +197,14 @@ roll = jax.tree.map(lambda x: jp.zeros((rollout, *x.shape), x.dtype), shape)
 act_and_step, learn = env.jit(act_and_step, donate=(0, 6)), jax.jit(learn, donate_argnums=0)
 
 
-def iteration(S, s, memory, obs, lam, key, roll):
+def iteration(S, s, memory, obs, lam, key, roll, hold=None):
     """One rollout and the update from it."""
     first = memory
     for t, k in enumerate(jax.random.split(key, rollout)):
         S, memory, obs, lam, roll = act_and_step(S, s, memory, obs, lam, k, roll, t)
     jax.block_until_ready(roll["log"]["fell"])
     simulated = time.time()
-    s, log = learn(s, roll, first, obs, lam, ~S["warm"]["enabled"])
+    s, log = learn(s, roll, first, obs, lam, ~S["warm"]["enabled"], hold)
     return S, s, memory, obs, lam, log, roll, simulated
 
 
@@ -180,6 +215,8 @@ def percentile(counts, q):
 
 
 def save(at, S):
+    if a.measure:
+        return
     torch.save(ppo.to_torch(jax.device_get(s), learner.cap), run / f"checkpoints/agent_{at}.pt")
     torch.save(ppo.adam_of(jax.device_get(s)), run / f"optimizer/adam_{at}.pt")
     w, stage = S["warm"], S["velocity"]["all"]["stage"]
@@ -195,11 +232,11 @@ signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 signal.signal(signal.SIGINT, lambda *_: stop.append(1))
 print(f"[TRAIN] {run}\n[TRAIN] {steps} steps x {a.envs} envs, observations {sizes}", flush=True)
 began, saved, enabled, times, memory_mb, compiled = time.time(), start, False, [], 0, 0.0
-last = float("inf")
+last, kept, past, over = float("inf"), [], [], ""  # kept, past: per rollout, for the targets' summary and the stops
 first_it = start // rollout
 for it in range(first_it, -(-steps // rollout)):
     t = time.time()
-    S, s, memory, obs, lam, log, roll, simulated = iteration(S, s, memory, obs, lam, jax.random.fold_in(key, 100 + it), roll)
+    S, s, memory, obs, lam, log, roll, simulated = iteration(S, s, memory, obs, lam, jax.random.fold_in(key, 100 + it), roll, jp.asarray((it + 1) * rollout <= a.critic_only_steps) if a.waypoint else None)
     log = jax.device_get(log)
     ms, at = 1e3 * (time.time() - t) / rollout, (it + 1) * rollout
     parts = {"simulate": 1e3 * (simulated - t) / rollout, "learn": 1e3 * (time.time() - simulated) / rollout}
@@ -252,6 +289,13 @@ for it in range(first_it, -(-steps // rollout)):
         if m["ended"] > 0:
             for k, name in (("miss", "miss_m"), ("miss_yaw", "miss_rad"), ("hit", "share_4cm_008rad"), ("between", "share_4_to_6cm")):
                 put(f"Target/{name}", m[k] / ended)
+        kept.append({**{k: float(v) for k, v in m.items() if np.ndim(v) == 0}, "falls": 60.0 / env.step_dt * float(log["fell"]), "inputs": log.get("inputs")})
+        put("Target/restarts_per_arrival", m["restart"] / max(float(m["arrived"]), 1e-9))
+        put("Target/held_share", m["ended"] / max(float(m["missed"] + m["ended"]), 1e-9))
+        put("Target/falls_per_robot_minute", kept[-1]["falls"])
+        for k in ("share_carried", "fell_carried"):
+            if k in m:
+                put(f"Target/{k}", m[k])
     for k, v in log["feet"].items():
         put(f"Feet/{k}", v)
     for k, v in log.get("speed_cap", {}).items():
@@ -274,6 +318,16 @@ for it in range(first_it, -(-steps // rollout)):
     if not log["finite"]:
         save(at, S)
         raise SystemExit(f"[TRAIN] non-finite at step {at}")
+    # each per rollout; cos and the action's change move first when a policy fades
+    past.append({"step": at, "falls": 60.0 / env.step_dt * float(log["fell"]), "reward": float(log["reward"]["legs"]), "lin_err": float(log["sport"]["lin_err"]),
+                 "cos": float(log["sport"]["cos"]), "action_change": float(log["terms"]["legs"][env.rewards["legs"].names.index("action_rate")])})
+    if a.waypoint:
+        put("Fade/cos", past[-1]["cos"])
+        put("Fade/action_change", past[-1]["action_change"])
+    over = waypoint.too_many_falls(past, start, a.max_falls) if a.max_falls is not None else ""
+    over = over or (waypoint.fading(past) if a.fade else "")
+    if over:
+        print(f"[TRAIN] stopping at step {at}: {over}", flush=True)
     if log["enabled"] and not enabled:
         enabled = True
         print(f"[TRAIN] warm start over by step {at}", flush=True)
@@ -294,7 +348,7 @@ for it in range(first_it, -(-steps // rollout)):
     if at - saved >= every:
         save(at, S)
         saved = at
-    if stop or at >= last or time.time() > until or (a.minutes and time.time() - began > 60 * a.minutes):
+    if stop or over or at >= last or time.time() > until or (a.minutes and time.time() - began > 60 * a.minutes):
         break
 if saved != at:
     save(at, S)
@@ -305,5 +359,17 @@ result = (f"| | |\n|---|---|\n| env steps per env | {at} of {steps} |\n| envs | 
           f"| ms per env step, learning, median | {np.median(x[:, 1]):.1f} |\n| ms per env step over the whole run | {1e3 * wall / at:.1f} |\n"
           f"| env steps per second, all envs, over the whole run | {at * a.envs / wall:,.0f} |\n| GPU memory in use on the card, peak seen | {memory_mb} MB |\n"
           f"| warm start over | {'yes' if log['enabled'] else 'no'} |\n| goal level at the end | {int(log['level'])} |\n")
+if over:
+    result += f"\nStopped early: {over}.\n"
+if kept:
+    x = {k: np.array([r[k] for r in kept]) for k in kept[0] if k != "inputs"}
+    n, share = max(-(-1000 // rollout), 1), lambda a, b: x[a].sum() / max(x[b].sum(), 1e-9)
+    blocks = [x["falls"][i:i + n].mean() for i in range(0, len(kept) - n + 1, n)] or [x["falls"].mean()]
+    result += (f"\nTargets, the whole run: falls per robot-minute {x['falls'].mean():.3f} (per 1,000 steps: {', '.join(f'{b:.2f}' for b in blocks)}), held share {x['ended'].sum() / max((x['ended'] + x['missed']).sum(), 1e-9):.3f}, "
+               f"restarts per arrival {share('restart', 'arrived'):.2f}, miss when held {100 * share('miss', 'ended'):.1f} cm; share of the time walking {x['share_walking'].mean():.2f}, standing {x['share_standing'].mean():.2f}, late {x['share_late'].mean():.2f}; "
+               f"the legs' terms per second walking {share('reward_walking', 'share_walking'):.2f}, standing {share('reward_standing', 'share_standing'):.2f}, late {share('reward_late', 'share_late'):.2f}\n")
+    for k in kept[0]["inputs"] or ():
+        mean, square = np.mean([r["inputs"][k] for r in kept], 0)
+        result += f"\nnew inputs, {k}: mean {np.round(mean, 4).tolist()}, std {np.round(np.sqrt(np.maximum(square - mean**2, 0)), 4).tolist()}\n"
 readme(result)
 print(f"[TRAIN] done\n{result}", flush=True)

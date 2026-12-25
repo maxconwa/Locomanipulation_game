@@ -17,7 +17,7 @@ from .rewards import cycle_push, standing, term
 from .shared import task
 from .velocity import VelocityCommand, where, wrap, yaw_of
 
-L = task("mdp/target_law")
+L, C = task("mdp/target_law"), task("mdp/target_carry")
 MIRROR = [1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0]  # target_law.inputs of the mirrored robot
 STILL, SHORT, LONG, TURN, ROUTE = range(5)
 TARGET = dict(
@@ -102,6 +102,10 @@ class TargetCommand(VelocityCommand):
         super().__init__(cfg, step_dt)
         self.follows = cfg["target"]["kernel_follows"]
         self.t, self.o, self.eps, self.K = cfg["target"], cfg["target"]["odometry"], cfg["zero_cmd_eps"], cfg["target"]["points"][1]
+        # waypoint.py's; else none
+        law = self.t.get("law") or {}
+        self.law, self.final, self.near = {k: law[k] for k in ("gain", "slowest", "near") if k in law}, {k: law[k] for k in ("tries", "final", "reopen") if k in law}, law.get("near") or (L.STOP, L.START, L.STOP_TURN, L.START_TURN)
+        self.carry, self.faults, self.fixed = self.t.get("carry"), self.t.get("faults"), self.t.get("kernels_fixed", False)
 
     def init(self, n):
         s, z = super().init(n), lambda *x: jp.zeros((n, *x))
@@ -113,6 +117,12 @@ class TargetCommand(VelocityCommand):
             "odom": {"past": z(self.o["delay_steps"][1] + 1, 3), "offset": z(3), "read": z(3), "yaw": z(), "due": jp.zeros(n, jp.int32),
                      "every": jp.ones(n, jp.int32), "delay": jp.zeros(n, jp.int32)},
             "width": jp.ones((n, 2)) * 100.0, "been": no, "ended": no, "missed": no, "lost": no, "restart": no, "arrived": no, "miss": z(2), "follow": z(3, 3), "seg_axes": z(2), "seg_done": z(2), "seg_want": z(2)}
+        if self.faults:
+            s["env"]["odom"]["blind"] = z()  # s without a reading still to come
+        if self.final:
+            s["env"] |= {"tried": z(), "quiet": z(), "off": z(), "reopened": no}
+        if self.carry:
+            s["env"]["carry"] = {**C.none(n, jp), "around": z()}
         s["all"]["counts"]["side"] = jp.zeros_like(s["all"]["counts"]["lin"])
         return s
 
@@ -128,10 +138,15 @@ class TargetCommand(VelocityCommand):
         return error, going & (jp.abs(e["raw"][:, 2]) <= self.c["heading_hold_max_wz"])
 
     def target_error(self, s, root_pos, root_quat):
-        """(N, 10) for the critic: the policy's 8 inputs from the true pose, arrived, and the time on this target over its limit."""
+        """(N, 10) for the critic: the policy's 8 inputs from the true pose, arrived, and the time on this target over its limit; with waypoint.py's carry its force too."""
         e = s["env"]
         seen = L.inputs(self._true_way(e, root_pos, root_quat) * ~e["fresh"][:, None], e["limits"], jp)
-        return jp.concatenate([seen, e["stand"][:, None], jp.minimum(e["age"] / jp.maximum(e["deadline"], 1.0), 1.0)[:, None]], 1)
+        hidden = [C.force(e["carry"], jp)] if self.carry else []
+        return jp.concatenate([seen, e["stand"][:, None], jp.minimum(e["age"] / jp.maximum(e["deadline"], 1.0), 1.0)[:, None], *hidden], 1)
+
+    def carried(self, s):
+        """(N, 2) the hidden force after a stop, forward and left, as a share of the weight."""
+        return C.force(s["env"]["carry"], jp)
 
     def odometry(self, s):
         return L.inputs(s["env"]["way"], s["env"]["limits"], jp)
@@ -157,7 +172,15 @@ class TargetCommand(VelocityCommand):
         bends = u(8, (-t["bend_rad"], t["bend_rad"]), self.K) * there
         heading = jp.cumsum(bends, 1)
         legs = (u(9, t["leg_m"], self.K) * there)[..., None] * jp.stack([jp.cos(heading), jp.sin(heading)], -1)
-        return {"rel": rel, "warm_long": warm, "route": jp.cumsum(legs, 1), "route_end": wrap(heading[:, -1]), "count": count, "pick": u(10, (0, 1)),
+        more, extra = {}, jax.random.split(jax.random.fold_in(key, 78), 9) if self.faults or self.carry else None  # keys of their own: the numbers above stay the same
+        v = lambda i, r=(0.0, 1.0), *shape: jax.random.uniform(extra[i], (n, *shape), minval=r[0], maxval=r[1])  # noqa: E731
+        if self.faults:
+            f, a, r = self.faults, v(0, (-np.pi, np.pi)), v(1, self.faults["jump_m"])
+            more["faults"] = {"drop": v(2) < f["drop_rate"] * self.dt, "drop_s": v(3, f["drop_s"]), "jump": v(4) < f["jump_rate"] * self.dt, "start_jump": v(5) < f["start_jump"],
+                              "by": jp.stack([r * jp.cos(a), r * jp.sin(a), 0.0 * r], 1)}
+        if self.carry:
+            more["carry"] = {"episode": v(6), "u": v(7, (0.0, 1.0), 4), "normal": jax.random.normal(extra[8], (n, 2))}
+        return {**more, "rel": rel, "warm_long": warm, "route": jp.cumsum(legs, 1), "route_end": wrap(heading[:, -1]), "count": count, "pick": u(10, (0, 1)),
                 "limits": jp.stack([u(11, t["speed"]), u(12, t["turn_speed"])], 1), "next": u(13, t["next_m"]), "hold": u(14, t["hold_s"]),
                 "wait": u(15, self.c["resampling_time_range"]), "cancels": u(16, (0, 1)) < t["cancel_share"], "cancel": u(17, (0.1, 0.9)),
                 "odom": {"noise": jax.random.normal(k[18], (n, 3)), "offset": jax.random.normal(k[19], (n, 3)), "every": whole(20, o["every"]),
@@ -165,7 +188,7 @@ class TargetCommand(VelocityCommand):
 
     # ------------------------------------------------------------ one policy step
 
-    def _read(self, e, pose, new):
+    def _read(self, e, pose, new, faults=None):
         """The odometry's reading after this step; a new episode starts with a fresh one."""
         o, c = e["odom"], self.o
         first = {"past": jp.broadcast_to(pose[:, None], o["past"].shape), "offset": np.array(c["offset"]) * new["offset"], "every": new["every"],
@@ -175,9 +198,18 @@ class TargetCommand(VelocityCommand):
         stay = np.exp(-self.dt / c["offset_s"])
         offset = jp.where(e["fresh"][:, None], o["offset"], stay * o["offset"] + np.sqrt(1.0 - stay**2) * np.array(c["offset"]) * new["offset"])
         late, due = jp.take_along_axis(past, o["delay"][:, None, None], 1)[:, 0], o["due"] <= 0
+        if faults:  # a dropout: what is due comes when it is over
+            blind = jp.where(e["fresh"], 0.0, jp.where(faults["drop"] & (o["blind"] <= 0.0), faults["drop_s"], jp.maximum(o["blind"] - self.dt, 0.0)))
+            o, due = {**o, "blind": blind}, due & (blind <= 0.0)
         wait = jp.where(e["fresh"], new["phase"] % o["every"], o["every"] - 1)
         return {**o, "past": past, "offset": offset, "read": jp.where(due[:, None], late + offset + np.array(c["noise"]) * new["noise"], o["read"]),
                 "yaw": jp.where(due, late[:, 2], o["yaw"]), "due": jp.where(due, wait, o["due"] - 1)}
+
+    def _jump(self, o, faults, given):
+        """A jump of the readings. It comes after a target given in this step was put on the floor, so it shifts the readings against
+        that target and can't be lost with the old one. From then on it is part of the slow error, which forgets it; in a dropout it shows with the next reading."""
+        by = faults["by"] * (faults["jump"] | (given & faults["start_jump"]))[:, None]
+        return {**o, "offset": o["offset"] + by, "read": o["read"] + by * (o["blind"] <= 0.0)[:, None]}
 
     def _new_target(self, e, here, new, stop, practice):
         """here: the robot's stance frame in the odometry's. stop: "stay here" instead of the drawn target."""
@@ -193,13 +225,13 @@ class TargetCommand(VelocityCommand):
         count = jp.where(route, new["count"], 1)
         length = jp.linalg.norm(jp.diff(points, axis=1), axis=2).sum(1)
         bends = jp.where(route, 1.5 * count, 0.0)  # s, on top: slowing at each corner
-        nominal = L.nominal(jp.concatenate([points[:, 0], jp.where(route, 0.0, rel[:, 2])[:, None]], 1), new["limits"], length, jp) + bends
+        nominal = L.nominal(jp.concatenate([points[:, 0], jp.where(route, 0.0, rel[:, 2])[:, None]], 1), new["limits"], length, jp, **self.law) + bends
         cos, sin = jp.cos(here[:, 2])[:, None], jp.sin(here[:, 2])[:, None]
         floor = here[:, None, :2] + jp.stack([cos * points[..., 0] - sin * points[..., 1], sin * points[..., 0] + cos * points[..., 1]], -1)
         assert floor.shape == (n, K, 2)
         # "arrived" may be wider early on, but never more than a third of the way or turn asked for: else a short move is over at birth
         far, turn = jp.linalg.norm(points[:, 0], axis=1) + length, jp.abs(rel[:, 2])
-        width = jp.stack([jp.where((kind == STILL) | (kind == TURN), 100.0, far / 3.0 / L.STOP), jp.where(kind == TURN, turn / 3.0 / L.STOP_TURN, 100.0)], 1)
+        width = jp.stack([jp.where((kind == STILL) | (kind == TURN), 100.0, far / 3.0 / self.near[0]), jp.where(kind == TURN, turn / 3.0 / self.near[2], 100.0)], 1)
         return {"width": jp.maximum(width, 1.0), "been": jp.zeros(n, bool), "points": floor, "end": wrap(here[:, 2] + jp.where(route, new["route_end"], rel[:, 2])), "count": count, "at": jp.zeros(n, jp.int32),
                 "next": new["next"], "limits": new["limits"], "shift": e["odom"]["offset"], "age": jp.zeros(n), "deadline": t["late"] * nominal,
                 "hold": jp.where(e["wait"] | (kind == STILL), new["wait"], new["hold"]), "kind": kind, "on": jp.broadcast_to((kind != STILL)[:, None], (n, 2)),
@@ -224,7 +256,7 @@ class TargetCommand(VelocityCommand):
              "seg_yaw": e["seg_yaw"] + moving * jp.abs(asked[:, 2] - mean[:, 2]), "age": e["age"] + dt * ~e["stand"], "hold": e["hold"] - dt * e["stand"]}
         s = {"env": e, "all": {**s["all"], "ring": self._sample({"env": e, "all": s["all"]}, mean, step)}}
         pose = jp.concatenate([root_pos[:, :2], yaw_of(root_quat)[:, None]], 1)
-        e = {**e, "odom": self._read(e, pose, new["odom"])}
+        e = {**e, "odom": self._read(e, pose, new["odom"], new.get("faults"))}
         read = e["odom"]["read"]
         here = jp.concatenate([read[:, :2], (read[:, 2] + wrap(pose[:, 2] - e["odom"]["yaw"]))[:, None]], 1)
         # -- the target
@@ -236,6 +268,9 @@ class TargetCommand(VelocityCommand):
         due = e["fresh"] | ended | missed | stop
         real, been = e["kind"] != STILL, e["been"]  # "stay here" is all but free: not counted
         e = where(due, {**e, **self._new_target(e, here, new, stop | (e["fresh"] & e["wait"]), practice)}, e)
+        if self.faults:
+            e = {**e, "odom": self._jump(e["odom"], new["faults"], due)}
+            here = here.at[:, :2].set(e["odom"]["read"][:, :2])
         rows = jp.arange(pose.shape[0])
         near = jp.linalg.norm(e["points"][rows, e["at"]] - here[:, :2], axis=1) < e["next"]
         at = e["at"] + (near & (e["at"] < e["count"] - 1))
@@ -246,7 +281,20 @@ class TargetCommand(VelocityCommand):
         target = jp.concatenate([e["points"][rows, at], yaw[:, None]], 1)
         # -- the way there and the speed
         way = L.way(here, target, xp=jp)
-        raw, on = L.wanted(way, ahead, e["on"], e["limits"], jp, jp.minimum(e["width"], band))
+        raw, on = L.wanted(way, ahead, e["on"], e["limits"], jp, jp.minimum(e["width"], band), **self.law)
+        if self.final:  # as evals/common/target_walk.py: out of corrections, or arrived for so long that the move is over
+            stood, (off, off_turn, off_s) = s["env"]["stand"] & ~due, self.final["reopen"]
+            over = stood & (e["quiet"] >= self.final["final"] - 1e-4)
+            away = jp.where(over & ((jp.linalg.norm(way[:, :2], axis=1) > off) | (jp.abs(way[:, 2]) > off_turn)), e["off"] + dt, 0.0)
+            again = away >= off_s - 1e-4
+            rest = (stood & ~again & (over | (e["tried"] >= self.final["tries"])))[:, None]
+            raw, on = jp.where(rest, 0.0, raw), on & ~rest
+            e = {**e, "off": jp.where(again, 0.0, away), "reopened": again, "tried": jp.where(due | again, 0.0, e["tried"] + (stood & on.any(1))), "quiet": jp.where(on.any(1), 0.0, jp.where(due, 0.0, e["quiet"]) + dt)}
+        if self.carry:
+            c, k = e["carry"], new["carry"]
+            c = {**c, "around": jp.where(s["env"]["fresh"], C.episode(self.carry, k["episode"], k["normal"][:, 0], jp), c["around"])}
+            stop = (raw == 0.0).all(1) & (e["raw"] != 0.0).any(1)
+            e = {**e, "carry": {**c, **C.step(self.carry, c, stop, c["around"], k["u"], k["normal"][:, 1], dt, jp)}}
         arrived = ~on.any(1)
         e = {**e, "at": at, "ahead": ahead, "way": way, "on": on, "raw": raw, "command": L.follow(e["command"], raw, dt, jp), "stand": arrived,
              "target": target - e["shift"], "been": e["been"] | arrived, "ended": ended & real, "missed": missed & real, "lost": missed & real & been, "miss": miss, "arrived": arrived & (due | ~s["env"]["stand"]),
@@ -264,4 +312,6 @@ class TargetCommand(VelocityCommand):
         s = self._end_segments({"env": {**e, "seg_cmd": e["seg_cmd"] / count}, "all": s["all"]}, done, fell)
         e = {**s["env"], "seg_cmd": e["seg_cmd"]}
         zero = {k: jax.tree.map(jp.zeros_like, e[k]) for k in ("vel", "cmd", "command", "raw", "way", "since", "seg_cmd", "age", "stand", "wait", "ahead", "on")}
+        if self.carry:
+            zero["carry"] = {**C.none(done.shape[0], jp), "around": jp.zeros_like(e["age"])}
         return {"env": where(done, {**e, **zero, "fresh": jp.ones_like(e["fresh"])}, e), "all": s["all"]}

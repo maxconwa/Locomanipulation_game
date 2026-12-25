@@ -47,7 +47,7 @@ class VelocityCommand:
         self.alpha = lowpass_gain(c["command_filter_tau"], step_dt)
         self.settle = int(round(c["sport_settle_s"] / step_dt))
         self.short = cfg.get("short_moves")
-        self.follows = None
+        self.follows, self.fixed = None, False  # fixed: the kernels' stages stay (waypoint.py)
         self.stds = {"lin": np.array(c["lin_vel_stds"]), "ang": np.array(c["ang_vel_stds"])}
 
     def init(self, n: int) -> dict:
@@ -185,7 +185,7 @@ class VelocityCommand:
                 counts["side"] = jp.where(full, 0.0, m)
             up = (share >= c["kernel_promote_share"]) & (old < len(self.stds[key]) - 1)
             down = ~up & (share < c["kernel_demote_share"]) & (old > 0)
-            stage[key] = jp.where(full, old + up - down, old).astype(jp.int32)
+            stage[key] = jp.where(full, old + up - down, old).astype(jp.int32) if not self.fixed else old
             counts[key] = jp.where(full, 0.0, n)
         cleared = {k: jp.where(mask, 0.0, e[k]) for k in ("seg_steps", "seg_xy", "seg_yaw")}
         if self.follows:
