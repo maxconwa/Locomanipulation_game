@@ -38,12 +38,14 @@ GUARD = dict(lost_s=0.3, lost_speed=1.5, lost_step=0.05, window_s=0.5, window_sp
 
 class TargetWalk:
     def __init__(self, odometry: dict, dt: float, cases, seed: int, points: int = 12, gain: float = 1.0, slowest: float = 1.0, lowpass_s: float = 0.0,
-                 near: tuple | None = None, settle_s: float = 0.0, tries: float = math.inf, turns: float | None = None, aim: tuple = (0.0, 0.0), guard: dict | None = None):
+                 near: tuple | None = None, settle_s: float = 0.0, tries: float = math.inf, turns: float | None = None, aim: tuple = (0.0, 0.0), learn: float = 0.0, guard: dict | None = None):
         """points: the longest route's. gain, slowest, lowpass_s: for a policy trained on velocity commands; lowpass_s > 0
         replaces the law's limits on the command's change by its own training's low-pass. near: the law's other distances for
         "arrived". settle_s: once arrived it stands this long before it looks again (a robot coasts past the target). tries: how often it corrects after arriving,
         then it stands. turns: a budget of its own for corrections of the heading alone (None: they count as tries). aim: m forward and left, in the target's frame: where the last point is put instead, for a policy that
-        always comes to stand beside where it stops walking (BEST: 2.7 forward, 2.9 cm right). guard: GUARD."""
+        always comes to stand beside where it stops walking (BEST: 2.7 forward, 2.9 cm right). learn: m, at most this far from the target the aim
+        may go: a correction aims beside by the error the robot was seen to stand with, for a carry nobody measured; the next
+        target starts from `aim` again. Needs settle_s, longer than the carry lasts. guard: GUARD."""
         self.o, self.dt, self.cases, self.K = odometry, dt, np.atleast_1d(np.asarray(cases, int)), points
         self.gain, self.slowest, self.alpha = gain, slowest, 1.0 - math.exp(-dt / lowpass_s) if lowpass_s > 0 else None
         self.n = n = len(self.cases)
@@ -58,7 +60,11 @@ class TargetWalk:
         self.limits, self.next, self.clock, self.age = np.tile([0.5, 1.0], (n, 1)), z(), z(), z()
         self.on, self.command, self.way, self.shift = np.zeros((n, 2), bool), z(3), z(3), z(3)
         self.turns, self.turn_restarts = turns, np.zeros(n, int)
-        self.near, self.settle, self.tries, self.aim, self.quiet = near, settle_s, tries, np.array([*aim, 0.0]), np.zeros(n)
+        self.near, self.settle, self.tries, self.quiet = near, settle_s, tries, np.zeros(n)
+        if learn and settle_s <= 0:
+            raise ValueError("learn needs settle_s: the error counts once the robot stands")
+        self.aim, self.learn = np.array([*aim, 0.0]), learn
+        self.beside, self.seen_off = np.tile(self.aim, (n, 1)), np.zeros((n, max(1, round(0.5 / dt)), 2))
         self.guard, self.lost, self.stopped, self.why = guard, np.zeros(n, bool), np.zeros(n, bool), np.zeros(n, int)
         self.bias, self.ref, self.read_age, self.ref_age = z(2), z(2), z(), z()
         self.gone, self.turned, self.moved, self.began, self.plan = z(), z(), z(2), z(2), z(3)  # asked since the target was given: m, rad, m on the floor; the reading then; planned m, rad, s
@@ -129,7 +135,7 @@ class TargetWalk:
         floor, meant = put(here), put(pose)[np.arange(self.n), count - 1]
         self.asked = np.where(who[:, None], meant, pose if self.asked is None else self.asked)
         new = {"points": floor[..., :2], "end": floor[:, 0, 2], "count": count, "at": 0, "limits": np.asarray(limits, float), "next": k(next_m), "clock": k(clock),
-               "age": 0.0, "shift": self.offset, "on": True, "arrived": False, "restarts": 0, "turn_restarts": 0}
+               "age": 0.0, "shift": self.offset, "on": True, "arrived": False, "restarts": 0, "turn_restarts": 0, "beside": self.aim}
         way = np.concatenate([np.linalg.norm(full[:, :1], axis=2), np.linalg.norm(np.diff(full, axis=1), axis=2)], 1).sum(1)
         new |= {"gone": 0.0, "turned": 0.0, "moved": 0.0, "began": here[:, :2], "lost": False, "stopped": False, "why": 0,
                 "plan": np.stack([way, np.abs(L.wrap(end)) + np.where(way > 1.0, 2 * np.pi, 0.0),
@@ -150,7 +156,11 @@ class TargetWalk:
         leg = legs[rows, np.minimum(self.at, self.K - 2)]
         yaw = np.where(self.at >= self.count - 1, self.end, np.arctan2(leg[:, 1], leg[:, 0]))
         target = np.concatenate([self.points[rows, self.at], yaw[:, None]], 1)
-        goal = np.where((self.at >= self.count - 1)[:, None], L.place(target, np.tile(self.aim, (self.n, 1))), target)
+        goal = np.where((self.at >= self.count - 1)[:, None], L.place(target, self.beside), target)
+        if self.learn:  # standing, it is the target that counts, not the place it aimed at
+            off = L.way(target, here)[:, :2]  # where it is, in the target's frame
+            self.seen_off = np.concatenate([off[:, None], self.seen_off[:, :-1]], 1)
+            goal = np.where(self.arrived[:, None], target, goal)
         self.way = L.way(here, goal)
         want, on = L.wanted(self.way, left, self.on, self.limits, gain=self.gain, slowest=self.slowest, near=self.near)
         rest = self.arrived & ((self.quiet < self.settle) | (self.restarts >= self.tries))
@@ -169,6 +179,10 @@ class TargetWalk:
             want, on = np.where(self.stopped[:, None], 0.0, want), on & ~self.stopped[:, None]
         now = ~on.any(1) & ~self.stopped
         again = self.arrived & ~now
+        if self.learn:
+            beside = self.beside[:, :2] - self.seen_off.mean(1)
+            beside = beside * np.minimum(1.0, self.learn / np.maximum(np.linalg.norm(beside, axis=1), 1e-9))[:, None]
+            self.beside = np.where((again & on[:, 0])[:, None], np.c_[beside, np.zeros(self.n)], self.beside)
         only_turn = again & ~on[:, 0] & (self.turns is not None)
         self.restarts, self.turn_restarts = self.restarts + (again & ~only_turn), self.turn_restarts + only_turn
         self.quiet = np.where(now, self.quiet + self.dt, 0.0)

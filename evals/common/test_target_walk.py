@@ -109,3 +109,24 @@ def test_the_heading_has_a_budget_of_its_own():
     assert w.turn_restarts[0] == 0  # a new target starts with a full budget
     assert ends[None][0] > 0.5 and ends[None][1:] == (0, 0)      # no corrections at all: both pushes stay
     assert 0.2 < ends[1][0] < 0.4 and ends[1][1:] == (0, 1)      # the first is corrected, the second stays
+
+
+def test_it_learns_a_carry_from_its_first_stop():
+    quiet = {**ODOMETRY, "noise": (0.0,) * 3, "offset": (0.0,) * 3}
+    ends = {}
+    for learn in (0.0, 0.2):
+        w, pose, was = TargetWalk(quiet, DT, [0], 0, near=(0.04, 0.08, 0.05, 0.12), settle_s=1.5, tries=2, learn=learn), np.zeros((1, 3)), False
+        w.give(pose, [[[0.5, 0.0]]], np.pi / 2, [1], [[0.5, 1.0]])
+        slide = 0.0
+        for _ in range(3000):
+            w.step(pose)
+            on = np.linalg.norm(w.command[0]) > 1e-6
+            slide = 0.0 if on else 0.15 if was else slide
+            step, was = min(slide, 0.3 * DT), on  # .15 m forward after every stop, at .3 m/s
+            slide -= step
+            pose = L.place(pose, DT * w.command + [[step, 0.0, 0.0]])
+        ends[learn] = np.linalg.norm(pose[0, :2] - [0.5, 0.0]), int(w.restarts[0])
+    assert ends[0.0][0] > 0.10 and ends[0.0][1] == 2    # each correction ends with the same carry
+    assert ends[0.2][0] < 0.05 and ends[0.2][1] == 1    # one is enough, and it stays although it aimed .15 m beside
+    w.give(pose, [[[0.5, 0.0]]], 0.0, [1], [[0.5, 1.0]])
+    assert (w.beside == 0).all()                        # the next target starts from the setting

@@ -51,7 +51,7 @@ def job(spec):
     sim = R.make_sim(settings, a["export"], a["export"], a["plant"], drive=a["drive"])
     seed, dt = int(every["seed"]), sim.policy_dt
     sim.odometry_case = (seed, e)  # a policy that reads its distance: the same delays and noise as in Isaac
-    sim.walk = walk = TargetWalk(ODOMETRY, dt, [e], seed, gain=a["gain"], slowest=a["slowest"], lowpass_s=a["lowpass"], near=tuple(a["near"]) if a["near"] else None, settle_s=a["settle"], tries=a["tries"], turns=a["turns"], aim=tuple(a["aim"]), guard=GUARD if a["guard"] else None)
+    sim.walk = walk = TargetWalk(ODOMETRY, dt, [e], seed, gain=a["gain"], slowest=a["slowest"], lowpass_s=a["lowpass"], near=tuple(a["near"]) if a["near"] else None, settle_s=a["settle"], tries=a["tries"], turns=a["turns"], aim=tuple(a["aim"]), learn=a["learn"], guard=GUARD if a["guard"] else None)
     sim.reset(np.random.default_rng(seed + e))
     R.reset_actors(sim)
     if a["goals"]:
@@ -135,17 +135,18 @@ def summary(rows):
         out[name] = {"targets": len(x), "falls": sum(r["fell"] and r["tried"] for r in x), "not_tried": sum(not r["tried"] for r in x), "miss_median": q(miss, .5), "miss_p95": q(miss, .95),
                      "yaw_p95": q(yaw, .95), "miss_floor_median": q(floor, .5), "miss_floor_p95": q(floor, .95), "within_4cm_008": float(((miss <= .04) & (yaw <= .08)).mean()),
                      "within_5cm_01": float(((miss <= .05) & (yaw <= .1)).mean()), "within_5cm_01_at_rest": float(((miss <= .05) & (yaw <= .1) & still).mean()), "between_4_and_6cm": float(((miss > .04) & (miss <= .06)).mean()),
-                     "at_rest": float(still.mean()), "came": float(np.isfinite(came).mean()), "seconds_median": q(came, .5), "restarts": float(np.mean([r["restarts"] for r in ok])) if ok else None,
+                     "at_rest": float(still.mean()), "came": float(np.isfinite(came).mean()), "ended_there": float((still & (g("asked_at_rest") == 0) & (floor <= .08) & (g("yaw_floor") <= .12)).mean()),
+                     "last_command_median": q(np.array([math.inf if r["fell"] else r["seconds"] - r["quiet_s"] for r in x]), .5), "last_command_p95": q(np.array([math.inf if r["fell"] else r["seconds"] - r["quiet_s"] for r in x]), .95), "seconds_median": q(came, .5), "restarts": float(np.mean([r["restarts"] for r in ok])) if ok else None,
                      "trips_per_min": 60 * sum(r["trips"] for r in ok) / max(sum(r["seconds"] for r in ok), 1e-9), "hands_cm": 100 * float(np.median([r["hands"] for r in ok])) if ok else None, "off_route_p95": q(g("off_route"), .95)}
     return out
 
 
 def markdown(s, a):
     cm = lambda x: "fell" if x is None or math.isinf(x) else f"{100 * x:.1f}"  # noqa: E731
-    head = ("| | targets | falls | miss median / 95 %, cm | from the odometry's place | heading 95 %, rad | within 4 cm, .08 | within 5 cm, .1, at rest | at rest | arrived | time median, s | off the route 95 %, cm | trips / min | hands, cm |\n|" + "---|" * 14)
+    head = ("| | targets | falls | miss median / 95 %, cm | from the odometry's place | heading 95 %, rad | within 4 cm, .08 | within 5 cm, .1, at rest | at rest | ended there | last command median / 95 %, s | off the route 95 %, cm | trips / min | hands, cm |\n|" + "---|" * 14)
     body = [f"| {k} | {v['targets']} | {v['falls']} (+{v['not_tried']}) | {cm(v['miss_median'])} / {cm(v['miss_p95'])} | {cm(v['miss_floor_median'])} / {cm(v['miss_floor_p95'])} | {v['yaw_p95']:.2f} | {100 * v['within_4cm_008']:.0f} % |"
-            f" {100 * v['within_5cm_01_at_rest']:.0f} % | {100 * v['at_rest']:.0f} % | {100 * v['came']:.0f} % | {v['seconds_median']:.1f} | {cm(v['off_route_p95'])} | {v['trips_per_min']:.2f} | {v['hands_cm'] or math.nan:.1f} |" for k, v in s.items()]
-    return (f"# Targets (MuJoCo): {a['export']}\n\nMuJoCo {a['mujoco']}, cases {a['digest'][:12]}, hand goals {a['goals_digest'][:12]}, correction {a['correction']}, plant {a['plant']}, gain {a['gain']}, slowest {a['slowest']}, low-pass {a['lowpass']} s, near {a['near'] or 'as in the law'}, settle {a['settle']} s, tries {a['tries']}, turns {a['turns']}, aim {a['aim']}, guard {a['guard']},"
+            f" {100 * v['within_5cm_01_at_rest']:.0f} % | {100 * v['at_rest']:.0f} % | {100 * v['ended_there']:.0f} % | {v['last_command_median']:.1f} / {v['last_command_p95']:.1f} | {cm(v['off_route_p95'])} | {v['trips_per_min']:.2f} | {v['hands_cm'] or math.nan:.1f} |" for k, v in s.items()]
+    return (f"# Targets (MuJoCo): {a['export']}\n\nMuJoCo {a['mujoco']}, cases {a['digest'][:12]}, hand goals {a['goals_digest'][:12]}, correction {a['correction']}, plant {a['plant']}, gain {a['gain']}, slowest {a['slowest']}, low-pass {a['lowpass']} s, near {a['near'] or 'as in the law'}, settle {a['settle']} s, tries {a['tries']}, turns {a['turns']}, aim {a['aim']}, learn {a['learn']}, guard {a['guard']},"
             f" colliders {a['colliders']}, drive {a['drive']}, only {a['only'] or 'all'}, commit {a['commit']}.\n\n" + "\n".join([head, *body]) + "\n")
 
 
@@ -172,6 +173,7 @@ def main():
     p.add_argument("--tries", type=float, default=math.inf, help="How often it corrects after arriving.")
     p.add_argument("--turns", type=float, help="corrections of the heading alone, with a budget of their own (default: they count as --tries).")
     p.add_argument("--aim", type=float, nargs=2, default=[0.0, 0.0], metavar=("FORWARD", "LEFT"), help="m, in the target's frame: aim there instead, for a policy that always ends beside.")
+    p.add_argument("--learn", type=float, default=0.0, help="m: a correction aims beside by the error it stood with, at most this far from the target (needs --settle).")
     p.add_argument("--guard", action="store_true", help="Give a target up on a bad reading, too long a way or too long a time (target_walk.GUARD).")
     p.add_argument("--correction", choices=["on", "off"], default="on")
     p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"])
