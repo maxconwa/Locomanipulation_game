@@ -209,3 +209,5 @@ H1_2_MAGPIE_CFG = ArticulationCfg(
     soft_joint_pos_limit_factor=0.9,
     actuators=_ACTUATORS,
 )
+if motors.NEW:  # Isaac Lab 3.x: 2.3's order of joints and links in every engine
+    H1_2_MAGPIE_CFG.joint_ordering = H1_2_MAGPIE_CFG.body_ordering = "physx"

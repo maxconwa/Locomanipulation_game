@@ -50,8 +50,9 @@ from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
-from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
+from isaaclab.utils.noise import UniformNoiseCfg as Unoise
 
+from locomanipulation_game.lab import motors
 from locomanipulation_game.assets.h1_2 import (
     ALL_JOINTS_NAMES,
     ANKLE_JOINT_NAMES,
@@ -789,9 +790,9 @@ def with_implicit_fast_joints(actuators: dict, physics_dt: float, group: str = "
     keep = [j for j in explicit.joint_names_expr if j not in moved]
     out = dict(actuators)
     out[group] = explicit.replace(joint_names_expr=keep, armature=pick(explicit.armature, keep))
-    out[f"{group}_implicit"] = ImplicitActuatorCfg(
-        joint_names_expr=moved, effort_limit_sim=pick(explicit.effort_limit_sim, moved),
-        velocity_limit_sim=pick(explicit.velocity_limit_sim, moved), stiffness=pick(explicit.stiffness, moved),
+    out[f"{group}_implicit"] = motors.make(
+        ImplicitActuatorCfg, joint_names_expr=moved, effort_limit_sim=pick(motors.limit(explicit, "effort_limit_sim"), moved),
+        velocity_limit_sim=pick(motors.limit(explicit, "velocity_limit_sim"), moved), stiffness=pick(explicit.stiffness, moved),
         damping=pick(explicit.damping, moved), armature=pick(explicit.armature, moved))
     return out
 
@@ -1009,6 +1010,8 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     def sync_physics_rate(self):
         """The sensor periods and render interval for sim.dt and decimation."""
         self.sim.render_interval = self.decimation
+        if motors.NEW:  # Isaac Lab 3.x: our own motor models run, not Newton's (it has none like the hip rolls' drive)
+            self.sim.use_newton_actuators = False
         # contacts every physics step (the gait-phase terms read them), the IMU too: 0.0, as a period of sim.dt skips
         # every second step for long stretches of an episode (Isaac Lab adds up the time in float32)
         self.scene.contact_forces.update_period = 0.0
