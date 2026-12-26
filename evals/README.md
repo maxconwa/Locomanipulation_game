@@ -42,6 +42,18 @@ and rope release replayed in Isaac (whose robot is one of training's draws, MuJo
 `policy_tests/pick.py` picks a run's checkpoint from its results on `cases_selection.npz` (the rules: `docs/isaac_jax_parity.md`), and
 `policy_tests/compare.py` gives the differences between two policies on the same cases with their 95 % ranges.
 
+## Walking to a target
+
+`policy_tests/waypoints.py` holds the cases (`waypoints.npz`: 2,096 rows, a target of x, y and heading each: near, mid, far, turns, and
+with the hands moving afterwards; its first lines say what the groups and sets are). Both simulators step the same law and simulated odometry; a
+policy trained on velocity commands gets the law's speed as its command. `score_waypoints.py` scores both simulators' recordings:
+
+```bash
+python -m evals.policy_tests.waypoints_mujoco --export <dir> --out m.npz
+python -m evals.policy_tests.waypoints_isaac --checkpoint <run>/checkpoints/agent_<N>.pt --out i.npz --headless
+python -m evals.policy_tests.score_waypoints --out <base> BEST=best_m.npz,best_i.npz NEW=m.npz,i.npz
+```
+
 ## Tasks
 
 The paper's three two-agent tasks, one observation layout (`source/.../tasks/locomanip_marl/`): `LocoManip-Marl-Paper-v0` (both agents, the

@@ -21,6 +21,15 @@ ACTIONS, DT = {"legs": 12, "arms": 15}, 0.01
 start = pytest.mark.skipif(not START.exists(), reason="the run it starts from is not here")
 
 
+@pytest.fixture(scope="module", autouse=True)
+def float32():
+    """As in training; other test files switch the whole process to float64."""
+    was = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", False)
+    yield
+    jax.config.update("jax_enable_x64", was)
+
+
 def quat(yaw):
     return jp.stack([jp.cos(yaw / 2), 0 * yaw, 0 * yaw, jp.sin(yaw / 2)], 1)
 

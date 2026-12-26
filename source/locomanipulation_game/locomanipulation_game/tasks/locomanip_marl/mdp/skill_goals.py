@@ -246,7 +246,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
         if data is None:
             data = self._build_skill_pool()
             data["settings"] = settings
-            if path:
+            if path and getattr(env.cfg, "training", True):  # an evaluation leaves the run's own pool alone
                 os.makedirs(log_dir, exist_ok=True)
                 torch.save(data, path)
         self._seq_poses = [p.to(self.believed_b.dtype) for p in data["poses"]]
