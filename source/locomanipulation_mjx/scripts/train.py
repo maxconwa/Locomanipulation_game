@@ -58,7 +58,7 @@ ap.add_argument("--wide_kernel", type=float, default=0.0, metavar="SHARE", help=
                 f"{waypoint.WIDE_STD} m/s, so that walking away costs more than standing")
 ap.add_argument("--hand_goals", type=float, nargs=2, default=(0.0, 0.0), metavar=("POSTURES", "NEAR"), help="with --waypoint: these shares of the fresh hand goals are the "
                 "block skills' postures, and pairs with both hands near or behind the body (waypoint.HAND_GOALS)")
-ap.add_argument("--lost_targets", type=float, default=0.0, metavar="SHARE", help="with --waypoint: in this share of the targets it is taken away under way, for 2 to 6 s (waypoint.LOSING)")
+ap.add_argument("--lost_targets", type=float, default=0.0, metavar="SHARE", help="with --waypoint: in this share of the targets it is taken away under way, for 2 to 20 s (waypoint.LOSING)")
 ap.add_argument("--plain_speeds", type=float, default=0.0, metavar="SHARE", help="with --waypoint: this share of the time a plain speed command and no target, its 8 inputs 0 (waypoint.PLAIN)")
 ap.add_argument("--slow_readings", type=float, default=0.0, metavar="SHARE", help="with --waypoint: this share of the episodes with readings 150 to 250 ms late (waypoint.SLOW)")
 ap.add_argument("--njmax", type=int, default=400, help="room for constraint rows per robot; the run stops, with a checkpoint, once one needs 95 %% of it. 200: about a tenth faster")

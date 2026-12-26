@@ -26,9 +26,10 @@ RANGES = dict(speed=(FLOOR[0], 0.5), turn_speed=(FLOOR[1], 1.0), start_steps=-1,
 # per second; start_jump: the chance of a jump in the very step a target is given, after it was put on the floor. How often is assumed.
 FAULTS = dict(drop_rate=0.1, drop_s=(0.0, 0.5), jump_rate=0.05, jump_m=(0.0, 0.05), start_jump=0.05)
 # --lost_targets: in this share of the targets the robot loses it under way, at a share of the nominal time, and stands without one for hold_s: what
-# GOLEM's controller does after a lost or impossible reading. --slow_readings: this share of the episodes with readings this late (steps): one real
+# GOLEM's controller does after a lost or impossible reading. As long as a look sweep (22 s): without a target and with the arms moving agent_80016 stands
+# worse than a policy trained on speeds (LMG 4090, PhysX, 25 Dec 2026: 26 of 120 robots moved over 10 cm, 10 there). --slow_readings: this share of the episodes with readings this late (steps): one real
 # recording in nine had them 141 ms later than its quickest one at 95 %, 205 ms at most.
-LOSING, SLOW = dict(at=(0.1, 0.9), hold_s=(2.0, 6.0)), dict(delay_steps=(15, 25))
+LOSING, SLOW = dict(at=(0.1, 0.9), hold_s=(2.0, 20.0)), dict(delay_steps=(15, 25))
 # --plain_speeds: this share of the time the robot is driven by a plain speed, drawn and low-passed as in main (paid by the terms of this training), and the 8
 # target inputs are 0 (target_law.nothing). leaves: the chance that a target follows a speed. PLAIN_S, TARGET_S: s, how long each lasts on average
 # (a target: 11.6 for a point that does what it is asked, about 17 in the full run of 25 Dec 2026).

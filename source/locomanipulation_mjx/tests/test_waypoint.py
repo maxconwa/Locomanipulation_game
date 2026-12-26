@@ -224,7 +224,7 @@ def test_a_lost_target_leaves_no_way_and_no_speed_until_the_next():
     for i, e in np.argwhere(begin):
         last = np.flatnonzero(end[i:, e])
         if len(last):
-            assert 2.0 - 2 * DT <= last[0] * DT <= 6.0 + 2 * DT
+            assert on["hold_s"][0] - 2 * DT <= last[0] * DT <= on["hold_s"][1] + 2 * DT
         speed = o["command"][i:i + 150, e]
         for a, b in zip(speed[:3], speed[1:4]):
             np.testing.assert_allclose(b, target.L.follow(a[None], np.zeros((1, 3)), DT)[0], atol=1e-5)
