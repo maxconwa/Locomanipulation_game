@@ -10,6 +10,11 @@ from typing import Literal
 
 import torch
 
+__all__ = ["normalize", "wrap_to_pi", "copysign", "quat_unique", "matrix_from_quat", "quat_conjugate", "quat_inv",
+           "quat_from_euler_xyz", "euler_xyz_from_quat", "axis_angle_from_quat", "quat_mul", "yaw_quat",
+           "quat_box_minus", "quat_apply", "quat_apply_inverse", "quat_error_magnitude", "combine_frame_transforms",
+           "subtract_frame_transforms", "compute_pose_error"]
+
 
 @torch.jit.script
 def normalize(x: torch.Tensor, eps: float = 1e-9) -> torch.Tensor:
@@ -509,3 +514,23 @@ def compute_pose_error(
         return pos_error, axis_angle_error
     else:
         raise ValueError(f"Unsupported orientation error type: {rot_error_type}. Valid: 'quat', 'axis_angle'.")
+
+
+def _originals():
+    """Under 2.3, Isaac Lab's own functions take the copies' place. TorchScript fuses a function after a few calls of it, and rounds
+    the last digit differently from then on: a second copy gets there at another step than the one Isaac Lab's code calls too, so a
+    training with the copies was not the same to the last bit."""
+    import importlib.util
+
+    try:
+        if importlib.util.find_spec("isaaclab_newton") is not None:  # 3.x: other quaternions
+            return
+        from isaaclab.utils import math as theirs
+
+        theirs = {name: getattr(theirs, name) for name in __all__}
+    except (ImportError, AttributeError, ValueError):  # no Isaac Lab, or a stand-in for it: the tests
+        return
+    globals().update(theirs)
+
+
+_originals()

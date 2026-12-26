@@ -1,0 +1,62 @@
+"""Starting a script in both versions. 2.3: Isaac Sim's app and Hydra as ever. 3.x: no app; --engine picks PhysX, MJWarp or Steel."""
+import importlib.metadata
+import sys
+
+ENGINES = {"physx": "ovphysx", "mjwarp": "newton_mjwarp", "steel": "newton_steel"}
+
+
+def is_3x() -> bool:
+    try:  # 3.x's configs know physics presets
+        import isaaclab_newton  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def start(parser):
+    """The arguments, what is left for Hydra, and the app (None under 3.x)."""
+    if not is_3x():
+        from isaaclab.app import AppLauncher
+
+        AppLauncher.add_app_launcher_args(parser)
+        args, rest = parser.parse_known_args()
+        sys.argv = [sys.argv[0]] + rest
+        return args, rest, AppLauncher(args).app
+    parser.add_argument("--engine", choices=list(ENGINES), required=True, help="The physics engine (Isaac Lab 3.x).")
+    parser.add_argument("--headless", action="store_true", help="Always, under 3.x.")
+    parser.add_argument("--device", default="cuda:0")
+    args, rest = parser.parse_known_args()
+    sys.argv = [sys.argv[0]] + rest
+    return args, rest, None
+
+
+def physics(engine: str):
+    """Isaac's settings for walking on rough ground, one MuJoCo or Steel step per physics step (sim.dt)."""
+    from isaaclab_tasks.core.velocity.velocity_env_cfg import RoughPhysicsCfg
+
+    presets = RoughPhysicsCfg()
+    cfg = getattr(presets, ENGINES[engine], None) or presets.default
+    if hasattr(cfg, "num_substeps"):
+        cfg.num_substeps = 1
+    name = type(getattr(cfg, "solver_cfg", None) or cfg).__name__
+    if name != {"physx": "OvPhysxCfg", "mjwarp": "MJWarpSolverCfg", "steel": "SteelSolverCfg"}[engine]:
+        raise RuntimeError(f"--engine {engine} gave {name}")
+    return cfg
+
+
+def task_config(task: str, agent_entry: str, args):
+    """Decorator: main(env_cfg, agent_cfg) with the Hydra overrides applied."""
+    if not is_3x():
+        from isaaclab_tasks.utils.hydra import hydra_task_config
+
+        return hydra_task_config(task, agent_entry)
+    from isaaclab_tasks.utils.hydra import resolve_task_config
+
+    def wrap(main):
+        def run():
+            env_cfg, agent_cfg = resolve_task_config(task, agent_entry)
+            env_cfg.sim.physics = physics(args.engine)
+            print(f"[INFO] Isaac Lab {importlib.metadata.version('isaaclab')}, engine {args.engine}")
+            return main(env_cfg, agent_cfg)
+        return run
+    return wrap

@@ -13,7 +13,7 @@ saved at the end.
 import argparse
 import sys
 
-from isaaclab.app import AppLauncher
+from launch import start, task_config  # scripts/skrl/launch.py: no import of our package before the app
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--task", default="LocoManip-Marl-Paper-v0")
@@ -24,10 +24,7 @@ parser.add_argument("--max_iterations", type=int, default=None, help="Policy upd
 parser.add_argument("--name", default="mappo_torch", help="Run directory suffix: <FAMILY>-<YYYY-MM-DD>_<HHMM>_<name>.")
 parser.add_argument("--family", default="PPO", choices=["PPO", "WM"],
                     help="The policy's family, the run directory's prefix (Max, 2026-12-19): PPO, or WM (world model).")
-AppLauncher.add_app_launcher_args(parser)
-args_cli, hydra_args = parser.parse_known_args()
-sys.argv = [sys.argv[0]] + hydra_args
-simulation_app = AppLauncher(args_cli).app
+args_cli, hydra_args, simulation_app = start(parser)
 
 import math  # noqa: E402
 import os  # noqa: E402
@@ -42,7 +39,6 @@ from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner, per
 
 from isaaclab.utils.io import dump_yaml  # noqa: E402
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
-from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
@@ -143,7 +139,7 @@ def restrict_entropy(agent, per_agent: dict):
         print(f"[INFO] {uid}: entropy bonus over {int(mask.sum())} of {len(mask)} action dimensions {spec}")
 
 
-@hydra_task_config(args_cli.task, "skrl_mappo_cfg_entry_point")
+@task_config(args_cli.task, "skrl_mappo_cfg_entry_point", args_cli)
 def main(env_cfg, agent_cfg: dict):
     if args_cli.num_envs is not None:
         env_cfg.scene.num_envs = args_cli.num_envs
@@ -217,4 +213,5 @@ def main(env_cfg, agent_cfg: dict):
 
 if __name__ == "__main__":
     main()
-    simulation_app.close()
+    if simulation_app is not None:
+        simulation_app.close()
