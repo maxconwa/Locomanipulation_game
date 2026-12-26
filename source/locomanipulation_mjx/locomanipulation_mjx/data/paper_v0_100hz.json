@@ -9289,7 +9289,7 @@
   "tasks/locomanip_marl/mdp/rewards.py": "ca2b51cdc63ba701",
   "tasks/locomanip_marl/mdp/skill_goals.py": "7867c70ddcffd833",
   "tasks/locomanip_marl/mdp/target_carry.py": "516c7d64487e378f",
-  "tasks/locomanip_marl/mdp/target_law.py": "b0fc7179636b5f43",
+  "tasks/locomanip_marl/mdp/target_law.py": "ff0f85ba62f7e1d2",
   "tasks/locomanip_marl/mdp/terminations.py": "91215093cc70cbed",
   "tasks/locomanip_marl/mdp/warm_start_ramp.py": "9b621fde07f3da2a",
   "tasks/locomanip_marl/recurrent.py": "e4cb1eff8f694472",

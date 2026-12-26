@@ -29,7 +29,7 @@ FAULTS = dict(drop_rate=0.1, drop_s=(0.0, 0.5), jump_rate=0.05, jump_m=(0.0, 0.0
 # GOLEM's controller does after a lost or impossible reading. --slow_readings: this share of the episodes with readings this late (steps): one real
 # recording in nine had them 141 ms later than its quickest one at 95 %, 205 ms at most.
 LOSING, SLOW = dict(at=(0.1, 0.9), hold_s=(2.0, 6.0)), dict(delay_steps=(15, 25))
-# --plain_speeds: this share of the time the robot is driven by a plain speed, drawn, low-passed and paid as in the run it starts from, and the 8
+# --plain_speeds: this share of the time the robot is driven by a plain speed, drawn and low-passed as in main (paid by the terms of this training), and the 8
 # target inputs are 0 (target_law.nothing). leaves: the chance that a target follows a speed. PLAIN_S, TARGET_S: s, how long each lasts on average
 # (a target: 11.6 for a point that does what it is asked, about 17 in the full run of 25 Dec 2026).
 # INTERRUPTS: of the changes from a target to a speed, the share that comes while it is still under way, at a share of the nominal time.
