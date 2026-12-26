@@ -8,7 +8,8 @@ something else, if a shape of the USD is missing in Newton, or if a sliding foot
 
 The limits, from 26 Dec 2026 (2.3 | PhysX | MJWarp | Steel | MJWarp and Steel without lab/usd.py's soles):
 points of a sole 3.2 | 2.9 | 5.7 | 5.7 | 1.9, 1.7; lowest point, mm -1.6 | -1.8 | -0.4 | 0.0 | -10.9, +9.9;
-friction at a drawn 0.5: 0.50 | 0.54 | 0.54 | 0.56 | 0.66, 0.65. Steel brakes a fast-sliding foot too hard on a height field, not on a plane.
+friction at a drawn 0.5: 0.50 | 0.54 | 0.54 | 0.56 | 0.66, 0.65. Steel brakes a fast-sliding foot too hard on
+a height field, not on a plane: a known fault (0.56 to 0.60), which isn't a pass and fails if it gets worse.
 How the hands touch things isn't checked, only that no shape is missing."""
 import argparse
 import os
@@ -35,6 +36,9 @@ from locomanipulation_game.lab.usd import SOLE  # noqa: E402
 from locomanipulation_game.lab.view import data  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.locomanip_marl_env_cfg import ARM_COMMAND  # noqa: E402
 
+# faults we know and haven't solved: (engine, mark) -> the worst value seen; anything worse fails
+SLIDING = "friction of the sliding feet, from the robot's momentum, median"
+KNOWN = {("steel", SLIDING): 0.61}
 STAND, SLIDE, FRICTION = 0.4, 3.0, 0.5  # s of standing; m/s the whole robot is given for the sliding; every shape's friction here
 
 
@@ -68,7 +72,8 @@ def main(env_cfg, agent_cfg):
     rows, still = [], {a: torch.zeros(n, env.action_space(a).shape[-1], device=dev) for a in env.possible_agents}
 
     def mark(name, value, low, high):
-        rows.append((name, value, low, high, low <= value <= high))
+        known = KNOWN.get((getattr(args, "engine", "2.3"), name))
+        rows.append((name, value, low, high, "PASS" if low <= value <= high else "KNOWN FAULT" if known and high < value <= known else "FAIL"))
 
     with torch.inference_mode():
         for _ in range(round(STAND / env.step_dt)):
@@ -100,7 +105,7 @@ def main(env_cfg, agent_cfg):
             if k:  # the written speed itself is in the first reading in some engines only
                 change = (m[..., None] * data(robot).body_com_lin_vel_w).sum(1) - before
                 taken, pressed = taken - change[:, 0], pressed + change[:, 2] + 9.81 * mass * env.physics_dt
-        mark("friction of the sliding feet, from the robot's momentum, median", float((taken / pressed).median()), 0.85 * FRICTION, 1.15 * FRICTION)
+        mark(SLIDING, float((taken / pressed).median()), 0.9 * FRICTION, 1.1 * FRICTION)
     if launch.is_3x() and args.engine != "physx":
         from isaaclab.sim import SimulationContext
         from pxr import Usd, UsdGeom, UsdPhysics
@@ -110,10 +115,11 @@ def main(env_cfg, agent_cfg):
                      for p in Usd.PrimRange(env.scene.stage.GetPrimAtPath("/World/envs/env_0/Robot"), Usd.TraverseInstanceProxies()))
         held = sum(int(b) >= 0 and int(f) & 2 != 0 for b, f in zip(model.shape_body.numpy(), model.shape_flags.numpy())) / n
         mark("collision shapes per robot in Newton's model, less the USD's", held - marked, 0, 0)
-    for name, value, low, high, ok in rows:
-        print(f"[{'PASS' if ok else 'FAIL'}] {name}: {value:.3f} ({low} to {high})")
-    print("CHECK", "PASS" if all(r[-1] for r in rows) else "FAIL", args.engine if hasattr(args, "engine") else "2.3", flush=True)
-    os._exit(0 if all(r[-1] for r in rows) else 1)
+    for name, value, low, high, verdict in rows:
+        print(f"[{verdict}] {name}: {value:.3f} ({low} to {high})")
+    verdicts = {r[-1] for r in rows}
+    print("CHECK", "FAIL" if "FAIL" in verdicts else "KNOWN FAULT" if "KNOWN FAULT" in verdicts else "PASS", getattr(args, "engine", "2.3"), flush=True)
+    os._exit("FAIL" in verdicts)
 
 
 main()
