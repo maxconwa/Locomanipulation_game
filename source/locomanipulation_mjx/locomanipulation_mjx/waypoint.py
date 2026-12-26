@@ -32,11 +32,12 @@ FAULTS = dict(drop_rate=0.1, drop_s=(0.0, 0.5), jump_rate=0.05, jump_m=(0.0, 0.0
 # behind, so a missed target needs no cost of its own. Two restarts per target are 2.1 behind at 2 s, .8 at 12 s.
 COSTS = dict(restart=1.0, missed=0.0, late=2.3)
 STILL_STD = 0.06                      # m/s, pelvis_still_standing's: at 5 cm/s of sway .03 no longer pulls
+WIDE_STD = 0.5                        # m/s, of the walking pay's second kernel (--wide_kernel)
 LEARN = dict(critic_only_steps=960, legs_lr=1e-4, max_lr=5e-4, min_lr=1e-5, critic_lr=1e-3, legs_std=0.30)
 LEAST_STD = 0.05                      # of a new input's scaler
 
 
-def apply(cfg: dict, carry: bool = True, **learn) -> dict:
+def apply(cfg: dict, carry: bool = True, wide: float = 0.0, **learn) -> dict:
     old_inputs = copy.deepcopy(cfg["observations"]["legs"])
     cfg = target.apply(cfg)
     cfg["observations"]["legs"] = {**old_inputs, "target": cfg["observations"]["legs"]["target"]}  # the old ones in their old places, the new one last
@@ -44,6 +45,8 @@ def apply(cfg: dict, carry: bool = True, **learn) -> dict:
     if carry:
         cfg["target"]["carry"] = copy.deepcopy(C.CARRY)
     cfg["rewards"]["legs"]["pelvis_still_standing"]["params"]["std"] = STILL_STD
+    if wide:
+        cfg["rewards"]["legs"]["track_lin_vel_xy"]["params"]["wide"] = dict(share=wide, std=WIDE_STD)
     cfg["waypoint"] = w = {**LEARN, **learn}
     agent = cfg["agent"]["agent"]
     agent["learning_rate_scheduler_kwargs"]["legs"].update(min_lr=min(w["min_lr"], w["legs_lr"]), max_lr=w["max_lr"])

@@ -4,6 +4,7 @@ import copy
 import json
 import math
 import os
+from types import SimpleNamespace as NS
 
 import jax
 import jax.numpy as jp
@@ -11,7 +12,7 @@ import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
-from locomanipulation_mjx import config, ppo, target, waypoint  # noqa: E402
+from locomanipulation_mjx import config, ppo, rewards, target, waypoint  # noqa: E402
 from locomanipulation_mjx.shared import REPO  # noqa: E402
 from locomanipulation_mjx.velocity import yaw_of  # noqa: E402
 
@@ -77,6 +78,26 @@ def test_at_the_start_it_is_the_old_policy():
     for g in ppo.AGENTS:
         assert float(b[g]["t"]["policy"]) == 0 and all(not np.asarray(x).any() for x in jax.tree.leaves((b[g]["m"], b[g]["v"])))
     assert float(jp.exp(new.log_std(b["legs"]["params"]["policy"])).max()) <= 0.3 + 1e-6 and float(b["legs"]["lr"]) == pytest.approx(1e-4)
+
+
+def test_walking_away_costs_more_than_standing_and_nothing_changes_at_the_target():
+    f = rewards.TERMS["track_asked_cycle_exp"]
+    old, new = (waypoint.apply(config.load(100), wide=w)["rewards"]["legs"]["track_lin_vel_xy"] for w in (0.0, 0.5))
+    assert "wide" not in old["params"] and old == waypoint.apply(config.load(100))["rewards"]["legs"]["track_lin_vel_xy"] and old["weight"] == new["weight"]
+
+    def pay(term, asked, does):  # per second, after a whole window of the same
+        n, m = len(does), {"samples": jp.zeros((len(does), 70, 6)), "count": jp.zeros(len(does))}
+        for _ in range(70):
+            s = NS(root_vel_b=jp.array(does), root_omega_b=jp.zeros((n, 3)), command=jp.array([asked] * n), lin_vel_std=0.15, ang_vel_std=0.5)
+            out, m = f(s, None, m, **term["params"])
+        return term["weight"] * np.asarray(out)
+    does = [[-0.1, 0.0, 0.0], [0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.2, 0.0, 0.0]]
+    a, b = (pay(t, [0.2, 0.0, 0.0], does) for t in (old, new))
+    print("asked .2 m/s, does -.1, 0, .1, .2 m/s: before", a.round(3), "now", b.round(3))
+    assert -0.03 < a[0] < 0 and b[0] < -0.3 and a[1] == b[1] == 0.0 and (np.diff(b) > 0.3).all() and b[3] == pytest.approx(a[3], abs=1e-5)
+    sway = [[0.0, 0.0, 0.0], [0.03, 0.0, 0.0], [-0.05, 0.05, 0.0], [0.2, 0.0, 0.0]]
+    for asked in ([0.0, 0.0, 0.0], [0.03, 0.0, 0.0], [0.0, 0.0, 0.6]):  # at the target, all but there, only a turn asked for
+        np.testing.assert_array_equal(pay(old, asked, sway), pay(new, asked, sway))
 
 
 def test_the_clock_goes_on_where_the_ramps_stood():

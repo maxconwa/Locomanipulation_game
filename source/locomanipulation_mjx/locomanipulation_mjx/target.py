@@ -61,11 +61,13 @@ def apply(cfg: dict) -> dict:
 # ---------------------------------------------------------------- rewards
 
 @term(memory=lambda L, p: {"samples": np.zeros((L.window, 6 if p["component"] == "lin_xy" else 2)), "count": np.zeros(())})
-def track_asked_cycle_exp(s, L, m, command_name, component, still):
+def track_asked_cycle_exp(s, L, m, command_name, component, still, wide=None):
     """main's track_velocity_cycle_exp with the asked speed also as its mean over the cycle (it changes all the time), times the share of
     it that is done, along it: 1 for the asked speed, 0 for standing, less than 0 the other way, however little is asked for.
     lin_xy where only a turn is asked for (the target far and beside or behind the robot): the share of the turn instead. Else a robot is
-    paid in full for standing there and loses that by turning to the target (the runs of 24 Dec 2026)."""
+    paid in full for standing there and loses that by turning to the target (the runs of 24 Dec 2026).
+    wide (share, std): that share of the pay under a wider kernel, only while a walk is asked for. Under the narrow one alone a robot that walks
+    away earns next to nothing less than one that stands, for both are far from the asked speed (robot 58, 25 Dec 2026)."""
     lin = component == "lin_xy"
     both, m = cycle_push(m, jp.concatenate([s.root_vel_b[:, :2], s.command[:, :2], s.root_omega_b[:, 2:3], s.command[:, 2:3]] if lin else [s.root_omega_b[:, 2:3], s.command[:, 2:3]], 1))
 
@@ -76,7 +78,11 @@ def track_asked_cycle_exp(s, L, m, command_name, component, still):
     share, on = done(mean, asked, still["lin" if lin else "ang"])
     if lin:
         share = jp.where(on, share, done(both[:, 4:5], both[:, 5:6], still["ang"])[0])
-    return jp.exp(-jp.square(asked - mean).sum(1) / (s.lin_vel_std if lin else s.ang_vel_std) ** 2) * share, m
+    off = jp.square(asked - mean).sum(1)
+    pay = jp.exp(-off / (s.lin_vel_std if lin else s.ang_vel_std) ** 2)
+    if wide:
+        pay = jp.where(on, (1.0 - wide["share"]) * pay + wide["share"] * jp.exp(-off / wide["std"] ** 2), pay)
+    return pay * share, m
 
 
 @term
