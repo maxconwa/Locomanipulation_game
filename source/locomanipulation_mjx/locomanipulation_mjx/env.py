@@ -261,7 +261,7 @@ class Env:
         drive = {**s["drive"], **e["rotor"], "rigid": e["rigid"]}
         imu, dq_filter, mo = e["imu"], e["dq_filter"], e["motors"]
         slipping = e.get("slipping")
-        trips, feet, pairs = {b: jp.zeros(n, bool) for b in AGENTS}, [], 0.0
+        trips, feet, pairs, rows = {b: jp.zeros(n, bool) for b in AGENTS}, [], 0.0, 0
         cuts = []
         for k in range(self.dec):
             q, dq = d.qpos[:, 7:], d.qvel[:, 6:]
@@ -286,6 +286,7 @@ class Env:
                     d = d.replace(qpos=qpos, qvel=qvel)
                     cuts.append(cut)
                 seen.append(self.contacts(d, n))
+                rows = jp.maximum(rows, d._impl.nefc.max())  # counts on past njmax, where the solver drops the rest
             foot, ground, pair = (sum(x) / self.inner for x in zip(*seen))
             feet.append(foot)
             pairs = jp.maximum(pairs, pair)
@@ -339,7 +340,7 @@ class Env:
         log = {"terms": terms, "floor": floor, "down": size > 5.0, "fell": fell.mean(), "timeout": timeout.mean(), "broken": broken.sum(), "episode_s": (t * done).sum() * self.step_dt / jp.maximum(done.sum(), 1),
                "ended": done.sum(), "trip": {b: new_trips[b].mean() for b in AGENTS}, "reward": {b: reward[b].mean() for b in AGENTS},
                "pos_error": state.pos_error.mean(), "rot_error": state.rot_error.mean(), "contacts": d._impl.nacon.reshape(-1)[0] / n,
-               "rows_max": d._impl.nefc.max(), "foot_force_max": size.max(),
+               "rows_max": rows, "foot_force_max": size.max(),
                "foot_force_counts": jp.histogram(size, bins=FORCE_BINS)[0], "command_speed": jp.linalg.norm(state.command[:, :2], axis=1).mean()}
         if cuts:
             cuts = jp.stack(cuts)  # (MuJoCo steps, N, 27)

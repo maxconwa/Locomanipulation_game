@@ -113,6 +113,11 @@ def too_many_falls(past, start, limit) -> str:
     return ""
 
 
+def too_many_rows(most, njmax) -> str:
+    """Why to stop, or "": past njmax contacts are dropped without an error."""
+    return f"{int(most)} constraint rows in one robot, room for {njmax}: go on with a larger --njmax" if most > 0.95 * njmax else ""
+
+
 def reference(past) -> list:
     """What fading() compares with: the rollouts of steps 5,000 to 10,000."""
     return [r for r in past if 5000 < r["step"] <= 10000]

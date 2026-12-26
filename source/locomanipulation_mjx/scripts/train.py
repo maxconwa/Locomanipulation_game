@@ -58,6 +58,7 @@ ap.add_argument("--wide_kernel", type=float, default=0.0, metavar="SHARE", help=
                 f"{waypoint.WIDE_STD} m/s, so that walking away costs more than standing")
 ap.add_argument("--hand_goals", type=float, nargs=2, default=(0.0, 0.0), metavar=("POSTURES", "NEAR"), help="with --waypoint: these shares of the fresh hand goals are the "
                 "block skills' postures, and pairs with both hands near or behind the body (waypoint.HAND_GOALS)")
+ap.add_argument("--njmax", type=int, default=400, help="room for constraint rows per robot; the run stops, with a checkpoint, once one needs 95 %% of it. 200: about a tenth faster")
 ap.add_argument("--max_falls", type=float, default=None, help="falls per robot-minute: stop, with a checkpoint, if the mean of 1,000 steps is over it once the first 5,000 are past, or that of any 500 steps over 1.0")
 ap.add_argument("--fade", action="store_true", help="stop, with a checkpoint, if the policy slowly gets worse (waypoint.fading)")
 ap.add_argument("--measure", action="store_true", help="no update and no checkpoint: only what the policy does here, exploration noise included")
@@ -104,10 +105,10 @@ if a.start_from:
     resumed = {"nets": torch.load(a.start_from, map_location="cpu", weights_only=False),
                "env": torch.load(a.start_from.parents[1] / f"curriculum/state_{old}.pt", map_location="cpu", weights_only=False)["env_state"]}
     clock = waypoint.clock_of(resumed["env"].get("clock", {}))
-env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap, grippers=a.grippers, friction=a.friction)
+env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap, grippers=a.grippers, friction=a.friction, njmax=a.njmax)
 o = env.m.opt
 physics = (f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, friction {env.friction}, {SPEED_CAP if a.speed_cap else 'no joint speed limits'}, gripper masses {a.grippers}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
-           f" impratio {o.impratio:g}, arm goal slots {env.goals.slots}\n")
+           f" impratio {o.impratio:g}, arm goal slots {env.goals.slots}, constraint rows {env.njmax}\n")
 source = a.resume or a.start_from
 if source:
     before = waypoint.physics_of(source.parents[1] / "params/backend.txt")
@@ -246,7 +247,7 @@ writer, stop = SummaryWriter(str(run)), []
 signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 signal.signal(signal.SIGINT, lambda *_: stop.append(1))
 print(f"[TRAIN] {run}\n[TRAIN] {steps} steps x {a.envs} envs, observations {sizes}", flush=True)
-began, saved, enabled, times, memory_mb, compiled = time.time(), start, False, [], 0, 0.0
+began, saved, enabled, times, memory_mb, compiled, rows_most = time.time(), start, False, [], 0, 0.0, 0
 last, kept, past, over = float("inf"), [], history, ""  # kept, past: per rollout, for the targets' summary and the stops
 first_it = start // rollout
 for it in range(first_it, -(-steps // rollout)):
@@ -340,7 +341,8 @@ for it in range(first_it, -(-steps // rollout)):
         put("Fade/cos", past[-1]["cos"])
         put("Fade/action_change", past[-1]["action_change"])
     over = waypoint.too_many_falls(past, start, a.max_falls) if a.max_falls is not None else ""
-    over = over or (waypoint.fading(past) if a.fade else "")
+    over = over or waypoint.too_many_rows(log["peaks"]["rows_max"], env.njmax) or (waypoint.fading(past) if a.fade else "")
+    rows_most = max(rows_most, int(log["peaks"]["rows_max"]))
     if over:
         print(f"[TRAIN] stopping at step {at}: {over}", flush=True)
     if log["enabled"] and not enabled:
@@ -373,7 +375,7 @@ result = (f"| | |\n|---|---|\n| env steps per env | {at} of {steps} |\n| envs | 
           f"| of it until the third iteration (start, compilation) | {compiled:.0f} s |\n| ms per env step, simulating and acting, median | {np.median(x[:, 0]):.1f} |\n"
           f"| ms per env step, learning, median | {np.median(x[:, 1]):.1f} |\n| ms per env step over the whole run | {1e3 * wall / at:.1f} |\n"
           f"| env steps per second, all envs, over the whole run | {at * a.envs / wall:,.0f} |\n| GPU memory in use on the card, peak seen | {memory_mb} MB |\n"
-          f"| warm start over | {'yes' if log['enabled'] else 'no'} |\n| goal level at the end | {int(log['level'])} |\n")
+          f"| warm start over | {'yes' if log['enabled'] else 'no'} |\n| goal level at the end | {int(log['level'])} |\n| most constraint rows in one robot, every MuJoCo step counted | {rows_most} of {env.njmax} |\n")
 if over:
     result += f"\nStopped early: {over}.\n"
 if kept:

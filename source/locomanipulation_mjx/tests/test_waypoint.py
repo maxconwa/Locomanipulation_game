@@ -269,6 +269,10 @@ def test_the_early_stop():
     assert not waypoint.too_many_falls(past([0.9] * 104 + [0.1] * 22), 0, 0.3)
 
 
+def test_the_stop_before_contacts_are_dropped():
+    assert not waypoint.too_many_rows(153, 200) and not waypoint.too_many_rows(190, 200) and waypoint.too_many_rows(191, 200) and waypoint.too_many_rows(250, 200)
+
+
 def test_the_guard_against_fading():
     def past(reward, lin_err, falls):
         first, then = dict(reward=1.0, lin_err=0.1, falls=0.2, cos=0.9, action_change=-1.0), dict(reward=reward, lin_err=lin_err, falls=falls, cos=0.9, action_change=-1.0)
