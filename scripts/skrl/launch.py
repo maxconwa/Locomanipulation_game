@@ -38,6 +38,8 @@ def physics(engine: str):
     cfg = getattr(presets, ENGINES[engine], None) or presets.default
     if hasattr(cfg, "num_substeps"):
         cfg.num_substeps = 1
+    if engine == "steel":  # Isaac's 192 were too few for our robot once in the first 100 steps of 4,096 robots (201 asked for)
+        cfg.solver_cfg.articulation_constraint_max = 320
     name = type(getattr(cfg, "solver_cfg", None) or cfg).__name__
     if name != {"physx": "OvPhysxCfg", "mjwarp": "MJWarpSolverCfg", "steel": "SteelSolverCfg"}[engine]:
         raise RuntimeError(f"--engine {engine} gave {name}")

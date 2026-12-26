@@ -80,3 +80,24 @@ def test_2_3_passes_through():
     pose = torch.rand(1, 7)
     V.pose_to_sim(a, pose)
     assert a.written is pose
+
+
+def test_nominal_gains_are_the_motors_own_not_the_simulators(monkeypatch):
+    """3.x's default_joint_stiffness is 0 for a motor that computes its torque itself: the arm controller divided by it."""
+    import sys
+    import types
+    lab = types.ModuleType("isaaclab.actuators")
+    lab.resolve_joint_parameter = lambda value, default, names, n, device: (
+        default if value is None else torch.full((n, len(names)), float(value)))
+    monkeypatch.setitem(sys.modules, "isaaclab", types.ModuleType("isaaclab"))
+    monkeypatch.setitem(sys.modules, "isaaclab.actuators", lab)
+    motor = lambda ids, names, kp, kd: types.SimpleNamespace(  # noqa: E731
+        joint_indices=ids, joint_names=names, cfg=types.SimpleNamespace(stiffness=kp, damping=kd))
+    d = New()
+    d.joint_stiffness, d.joint_damping = Wrapped(torch.tensor([[0.0, 0.0, 20.0]])), Wrapped(torch.tensor([[0.0, 0.0, 1.0]]))
+    a = Asset(d)
+    a.actuators = {"own": motor([0, 1], ["a", "b"], 160.0, 4.5), "simulators": motor([2], ["c"], None, None)}
+    assert V.data(a).default_joint_stiffness.tolist() == [[160.0, 160.0, 20.0]]
+    assert V.data(a).default_joint_damping.tolist() == [[4.5, 4.5, 1.0]]
+    with pytest.raises(AttributeError, match="startup events"):
+        V.data(a).default_mass

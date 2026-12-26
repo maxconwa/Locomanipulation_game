@@ -25,16 +25,45 @@ def _pose_columns(n, order):
     return [0, 1, 2, *(3 + i for i in order), *range(7, n)]
 
 
-class View:
-    """Read-only. A name of 2.3's that 3.x hasn't raises AttributeError: nothing is guessed."""
+# 2.3 stores these when the asset is made; 3.x copies the simulator's values of the moment somebody first asks, which the startup events
+# may have changed by then
+COPIED_LATE = {"default_mass", "default_inertia", "default_joint_friction_coeff", "default_joint_viscous_friction_coeff",
+               "default_joint_pos_limits"}
 
-    def __init__(self, source):
+
+def nominal_gains(asset):
+    """{"stiffness", "damping"}: (N, joints), the motors' configured gains, before any randomization: 2.3's default_joint_stiffness and
+    default_joint_damping. 3.x's own hold the SIMULATOR's drive gains, 0 for every motor model that computes its torque itself."""
+    if not hasattr(asset, "_nominal_gains"):
+        from isaaclab.actuators import resolve_joint_parameter
+
+        now = {k: getattr(asset.data, "joint_" + k).torch for k in ("stiffness", "damping")}
+        gains = {k: v.clone() for k, v in now.items()}
+        for motor in asset.actuators.values():
+            for k, v in gains.items():
+                ids = motor.joint_indices
+                v[:, ids] = resolve_joint_parameter(getattr(motor.cfg, k), now[k][:, ids], motor.joint_names, len(v), v.device)
+        asset._nominal_gains = gains
+    return asset._nominal_gains
+
+
+class View:
+    """Read-only. A name of 2.3's that 3.x hasn't, or has with another meaning, raises AttributeError: nothing is guessed."""
+
+    def __init__(self, source, asset=None):
         object.__setattr__(self, "_source", source)
+        object.__setattr__(self, "_asset", asset)
 
     def __setattr__(self, name, value):
         raise AttributeError(f"{name}: a view is read-only; write through the asset's functions")
 
     def __getattr__(self, name):
+        if name in COPIED_LATE:
+            raise AttributeError(f"{name}: 3.x copies it at the first read, after the startup events; keep a copy of your own")
+        if name in ("default_joint_stiffness", "default_joint_damping"):
+            if self._asset is None:
+                raise AttributeError(f"{name}: ask through data(asset)")
+            return nominal_gains(self._asset)[name.removeprefix("default_joint_")]
         x = getattr(self._source, RENAMED.get(name, name))
         if x is None:
             return None
@@ -58,7 +87,7 @@ def is_new(source) -> bool:
 def data(asset):
     """asset.data (2.3) or a View of it (3.x)."""
     d = asset.data
-    return View(d) if is_new(d) else d
+    return View(d, asset) if is_new(d) else d
 
 
 def pose_to_sim(asset, pose, env_ids=None):

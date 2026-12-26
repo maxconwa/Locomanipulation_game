@@ -211,4 +211,16 @@ H1_2_MAGPIE_CFG = ArticulationCfg(
     actuators=_ACTUATORS,
 )
 if motors.NEW:  # Isaac Lab 3.x: 2.3's order of joints and links in every engine
-    H1_2_MAGPIE_CFG.joint_ordering = H1_2_MAGPIE_CFG.body_ordering = "physx"
+    H1_2_MAGPIE_CFG.joint_ordering = "physx"
+    H1_2_MAGPIE_CFG.body_ordering = [  # 3.x's "physx" has three of the torso's links in another order
+        "pelvis", "left_hip_yaw_link", "right_hip_yaw_link", "torso_link", "left_hip_pitch_link",
+        "right_hip_pitch_link", "head_camera_link", "imu_link", "left_shoulder_pitch_link", "livox_link", "logo_link",
+        "right_shoulder_pitch_link", "left_hip_roll_link", "right_hip_roll_link", "left_shoulder_roll_link",
+        "right_shoulder_roll_link", "left_knee_link", "right_knee_link", "left_shoulder_yaw_link",
+        "right_shoulder_yaw_link", "left_ankle_pitch_link", "right_ankle_pitch_link", "left_elbow_link",
+        "right_elbow_link", "left_ankle_roll_link", "right_ankle_roll_link", "left_wrist_roll_link",
+        "right_wrist_roll_link", "left_wrist_pitch_link", "right_wrist_pitch_link", "left_wrist_yaw_link",
+        "right_wrist_yaw_link", "left_grasp_frame", "left_graspgenx_frame", "lg_mount", "rg_mount", "right_grasp_frame",
+        "right_graspgenx_frame", "lg_base_bot", "rg_base_bot", "lg_base_top", "rg_base_top", "lg_left_crank",
+        "lg_right_crank", "rg_left_crank", "rg_right_crank", "lg_left_finger", "lg_right_finger", "rg_left_finger",
+        "rg_right_finger", "lg_left_rocker", "lg_right_rocker", "rg_left_rocker", "rg_right_rocker"]
