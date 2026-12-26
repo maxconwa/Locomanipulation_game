@@ -44,6 +44,7 @@ import torch
 from . import common as C
 from .colliders import robot_spec
 from .drive import SeriesDrive
+from .version import MUJOCO  # noqa: F401  (refuses another MuJoCo than the tests')
 
 LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint", "left_knee_joint",
              "left_ankle_pitch_joint", "left_ankle_roll_joint", "right_hip_yaw_joint", "right_hip_pitch_joint",

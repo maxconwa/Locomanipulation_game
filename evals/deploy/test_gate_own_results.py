@@ -1,11 +1,14 @@
-"""The gate judges only what its own programs wrote in this run (evals/deploy/gate.py). No simulator: run()
-is replaced. python -m evals.deploy.test_gate_own_results"""
+"""The gate judges only what its own programs wrote in this run (evals/deploy/gate.py), and the evals refuse another MuJoCo
+than the tests' (evals/mujoco/version.py). No simulator: run() is replaced. python -m evals.deploy.test_gate_own_results"""
 import argparse
 import json
+import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+import mujoco
 import yaml
 
 from evals.deploy import gate as G
@@ -79,6 +82,16 @@ def test_a_stopped_gate_leaves_no_verdict():
         finally:
             G.check_golem, sys.argv = was, argv
         assert not (Path(t) / "report.json").exists() and len(list(Path(t).glob("report.json.before_*"))) == 1
+
+
+def test_another_mujoco_is_refused():
+    go = lambda **env: subprocess.run([sys.executable, "-c", "import evals.mujoco.sim"], cwd=G.REPO, capture_output=True, text=True,  # noqa: E731
+                                      env={**{k: v for k, v in os.environ.items() if k != "LMG_MUJOCO"}, **env})
+    other = go(LMG_MUJOCO="0.0.1")
+    assert other.returncode != 0 and f"MuJoCo {mujoco.__version__}" in other.stderr and "0.0.1" in other.stderr
+    assert go(LMG_MUJOCO=mujoco.__version__).returncode == 0
+    from evals.mujoco.version import WANTED
+    assert (go().returncode == 0) == (mujoco.__version__ == WANTED)
 
 
 if __name__ == "__main__":

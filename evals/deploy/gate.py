@@ -42,6 +42,7 @@ import yaml
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))  # the repo root
 from evals.common import conditions, outputs, runs  # noqa: E402
 from evals.mujoco import colliders as COL  # noqa: E402
+from evals.mujoco.version import MUJOCO  # noqa: E402  (refuses another MuJoCo than the tests')
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -251,10 +252,10 @@ def main():
     report = {"verdict": verdict, "checkpoint": a.checkpoint, "export": str(export),
               "time": datetime.datetime.now().isoformat(timespec="seconds"), "code_commit": conditions.commit(),
               "golem": f"{golem_branch} {golem_commit}", "skipped": [c for c in CHECKS if c not in selected],
-              "checks": results, "gate": g, "stress_drive": a.drive, "mujoco_colliders": a.colliders}
+              "checks": results, "gate": g, "stress_drive": a.drive, "mujoco_colliders": a.colliders, "mujoco": MUJOCO}
     json.dump(report, open(d / "report.json", "w"), indent=1, default=str)
     lines = [f"# Deploy gate: {verdict}", "", f"Export `{export}`" + (f", checkpoint `{a.checkpoint}`" if a.checkpoint else ""),
-             f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; stress hip-roll drive {a.drive}; MuJoCo colliders {a.colliders}.",
+             f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; stress hip-roll drive {a.drive}; MuJoCo {MUJOCO}, colliders {a.colliders}.",
              "" if not report["skipped"] else f"**Skipped (not judged): {', '.join(report['skipped'])}.**", "",
              "| Check | Result | Detail |", "| --- | --- | --- |"]
     lines += [f"| {k} | {'**' + v['status'] + '**' if v['status'] != PASS else v['status']} | {v['detail']} |"

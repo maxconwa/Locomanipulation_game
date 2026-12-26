@@ -44,8 +44,11 @@ def conditions_hash(conditions: dict) -> str:
 
 
 def stamp(backend: str, body: str, **conditions) -> dict:
-    """{"conditions", "conditions_hash", "code_commit"} for a result dict."""
+    """{"conditions", "conditions_hash", "code_commit"} for a result dict. A MuJoCo result's conditions name its version."""
     c = dict(backend=backend, body=body, **conditions)
+    if backend == "mujoco":
+        from evals.mujoco.version import MUJOCO
+        c["mujoco"] = MUJOCO
     return {"conditions": c, "conditions_hash": conditions_hash(c), "code_commit": commit()}
 
 
