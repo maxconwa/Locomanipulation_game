@@ -14,6 +14,15 @@ CFG = target.apply(config.load(100))
 N, DT = 256, 0.01
 
 
+@pytest.fixture(scope="module", autouse=True)
+def float32():
+    """As in training; other test files switch the whole process to float64."""
+    was = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", False)
+    yield
+    jax.config.update("jax_enable_x64", was)
+
+
 def quat(yaw):
     return jp.stack([jp.cos(yaw / 2), 0 * yaw, 0 * yaw, jp.sin(yaw / 2)], 1)
 

@@ -14,6 +14,10 @@ reference; this package reads its values and Isaac-free modules rather than copy
   colliders and leave out pairs within two joints; here only parent and child are left out, as in PhysX.
 - `ppo.py`, `scripts/train.py`: the learner, and training: `python source/locomanipulation_mjx/scripts/train.py --name <name>
   --pool <run>/arm_goal_pool.pt`. The run folder and checkpoints are in main's format, for the MuJoCo evals and the export.
+- `target.py`, `waypoint.py`, `short_moves.py`: other training for the legs, each off without its option of `train.py`. `--target`: walk to
+  targets (x, y, heading) from scratch. `--waypoint --start_from <run>/checkpoints/agent_<N>.pt`: the same, from a policy that already walks
+  on velocity commands. `--short_moves 1|2|3`: short, accurate moves beside the velocity commands. `--target` and `--waypoint` drive the legs with
+  main's `mdp/target_law.py`. Their first lines say what each changes; the test for them: "Walking to a target" in `evals/README.md`.
 - `env.py`, `contacts.py`: the whole step, compiled over all envs; the contact forces. `bench/env_speed.py` times it.
   `tests/gpu_contacts.py` (run by hand, on the GPU) checks the forces against C MuJoCo's; the pelvis on the ground was
   checked once, with `handover/diagnostics/pelvis_on_floor.py` as of 966770c.
