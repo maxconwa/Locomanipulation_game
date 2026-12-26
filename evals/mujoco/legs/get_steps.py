@@ -26,7 +26,7 @@ the policy's and of its mirror image's (symmetry.LegsMirrorSpec, each with its o
 
 Legs that also see a target get the plain speeds with no target there: --target_inputs zero: all 8 inputs 0; neutral: no way left (0, cosine 1)
 and the middle limits of the training, inputs they know; ahead: a target that stays AHEAD in front of the robot, the way the speed points,
-with the speed as its limits (no lower than training's), and none left once the speed is 0. The json's `follow` is the steady speed done over the one asked, and its error.
+with the speed as its limits (no lower than training's), and none left once the speed is 0; ahead_low: the same with the speed itself as the limits, however low, and pure turns as neutral. The json's `follow` is the steady speed done over the one asked, and its error.
 """
 
 import argparse
@@ -96,19 +96,19 @@ class PlainSpeed:
         return np.array([bool(np.any(self.sim.vel_cmd))])
 
     def seen(self):
-        if self.inputs != "ahead":
-            return np.array([TARGET_INPUTS[self.inputs]])
+        v, low = np.asarray(self.sim.vel_cmd, float), self.inputs == "ahead_low"
+        if TARGET_INPUTS[self.inputs] or (low and v[2] and not v[:2].any()):
+            return np.array([TARGET_INPUTS["neutral" if low else self.inputs]])
         from evals.common.target_walk import L
-        v = np.asarray(self.sim.vel_cmd, float)
         speed, turn = np.linalg.norm(v[:2]), abs(v[2])
         way = np.array([[*(v[:2] / max(speed, 1e-9) * AHEAD[0]), np.sign(v[2]) * AHEAD[1]]])
-        return L.inputs(way, np.maximum([[speed, turn]], L.least(L.PICKED["slowest"])))
+        return L.inputs(way, np.where(low & (np.array([[speed, turn]]) > 0), [[speed, turn]], np.maximum([[speed, turn]], L.least(L.PICKED["slowest"]))))
 
     def step(self, pose):
         pass
 
 
-TARGET_INPUTS = {"zero": (0.0,) * 8, "neutral": (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.35, 0.65), "ahead": None}
+TARGET_INPUTS = {"zero": (0.0,) * 8, "neutral": (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.35, 0.65), "ahead": None, "ahead_low": None}
 AHEAD = (1.5, 1.0)  # m, rad
 
 
