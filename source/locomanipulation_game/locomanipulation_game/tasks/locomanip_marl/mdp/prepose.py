@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING
 
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
 from locomanipulation_game.lab.math import euler_xyz_from_quat, quat_apply, quat_from_euler_xyz
+from locomanipulation_game.lab.robot import set_wrench
 from locomanipulation_game.lab.view import data as lab_data, pose_to_sim
 
 if TYPE_CHECKING:
@@ -217,8 +218,7 @@ class prepose_reset(ManagerTermBase):
             if self._pushing:  # the last ropes let go: no force from here
                 self._forces.zero_()
                 self._torques.zero_()
-                self.robot.set_external_force_and_torque(self._forces, self._torques, body_ids=[self._support_body],
-                                                         is_global=True)
+                set_wrench(self.robot, self._forces, self._torques, [self._support_body], is_global=True)
                 self._pushing = False
             return
         k_z, c_z, k_xy, c_xy = self._gains
@@ -230,6 +230,5 @@ class prepose_reset(ManagerTermBase):
         self._forces[:, 0, :2] = torch.where(carrying.unsqueeze(1), tether, 0.0)
         lever = pos - lab_data(self.robot).body_com_pos_w[:, self._support_body]
         self._torques[:, 0] = torch.cross(lever, self._forces[:, 0], dim=1)
-        self.robot.set_external_force_and_torque(self._forces, self._torques, body_ids=[self._support_body],
-                                                 is_global=True)
+        set_wrench(self.robot, self._forces, self._torques, [self._support_body], is_global=True)
         self._pushing = True

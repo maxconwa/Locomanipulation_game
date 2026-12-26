@@ -48,6 +48,8 @@ def physics(engine: str):
     cfg = getattr(presets, ENGINES[engine], None) or presets.default
     if hasattr(cfg, "num_substeps"):
         cfg.num_substeps = 1
+    if engine == "physx":  # 2.3's settings; Isaac 3.1 has True and PhysX's default
+        cfg.enable_external_forces_every_iteration, cfg.bounce_threshold_velocity = False, 0.5
     if engine == "steel":  # Isaac's 192 were too few for our robot once in the first 100 steps of 4,096 robots (201 asked for)
         cfg.solver_cfg.articulation_constraint_max = 320
         cfg.default_shape_cfg.margin = 0.0  # Isaac's 0.01 m makes every shape thicker; the soles stand on spheres of 5 mm

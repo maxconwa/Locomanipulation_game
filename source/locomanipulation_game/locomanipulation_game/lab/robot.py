@@ -63,6 +63,24 @@ def write_body_props(asset, props: dict, env_ids=None):
         v.set_inertias(props["inertia"], ids)
 
 
+# ------------------------------------------------------------------ forces from outside
+
+def set_wrench(asset, forces, torques, body_ids, positions=None, is_global=False):
+    """Every env: the force and torque on body_ids until the next call for the SAME body_ids; the other links keep theirs, as 2.3's
+    permanent_wrench_composer has it. 3.x's "set" clears every link first: there all callers' wrenches are kept and written together.
+    positions: offsets from the centre of mass, in the link's frame."""
+    composer = asset.permanent_wrench_composer
+    if not is_new(asset.data):
+        composer.set_forces_and_torques(forces=forces, torques=torques, positions=positions,
+                                        body_ids=torch.as_tensor(body_ids, device=asset.device), is_global=is_global)
+        return
+    parts = asset.__dict__.setdefault("_lmg_wrenches", {})
+    parts[tuple(int(b) for b in body_ids)] = dict(forces=forces, torques=torques, positions=positions, is_global=is_global)
+    composer.reset()
+    for ids, part in parts.items():
+        composer.add_forces_and_torques_index(body_ids=torch.tensor(ids, dtype=torch.int32, device=asset.device), **part)
+
+
 # ------------------------------------------------------------------ the torso's IMU
 
 def imu_reading(env):

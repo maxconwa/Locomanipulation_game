@@ -56,16 +56,12 @@ def firm_joints(asset) -> bool:
     return True
 
 
-def group_soles(body: list, label: list, group: list) -> int:
-    """The collision groups, changed in place: -1 for the ground (body < 0) and for the feet's own meshes, which therefore don't meet (nor
-    does one foot's mesh meet the other's: its sole points do). Returns how many foot meshes."""
-    meshes = 0
-    for i, (b, name) in enumerate(zip(body, label)):
-        if b < 0:
-            group[i] = -1
-        elif "ankle_roll_link/" in name and "/sole_" not in name and group[i] != 0:
-            group[i], meshes = -1, meshes + 1
-    return meshes
+def apart_from_ground(body: list, label: list) -> list:
+    """(ground shape, foot mesh) index pairs that shall not meet: the ground (body < 0) meets a foot's sole points. The mesh still meets
+    every link, the other foot too."""
+    ground = [i for i, b in enumerate(body) if b < 0]
+    meshes = [i for i, (b, name) in enumerate(zip(body, label)) if b >= 0 and "ankle_roll_link/" in name and "/sole_" not in name]
+    return [(g, m) for g in ground for m in meshes]
 
 
 def soles_meet_ground():
@@ -77,14 +73,16 @@ def soles_meet_ground():
     if getattr(manager, "_lmg_soles", None) is not None:
         return
 
-    def grouped(_payload):
+    def at_init(_payload):
         b = manager.builder
-        n = group_soles(b.shape_body, b.shape_label, b.shape_collision_group)
-        points = sum("/sole_" in x for x in b.shape_label)
-        if not n or points != 6 * n:
-            raise RuntimeError(f"{n} foot meshes and {points} sole points in Newton's model")
+        pairs = apart_from_ground(b.shape_body, b.shape_label)
+        meshes, points = len({m for _, m in pairs}), sum("/sole_" in x for x in b.shape_label)
+        if not meshes or points != 6 * meshes:
+            raise RuntimeError(f"{meshes} foot meshes and {points} sole points in Newton's model")
+        for pair in pairs:
+            b.add_shape_collision_filter_pair(*pair)
 
-    manager._lmg_soles = manager.register_callback(grouped, PhysicsEvent.MODEL_INIT, wrap_weak_ref=False)
+    manager._lmg_soles = manager.register_callback(at_init, PhysicsEvent.MODEL_INIT, wrap_weak_ref=False)
 
 
 def feet_and_ground(mu, body, label, factor: float):
@@ -102,7 +100,8 @@ def feet_and_ground(mu, body, label, factor: float):
 def foot_friction(env, env_ids):
     """Startup event, Newton only, after physics_material's draw: a foot has one friction, and on the ground its own, as in PhysX (which
     multiplies it by the ground's 1.0). MJWarp takes the larger of two frictions, so the ground gets 0; Steel their mean, so its robots also
-    hold twice their value (lab/model.py reads and writes the drawn one). Between two links of a robot Steel then has twice the friction."""
+    hold twice their value (lab/model.py reads and writes the drawn one). Between two links of a robot
+    PhysX averages the two drawn values, MJWarp takes the larger, and Steel has twice their mean."""
     import newton
 
     manager = env.sim.backend_manager

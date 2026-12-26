@@ -58,6 +58,11 @@ def contact_matches_phase(
     sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
     forces = lab_data(sensor).net_forces_w_history
     phase = leg_phase(env, command_name)
+    if not getattr(sensor, "_left_foot_first", False):  # once: phase has the left leg first
+        names = [sensor.body_names[i] for i in sensor_cfg.body_ids]
+        if [n.split("_")[0] for n in names] != ["left", "right"]:
+            raise RuntimeError(f"contact_matches_phase needs the left and then the right foot, not {names}")
+        sensor._left_foot_first = True
     res = torch.zeros(env.num_envs, device=env.device)
     for i, body_id in enumerate(sensor_cfg.body_ids):
         in_contact = forces[:, :, body_id, 2].max(dim=1)[0] > 1.0

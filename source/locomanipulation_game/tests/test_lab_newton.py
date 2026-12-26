@@ -38,12 +38,8 @@ LABEL = ["/World/ground", "/R/left_ankle_roll_link/collisions/mesh", "/R/left_an
 
 
 def test_the_ground_meets_the_soles_and_not_the_foot_meshes():
-    group = [1] * 7
-    assert N.group_soles(BODY, LABEL, group) == 2
-    meet = lambda a, b: (a == b or b < 0) if a > 0 else a != b  # Newton's test_group_pair for groups other than 0  # noqa: E731
-    assert [meet(group[0], g) for g in group[1:]] == [False, True, True, False, True, True]
-    assert all(meet(group[i], group[6]) for i in range(1, 6))  # every shape of a foot still meets the other links
-    assert meet(group[1], group[5]) and meet(group[4], group[2])  # and one foot the other, through its points
+    assert N.apart_from_ground(BODY, LABEL) == [(0, 1), (0, 4)]
+    assert N.apart_from_ground([3, -1, -1], [LABEL[1], "/World/a", "/World/b"]) == [(1, 0), (2, 0)]
 
 
 def test_a_foot_has_one_friction_and_the_ground_none():

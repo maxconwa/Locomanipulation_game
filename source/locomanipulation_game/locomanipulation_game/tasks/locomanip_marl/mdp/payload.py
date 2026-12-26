@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
 from locomanipulation_game.lab.math import quat_apply_inverse
-from locomanipulation_game.lab.robot import body_props, write_body_props
+from locomanipulation_game.lab.robot import body_props, set_wrench, write_body_props
 from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
@@ -118,6 +118,4 @@ class wrist_contact_forces(ManagerTermBase):
             body = torch.as_tensor(self._body_ids, device=dev)[self.arm[on]]
             quat = lab_data(self._asset).body_quat_w[on, body]
             forces[on, self.arm[on]] = quat_apply_inverse(quat, self.force_w[on])
-        self._asset.permanent_wrench_composer.set_forces_and_torques(
-            forces=forces, torques=torch.zeros_like(forces), positions=self._positions,
-            body_ids=torch.as_tensor(self._body_ids, device=dev), is_global=False)
+        set_wrench(self._asset, forces, torch.zeros_like(forces), self._body_ids, positions=self._positions)

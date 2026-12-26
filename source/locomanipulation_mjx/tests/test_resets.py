@@ -74,7 +74,8 @@ def test_gantry_matches_main(made):
               body_link_lin_vel_w=T(np.asarray(links.vel) - np.cross(np.asarray(links.omega), np.asarray(resets.quat_apply(links.quat, jp.asarray(fk.com))))),
               body_com_pos_w=T(np.asarray(links.pos) + np.asarray(resets.quat_apply(links.quat, jp.asarray(fk.com)))))
     sent = {}
-    robot = NS(data=data, num_instances=n, set_external_force_and_torque=lambda f, tq, **k: sent.update(f=f.clone(), t=tq.clone()))
+    robot = NS(data=data, num_instances=n, device="cpu", permanent_wrench_composer=NS(
+        set_forces_and_torques=lambda forces, torques, **k: sent.update(f=forces.clone(), t=torques.clone())))
     main = object.__new__(isaac_stub.load("mdp.prepose").prepose_reset)
     main.__dict__.update(robot=robot, _support_body=b, _support_point=T(P["support_point"]), share0=T(g["share"]), weight=T(r.weight),
                          release_start=T(g["release_start"]), release_duration=T(g["release_duration"]), anchor=T(g["anchor"]),

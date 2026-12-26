@@ -13,12 +13,12 @@ WXYZ, XYZW = [3, 0, 1, 2], [1, 2, 3, 0]
 
 def quat_from_lab(x):
     """x, y, z, w -> w, x, y, z."""
-    return x[..., WXYZ]
+    return x.roll(1, -1)  # 8 us; x[..., WXYZ] 28 us (4,096 robots, 5070 Ti)
 
 
 def quat_to_lab(x):
     """w, x, y, z -> x, y, z, w."""
-    return x[..., XYZW]
+    return x.roll(-1, -1)
 
 
 def _pose_columns(n, order):

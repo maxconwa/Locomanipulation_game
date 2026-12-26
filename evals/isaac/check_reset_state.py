@@ -1,7 +1,7 @@
 """Isaac checks of the paper task's startup draws and resets (LocoManip-Marl-Paper-v0, a few envs): PASS/FAIL per check,
 exit 1 on any FAIL.
 
-    python -m evals.isaac.check_reset_state [--num_envs 4] [--device cuda:0] [--no_fabric]
+    python -m evals.isaac.check_reset_state [--num_envs 4] [--device cuda:0] [--no_fabric (2.3)] [--engine physx|mjwarp|steel (3.x)]
 
 1 payload: the arm links' mass scale (fixed here at x1.2) and then the hand payload: each wrist_yaw_link's mass as
   PhysX holds it is default x 1.2 + env.hand_payload, the drawn payload.
@@ -15,22 +15,26 @@ exit 1 on any FAIL.
 
 import argparse
 import os
+import sys
 
-from isaaclab.app import AppLauncher
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path[:0] = [ROOT, os.path.join(ROOT, "scripts", "skrl")]
+import launch  # noqa: E402
 
 p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 p.add_argument("--num_envs", type=int, default=4)
 p.add_argument("--no_fabric", action="store_true", help="cfg.sim.use_fabric False")
-AppLauncher.add_app_launcher_args(p)
-args = p.parse_args()
-args.headless = True
-app = AppLauncher(args).app
+sys.argv.append("--headless")
+args, _, app = launch.start(p)
 
 import gymnasium as gym  # noqa: E402
 import torch  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
+from isaaclab.managers import EventManager  # noqa: E402
 from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry  # noqa: E402
+from locomanipulation_game.lab.robot import body_props, jacobians  # noqa: E402
+from locomanipulation_game.lab.view import data as lab_data  # noqa: E402
 
 TASK = "LocoManip-Marl-Paper-v0"
 SCALE = 1.2
@@ -42,12 +46,30 @@ cfg.scene.num_envs = args.num_envs
 cfg.events.arm_link_mass.params["mass_distribution_params"] = (SCALE, SCALE)
 cfg.events.prepose.params["prob"] = 1.0  # every reset a pre-pose one: the rope carrying (hung, partial) or not
 cfg.events.prepose.params["hung_prob"] = 1.0
-cfg.sim.use_fabric = not args.no_fabric
+if launch.is_3x():
+    from locomanipulation_game.lab import newton
+
+    cfg.sim.physics = launch.physics(args.engine)
+    if args.engine != "physx":
+        newton.settings(cfg)
+else:
+    cfg.sim.use_fabric = not args.no_fabric
+cfg.commands.arm_targets.pool_size = 64  # the goals aren't compared, and the full pool takes minutes
 cfg.log_dir = None
 cfg.sync_derived()
+apply, before_events = EventManager.apply, {}
+
+
+def first_apply(self, mode, *a, **k):  # the masses before any startup event (3.x has no default_mass from then)
+    if not before_events:
+        before_events.update(body_props(self._env.scene["robot"]))
+    return apply(self, mode, *a, **k)
+
+
+EventManager.apply = first_apply
 env = gym.make(TASK, cfg=cfg).unwrapped
 robot = env.scene["robot"]
-data = robot.data
+data = lab_data(robot)
 drive = env.hip_roll_drive
 failed = []
 
@@ -59,9 +81,9 @@ def check(name: str, ok: bool, detail: str):
 
 
 # -- 1 payload
-bodies = env.event_manager.get_term_cfg("hand_payload").params["asset_cfg"].body_ids
+bodies = list(map(int, env.event_manager.get_term_cfg("hand_payload").params["asset_cfg"].body_ids))
 mass = env.physx_body_props()[0][:, bodies]
-expected = SCALE * data.default_mass[:, bodies].cpu() + env.hand_payload.cpu()
+expected = SCALE * before_events["mass"][:, bodies] + env.hand_payload.cpu()
 err = float((mass - expected).abs().max())
 drawn = int((env.hand_payload > 0).sum())
 check("payload after the arm mass scale", err < TOL and drawn > 0,
@@ -104,7 +126,7 @@ def reset_from(n: int) -> dict:
     steps(n)
     torch.manual_seed(123)
     env._reset_idx(env0)
-    out = {"jacobians": robot.root_physx_view.get_jacobians()[0].clone(),
+    out = {"jacobians": jacobians(robot)[0].clone(),
            "link poses": data.body_link_pose_w[0].clone(), "link velocities": data.body_link_vel_w[0].clone(),
            "joint state": torch.cat([data.joint_pos[0], data.joint_vel[0]]).clone()}
     if drive is not None:
