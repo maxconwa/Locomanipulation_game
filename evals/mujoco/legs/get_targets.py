@@ -53,7 +53,7 @@ def job(spec):
     seed, dt = int(every["seed"]), sim.policy_dt
     sim.odometry_case = (seed, e)  # a policy that reads its distance: the same delays and noise as in Isaac
     sim.walk = walk = TargetWalk(ODOMETRY, dt, [e], seed, gain=a["gain"], slowest=a["slowest"], lowpass_s=a["lowpass"], near=tuple(a["near"]) if a["near"] else None, settle_s=a["settle"], tries=a["tries"], turns=a["turns"], aim=tuple(a["aim"]), learn=a["learn"], guard=GUARD if a["guard"] else None,
-                                 carry=C.CARRY if a["carry"] else None, final=a["final"], reopen=tuple(a["reopen"]) if a["reopen"] else None)
+                                 carry={**C.CARRY, "episodes": a["carry_share"]} if a["carry"] else None, final=a["final"], reopen=tuple(a["reopen"]) if a["reopen"] else None)
     (sim.start if a["robots"] == "varied" else sim.reset)(np.random.default_rng(seed + e))
     R.reset_actors(sim)
     if a["goals"]:
@@ -223,7 +223,7 @@ def markdown(s, a):
     else:
         add = lambda v: ""  # noqa: E731
     body = [x + add(v) for x, v in zip(body, s.values())]
-    return (f"# Targets (MuJoCo): {a['export']}\n\nMuJoCo {a['mujoco']}, cases {a['digest'][:12]}, hand goals {a['goals_digest'][:12]}, correction {a['correction']}, plant {a['plant']}, gain {a['gain']}, slowest {a['slowest']}, low-pass {a['lowpass']} s, near {a['near'] or 'as in the law'}, settle {a['settle']} s, tries {a['tries']}, turns {a['turns']}, aim {a['aim']}, learn {a['learn']}, guard {a['guard']}, final {a['final']} s, reopen {a['reopen']}, limits at least the law's slowest speeds, robots {a['robots']}, carried on {a['carry']}, target inputs {'without weight' if a['blind'] else 'as trained'},"
+    return (f"# Targets (MuJoCo): {a['export']}\n\nMuJoCo {a['mujoco']}, cases {a['digest'][:12]}, hand goals {a['goals_digest'][:12]}, correction {a['correction']}, plant {a['plant']}, gain {a['gain']}, slowest {a['slowest']}, low-pass {a['lowpass']} s, near {a['near'] or 'as in the law'}, settle {a['settle']} s, tries {a['tries']}, turns {a['turns']}, aim {a['aim']}, learn {a['learn']}, guard {a['guard']}, final {a['final']} s, reopen {a['reopen']}, limits at least the law's slowest speeds, robots {a['robots']}, carried on {a['carry']} (share of the robots {a['carry_share']}), target inputs {'without weight' if a['blind'] else 'as trained'},"
             f" colliders {a['colliders']}, drive {a['drive']}, only {a['only'] or 'all'}, commit {a['commit']}.\n\n" + "\n".join([head, *body]) + "\n")
 
 
@@ -252,6 +252,7 @@ def main():
     p.add_argument("--final", type=float, help="s: arrived this long, the move is over and it stands until the next target.")
     p.add_argument("--reopen", type=float, nargs=3, metavar=("M", "RAD", "S"), help="unless it is further off than this for this long.")
     p.add_argument("--carry", action="store_true", help="A hidden force carries the robot on at its stops, training's (mdp/target_carry.py), the same for every policy.")
+    p.add_argument("--carry_share", type=float, default=C.CARRY["episodes"], help="with --carry: the share of the robots that are pushed at all, drawn once for each. Training's .6 hides the push in every median: 1 for a verdict on it.")
     p.add_argument("--robots", choices=["nominal", "varied"], default="nominal", help="varied: the robots of the policy tests' cases (--limits' file): masses, payloads, friction, gains, delays, sensors; on Isaac's plant, --plant and --drive don't count.")
     p.add_argument("--hands", action="store_true", help="After each target's time two other hand goals, standing at the target: does it start walking, does a foot unload.")
     p.add_argument("--blind", action="store_true", help="The legs' target inputs get weight 0: what does the policy make of them?")
