@@ -20,6 +20,7 @@ from evals.common import target_cases as T
 from evals.common.target_walk import GUARD, ODOMETRY, C, L, TargetWalk
 
 REST_S, AT_REST = 0.5, 0.05
+LOSE_S = 5.0  # s without a target (--lose)
 HANDS_S, UNLOADED = 4.0, 0.05  # s per hand goal after arriving (--hands); a foot carries less than this share of the weight
 
 
@@ -97,6 +98,22 @@ def job(spec):
             continue
         start = pose_of(sim)
         walk.give([start], c["points"][i][None], c["end"][i], [c["count"][i]], [np.maximum(c["limits"][i], least)], clock=c["clock"][i])
+        if a["lose"]:  # under way the target is taken away: how far does it go on, does it fall
+            at = np.random.default_rng([seed, e, i, 80]).uniform(0.1, 0.7) * walk.plan[0, 2]
+            standing = run(max(n(at), 1))
+            row.update(lost=False, before=standing is None)
+            if standing is None:
+                continue
+            if walk.arrived[0]:  # already there: nothing to lose
+                row["fell"] = False
+                continue
+            lost_at, row["lost"], row["speed"] = pose_of(sim), True, float(np.linalg.norm(walk.command[0, :2]))
+            walk.lose()
+            standing = run(n(LOSE_S))
+            if standing is not None:
+                away, rest = np.linalg.norm(standing[0][:, :2] - lost_at[:2], axis=1), standing[0][-n(REST_S):]
+                row.update(fell=False, went_on=float(away[-1]), went_on_most=float(away.max()), rest_speed=float(np.sqrt((np.diff(rest[:, :2], axis=0) ** 2).sum(1).mean()) / dt))
+            continue
         standing = run(n(c["seconds"][i]))
         if standing is None:
             continue
@@ -212,6 +229,14 @@ def summary(rows):
     return out
 
 
+def lost_summary(rows):
+    x = [r for r in rows if r.get("lost")]
+    ok, q = [r for r in x if not r["fell"]], lambda k, p: 100 * float(np.percentile([r[k] for r in ok], p)) if ok else None  # noqa: E731
+    return {"targets": len(rows), "not_tried": sum(not r["tried"] for r in rows), "fell_before": sum(bool(r.get("before")) for r in rows), "lost": len(x), "fell_after": sum(r["fell"] for r in x),
+            "went_on_cm": {p: q("went_on", p) for p in (50, 95, 100)}, "at_rest": float(np.mean([not r["fell"] and r["rest_speed"] < AT_REST for r in x])) if x else None,
+            "speed_when_lost": float(np.median([r["speed"] for r in x])) if x else None}
+
+
 def markdown(s, a):
     cm = lambda x: "fell" if x is None or math.isinf(x) else f"{100 * x:.1f}"  # noqa: E731
     head = ("| | targets | falls | miss median / 95 %, cm | from the odometry's place | heading 95 %, rad | within 4 cm, .08 | within 5 cm, .1, at rest | at rest | ended there | last command median / 95 %, s | off the route 95 %, cm | trips / min | hands, cm | pelvis's speed, last second, median, cm/s | under 3 cm, .03 rad in it |\n|" + "---|" * 16)
@@ -254,6 +279,7 @@ def main():
     p.add_argument("--carry", action="store_true", help="A hidden force carries the robot on at its stops, training's (mdp/target_carry.py), the same for every policy.")
     p.add_argument("--carry_share", type=float, default=C.CARRY["episodes"], help="with --carry: the share of the robots that are pushed at all, drawn once for each. Training's .6 hides the push in every median: 1 for a verdict on it.")
     p.add_argument("--robots", choices=["nominal", "varied"], default="nominal", help="varied: the robots of the policy tests' cases (--limits' file): masses, payloads, friction, gains, delays, sensors; on Isaac's plant, --plant and --drive don't count.")
+    p.add_argument("--lose", action="store_true", help=f"Under way the target is taken away for {LOSE_S:g} s (GOLEM's state 'lost'): how far the robot goes on and whether it falls; nothing else is scored.")
     p.add_argument("--hands", action="store_true", help="After each target's time two other hand goals, standing at the target: does it start walking, does a foot unload.")
     p.add_argument("--blind", action="store_true", help="The legs' target inputs get weight 0: what does the policy make of them?")
     p.add_argument("--turns", type=float, help="corrections of the heading alone, with a budget of their own (default: they count as --tries).")
@@ -291,10 +317,10 @@ def main():
     a.update(mujoco=mujoco.__version__, digest=T.digest(a["cases"]), commit=str(conditions.commit()))
     with ProcessPoolExecutor(a["workers"]) as pool:
         rows = [r for x in pool.map(job, [(e, a) for e in robots]) for r in x]
-    s = summary(rows)
+    s = lost_summary(rows) if a["lose"] else summary(rows)
     Path(a["out"]).parent.mkdir(parents=True, exist_ok=True)
     Path(a["out"] + ".json").write_text(json.dumps({"conditions": a, "summary": s, "rows": rows}, indent=1))
-    text = markdown(s, a)
+    text = f"# Targets taken away (MuJoCo): {a['export']}\n\n{json.dumps(s, indent=1)}\n" if a["lose"] else markdown(s, a)
     Path(a["out"] + ".md").write_text(text)
     print(text)
     return 0

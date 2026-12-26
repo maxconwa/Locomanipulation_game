@@ -79,6 +79,12 @@ class TargetWalk:
         self.gone, self.turned, self.moved, self.began, self.plan = z(), z(), z(2), z(2), z(3)  # asked since the target was given: m, rad, m on the floor; the reading then; planned m, rad, s
         self.fault = {"kind": np.zeros(n, int), "at": np.full(n, np.inf), "push": z(2)}  # bad_reading()
         self.asked, self.arrived, self.restarts = None, np.zeros(n, bool), np.zeros(n, int)
+        self.without = np.zeros(n, bool)  # no target: lose()
+
+    def lose(self, who=None):
+        """The target is taken away, as GOLEM's walk_target.py does after a lost reading or when the robot strays: a way of 0, no speed
+        (the command runs down), the limits as they were, until the next give()."""
+        self.without = self.without | (np.ones(self.n, bool) if who is None else who)
 
     def bad_reading(self, kind, at, push):
         """For a test: the reading fails `at` seconds after the last target was given. kind: 0 not at all, 1 no more readings,
@@ -149,7 +155,7 @@ class TargetWalk:
         new = {"points": floor[..., :2], "end": floor[:, 0, 2], "count": count, "at": 0, "limits": np.asarray(limits, float), "next": k(next_m), "clock": k(clock),
                "age": 0.0, "shift": self.offset, "on": True, "arrived": False, "restarts": 0, "turn_restarts": 0, "beside": self.aim}
         way = np.concatenate([np.linalg.norm(full[:, :1], axis=2), np.linalg.norm(np.diff(full, axis=1), axis=2)], 1).sum(1)
-        new |= {"gone": 0.0, "turned": 0.0, "moved": 0.0, "began": here[:, :2], "lost": False, "stopped": False, "why": 0,
+        new |= {"gone": 0.0, "turned": 0.0, "moved": 0.0, "began": here[:, :2], "without": False, "lost": False, "stopped": False, "why": 0,
                 "plan": np.stack([way, np.abs(L.wrap(end)) + np.where(way > 1.0, 2 * np.pi, 0.0),
                                   np.maximum(L.nominal(np.concatenate([full[:, 0], end[:, None]], 1), np.asarray(limits, float), way - np.linalg.norm(full[:, 0], axis=1)), self.clock * count)], 1)}
         if self.final < math.inf:
@@ -191,6 +197,9 @@ class TargetWalk:
         else:  # place and heading each with a budget of its own
             still = np.stack([rest, over | self.arrived & ((self.quiet < self.settle) | (self.turn_restarts >= self.turns))], 1)
         want, on = np.where(still[:, [0, 0, 1]], 0.0, want), on & ~still
+        if self.without.any():
+            gone = self.without[:, None]
+            self.way, want, on = np.where(gone, 0.0, self.way), np.where(gone, 0.0, want), on & ~gone
         if self.guard:  # one stop for the rest of this target: it stands until the next is given
             g = self.guard
             off = np.linalg.norm(here[:, :2] - self.began - self.moved, axis=1)  # the reading's way against the way asked for

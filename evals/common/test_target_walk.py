@@ -170,3 +170,30 @@ def test_the_hidden_force_follows_the_stops_and_the_case():
         sizes.append(np.linalg.norm(w.force, axis=1))
         pose = L.place(pose, DT * w.command)
     assert 0.4 < (np.max(sizes, 0) > 0).mean() < 0.8 and np.max(sizes) <= C.largest(C.CARRY)
+
+
+def test_without_a_target_it_sees_none_and_stops_until_the_next():
+    n = 6
+    w = TargetWalk(ODOMETRY, 0.01, range(n), 5, **L.PICKED)
+    pose, far = np.zeros((n, 3)), np.tile([[[3.0, 0.0]]], (n, 1, 1))
+    limits = np.tile([0.5, 1.0], (n, 1))
+    w.give(pose, far, 0.0, [1] * n, limits)
+
+    def go(steps):
+        seen = []
+        for _ in range(steps):
+            w.step(pose)
+            pose[:, 0] += 0.01 * w.command[:, 0]
+            seen.append((w.seen().copy(), w.command.copy()))
+        return [np.stack(x) for x in zip(*seen)]
+    go(300)
+    assert (w.command[:, 0] > 0.3).all()
+    who = np.arange(n) < 3
+    w.lose(who)
+    seen, command = go(300)
+    np.testing.assert_array_equal(seen[:, who], np.broadcast_to(np.r_[0, 0, 0, 0, 0, 1, 0.5, 1.0], seen[:, who].shape))
+    speed = np.linalg.norm(command[:, who], axis=2)
+    assert (np.diff(speed, axis=0) <= 1e-12).all() and (speed[80:] == 0).all() and speed[0].min() > 0.3 and (command[-1, ~who, 0] > 0.1).all()
+    w.give(pose, far, 0.0, [1] * n, limits)
+    go(300)
+    assert (w.command[:, 0] > 0.3).all()
