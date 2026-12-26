@@ -80,6 +80,7 @@ class TargetWalk:
         self.fault = {"kind": np.zeros(n, int), "at": np.full(n, np.inf), "push": z(2)}  # bad_reading()
         self.asked, self.arrived, self.restarts = None, np.zeros(n, bool), np.zeros(n, int)
         self.without = np.zeros(n, bool)  # no target: lose()
+        self.zeros = False  # its inputs then: target_law.nothing, for a policy whose export says target.law.none: zeros
 
     def lose(self, who=None):
         """The target is taken away, as GOLEM's walk_target.py does after a lost reading or when the robot strays: a way of 0, no speed
@@ -99,7 +100,8 @@ class TargetWalk:
         return np.linalg.norm(self.command, axis=1) >= ZERO
 
     def seen(self):
-        return L.inputs(self.way, self.limits)
+        seen = L.inputs(self.way, self.limits)
+        return np.where(self.without[:, None], L.nothing(self.n), seen) if self.zeros else seen
 
     def _here(self, pose):
         """The stance frame as the robot knows it: the last reading's place, the heading turned on by the IMU since."""

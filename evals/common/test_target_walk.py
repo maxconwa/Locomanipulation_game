@@ -197,3 +197,14 @@ def test_without_a_target_it_sees_none_and_stops_until_the_next():
     w.give(pose, far, 0.0, [1] * n, limits)
     go(300)
     assert (w.command[:, 0] > 0.3).all()
+
+
+def test_a_policy_with_plain_speeds_sees_zeros_without_a_target():
+    w = TargetWalk(ODOMETRY, 0.01, range(2), 5, **L.PICKED)
+    w.give(np.zeros((2, 3)), np.array([[[2.0, 0.0]]] * 2), 0.0, [1, 1], [[0.4, 1.0]] * 2)
+    w.step(np.zeros((2, 3)))
+    w.zeros = True
+    assert (w.seen()[:, 6:] == [0.4, 1.0]).all()  # with one: as ever
+    w.lose(np.array([True, False]))
+    w.step(np.zeros((2, 3)))
+    assert (w.seen()[0] == 0).all() and w.seen()[1, 5] != 0

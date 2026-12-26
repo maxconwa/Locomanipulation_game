@@ -57,6 +57,7 @@ def job(spec):
                                  carry={**C.CARRY, "episodes": a["carry_share"]} if a["carry"] else None, final=a["final"], reopen=tuple(a["reopen"]) if a["reopen"] else None)
     (sim.start if a["robots"] == "varied" else sim.reset)(np.random.default_rng(seed + e))
     R.reset_actors(sim)
+    walk.zeros = ((settings.get("target") or {}).get("law") or {}).get("none") == "zeros"
     if a["goals"]:
         g = T_load(a["goals"])
         sim.set_arm_goal(g["poses"][e], g["joints"][e])

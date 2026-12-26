@@ -80,6 +80,7 @@ def apply(cfg: dict, carry: bool = True, wide: float = 0.0, hand_goals=(0.0, 0.0
         cfg["target"]["odometry"]["slow"] = {**SLOW, "share": slow}
     if plain_speeds:
         cfg["target"]["plain"] = plain(plain_speeds)
+        cfg["target"]["law"]["none"] = "zeros"  # goes into the export: its inputs without a target are target_law.nothing. A loader that doesn't know it refuses it there
     if any(hand_goals):
         cfg["commands"]["arm_targets"]["more"] = {k: {**copy.deepcopy(HAND_GOALS[k]), "share": x} for k, x in zip(("postures", "near"), hand_goals)}
     cfg["waypoint"] = w = {**LEARN, **learn}

@@ -236,6 +236,8 @@ def test_a_lost_target_leaves_no_way_and_no_speed_until_the_next():
 def test_plain_speeds_and_targets_take_turns():
     cfg = waypoint.apply(config.load(100), lost=0.3, plain_speeds=0.3)["target"]
     assert "plain" not in CFG["target"]
+    law = waypoint.apply(config.load(100), plain_speeds=0.3)["target"]["law"]
+    assert law == {**target.L.PICKED, "none": "zeros"} and CFG["target"]["law"] == target.L.PICKED
     c, o = walk(6000, n=384, change={"losing": cfg["losing"], "plain": cfg["plain"]})
     P, G, S = o["plain"], o["without"], o["stand"]
     print(f"plain {100 * P.mean():.1f} % of the time ({100 * P[:300].mean():.1f} at first), without a target {100 * G.mean():.1f} %")
