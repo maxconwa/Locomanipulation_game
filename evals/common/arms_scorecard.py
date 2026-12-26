@@ -214,7 +214,7 @@ def rows(res: dict, ref: dict | None = None) -> list[Row]:
     out = _rows_of(res, ref, _standing(res))
     if "walk" in res:
         out += _rows_of(dict(res["walk"], reach_tol=res.get("reach_tol")), (ref or {}).get("walk"),
-                        "Goals while the legs walk (riding on the pelvis)", "walk.")
+                        "Goals while the legs walk (riding on the stance frame)", "walk.")
     if res.get("policy_std_mean") is not None:
         out.append(Row("Policy", "policy_std_mean", "Arms policy action std (exploration noise)",
                        num(res.get("policy_std_mean"))))

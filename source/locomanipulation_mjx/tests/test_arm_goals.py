@@ -40,6 +40,8 @@ def find_pool():
             pool = torch.load(path, map_location="cpu", weights_only=False)
             return path, pool, G.ArmGoals(CFG, pool, soft_limits(), np.zeros(15), 0.01, slots=N)
         except Exception:  # an LFS pointer, or another recipe's pool
+            if given:
+                raise
             continue
     return None
 

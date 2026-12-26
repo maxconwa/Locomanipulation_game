@@ -96,7 +96,7 @@ judges every targeted arm), all errors on the grasp frame (the pinch point, <arm
                  arrived_reach_tol; t_in_deploy_s to the first sample inside 15 mm / 0.1 rad (t_deploy_s: GoalJudge's
                  verdict, the first 0.5 s window inside). None: not within the goal's time (censored)
 
-Writes logs/evals/<run>/mujoco/arms/skill_replay_<N>[_<goals>][_<plant>].{json,md}: per (mode, residual) a per-goal
+Writes logs/evals/<run>/mujoco/arms/skill_replay_<N>[_<goals>][_<plant>][_drive][_full].{json,md}: per (mode, residual) a per-goal
 (synthetic) or per-phase (real skills) table over the episodes, and every episode's per-goal record. CPU only.
 """
 
@@ -649,7 +649,7 @@ def main():
     p.add_argument("--solve_margin", type=float, default=None,
                    help="rad: the solve range at the soft limits less this (default: the export's, module doc).")
     p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"],
-                   help="The MJCF's joint dynamics (robocasa, as GOLEM's sim) or the training plant's (isaac).")
+                   help="The MJCF's joint dynamics (robocasa, as GOLEM's sim) or training's armatures without joint friction (isaac).")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
     p.add_argument("--out")

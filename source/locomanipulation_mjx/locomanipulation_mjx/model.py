@@ -158,6 +158,8 @@ def training_spec(cfg: dict, colliders: str | None = None, soles: str = "mesh", 
             g.priority = 1  # the robot's friction, not the floor's (Isaac multiplies by the floor's 1.0)
     if not any(g.type == mujoco.mjtGeom.mjGEOM_PLANE for g in s.geoms):
         s.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05])
+    if soles not in ("mesh", "points"):
+        raise ValueError(f"unknown soles {soles!r}: mesh or points")
     if soles == "points":
         points_under_soles(s)
     s.option.timestep = cfg["sim"]["dt"]

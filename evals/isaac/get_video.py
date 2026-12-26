@@ -16,7 +16,7 @@ the feet HANG_LIFT off the ground, lowered onto its feet, the rope released; the
 (the velocity command's arrows: commanded and actual). Without --arms every arm joint is held at 0 rad, the rest pose.
 Arms active: a goal every GOAL_EVERY_S, drawn as the task draws them (the arm command's frame markers: the goal, and
 the wrist's current frame). Arms alone: LocoManip-ArmsOnly-v0, the pelvis pinned, goals only. Both:
-LocoManip-Marl-Paper-v0 (evals/isaac/env.py checks the two runs fit), and the program ends with a squat goal: standing
+the run's own two-agent task (evals/isaac/env.py checks the two runs fit), and the program ends with a squat goal: standing
 still, a goal from the goal curriculum's last level that needs the pelvis lowered by at least
 |--squat_offset| (m; past the standing arms' reach) held SQUAT_S. The screen says each goal's frame and when it needs the legs. The env is the main run's (the
 legs' when given), its overrides replayed, nominal motors, mean actions.

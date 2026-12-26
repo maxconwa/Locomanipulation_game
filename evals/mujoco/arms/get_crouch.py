@@ -27,7 +27,7 @@ Reported:
   - per drop: the pelvis height, what the goal needs (stance height - drop), the share reached (5 cm / 20 deg held
     1 s) and the wrists' end position error.
 
-Writes logs/evals/<run>/mujoco/arms/crouch_<N>[_with_<legs run>_<M>].{json,md}; the json keeps every goal's record
+Writes logs/evals/<run>/mujoco/arms/crouch_<N>[_with_<legs run>_<M>][_full][_ind].{json,md}; the json keeps every goal's record
 ("per_goal", robot-major, in the order given).
 """
 
@@ -309,10 +309,7 @@ def main():
     a = p.parse_args()
     if a.run:
         from evals.common import dispatch
-        code = 0
-        for _, ckpt in dispatch.select(runs.resolve(a.run), a.steps):
-            code |= score_one(a, str(ckpt))
-        return code
+        return dispatch.score_all(a.run, a.steps, lambda ckpt: score_one(a, ckpt))
     if not a.checkpoint:
         p.error("--checkpoint or --run")
     return score_one(a, os.path.abspath(a.checkpoint))

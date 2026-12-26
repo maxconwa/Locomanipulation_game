@@ -78,7 +78,7 @@ config or mirrored code changes. "The same (test)" names the test that runs main
 | D1 | Contact solver: PhysX's TGS against MuJoCo's Newton, 4 steps per 10 ms. MuJoCo's contacts are softer | Isaac's motor targets replayed: left ankle pitch speed 1.24 rad/s walking in Isaac, 1.35 here; foot force, 99 %: 793 N and 805 N. Isaac's policy, same nominal plant: cos 0.946 in Isaac, 0.910 here (before the speed cap, gripper masses and stick-slip) |
 | D2 | Feet on the floor: six points per sole; static or dynamic friction by a rule from memory | never compared with PhysX. By that rule the right coefficient 79 % of the time |
 | D3 | The joint speed cut has no reaction on the other joints | ankles cut in 0.08 % of steps while walking |
-| D4 | Self-contact | 4,096 random poses with the full colliders, one 10 ms step from rest: same verdict (self-contact or none) in 99.3 %; a self-contact in 7.3 % of poses in PhysX, 7.9 % in MuJoCo; of the touching pairs 650 are seen by both, 156 only by MuJoCo, 45 only by PhysX. Most frequent miss: foot on foot, 32 of 140, mostly overlaps under 10 mm. The foot hulls have the same extents; why PhysX reports no force there is not known. The reward counts contacts over 0.1 N, so the port penalises slightly more of them. Forces in MuJoCo are larger (median 918 N against 107) |
+| D4 | Self-contact (`scripts/record_contacts.py` in Isaac, then `scripts/compare_contacts.py`) | 4,096 random poses with the full colliders, one 10 ms step from rest: same verdict (self-contact or none) in 99.3 %; a self-contact in 7.3 % of poses in PhysX, 7.9 % in MuJoCo; of the touching pairs 650 are seen by both, 156 only by MuJoCo, 45 only by PhysX. Most frequent miss: foot on foot, 32 of 140, mostly overlaps under 10 mm. The foot hulls have the same extents; why PhysX reports no force there is not known. The reward counts contacts over 0.1 N, so the port penalises slightly more of them. Forces in MuJoCo are larger (median 918 N against 107) |
 | D5 | Contact forces read by the rewards include friction, Isaac's are normal only | foot-force and self-contact terms; not measured |
 | D6 | Hip-roll spring torque clipped at 200 N m | sprung envs only; not measured |
 | D7 | Random numbers | same distributions, other robots, goals and start weights |
@@ -88,6 +88,9 @@ config or mirrored code changes. "The same (test)" names the test that runs main
 | D11 | A non-finite state ends the env as a fall in the port; Isaac's training stops with an error | none seen so far in the port |
 | D12 | Fingers are one body with the wrist here, so a hand's fingers can't touch each other or their own wrist pitch link | grippers are held open; not measured |
 | D13 | Joint velocity the policy reads. At a 10 ms step PhysX's own number is not the joint's movement: 0.6-0.9 rad/s rms apart at a walking robot's ankles, 0.35 at the knees, up to 0.13 on average. MuJoCo's own differs too (0.3-0.6 rad/s rms at the ankles, 0.2 at the knees: an instant against a 10 ms mean) but not on average; the real robot's less (ankles 0.07-0.22 after a constant delay, no offset) | closed 2026-12-23: Isaac's policy reads the movement too (`joint_vel_from_motion`), below. The two runs above were trained before it. The rewards, the critic, the e-stop monitor and the motors' damping still read PhysX's |
+| D14 | A new episode's first arm goal has age 0 at its first observation, in Isaac 0.01 s | 1 step |
+| D15 | Friction between two links: the larger coefficient, in Isaac the two multiplied | self-contacts only; not measured |
+| D16 | The gripper's hinges are locked, in Isaac held by stiff drives (100 N m/rad); the head camera, IMU, lidar and logo are massless, in Isaac 0.01 kg each | 0.04 kg; not measured |
 
 **D13, before and after.** The 400 shared cases in Isaac on flat ground, learned arm correction on; walking marks from the walking cases.
 
@@ -105,6 +108,15 @@ config or mirrored code changes. "The same (test)" names the test that runs main
 "After" is with the targets' torque bound reading the movement too, as lmg_deploy's does. The two policies trained in Isaac: no clear change (95 % ranges over robots include zero; Isaac 105,600 speed error +0.002 m/s, 0.000 to 0.005). Hands: no clear change. One run per policy.
 Open: the torque bound reads neither the 20 Hz velocity low-pass (hips, knees, torso) nor the hip rolls' rotors, as the controller's does: the targets differ by more than 0.002 rad in 0.001 % of leg joint-steps (as before the fix), all hip roll and knee, by up to 0.15 rad.
 So the error explains most of the lost direction, not the falls: the same error added in MuJoCo brings back most of the JAX policy's loss of direction, but about a third of its speed error and no clear rise in falls.
+
+**D2, the stick-slip friction (`--friction stickslip`).** Each foot has the static coefficient until its contacts reach the friction limit, then the dynamic one until they no longer do. The verdict comes from the last MuJoCo step,
+so a foot that starts to slide has one step of the static coefficient. That PhysX does the same is from memory; no Isaac recording has two different coefficients. By that rule, over loaded feet whose coefficients differ and with the
+port's 50k walking policy (48 robots, CPU): the right coefficient 79 % of the time, too strong 5 %, too weak 16 %; with the static one always, right 60 % and too strong 40 %. A sliding block of 34 kg shoved at 0.5-1 m/s
+(CPU, `tests/test_friction.py`), friction from its stopping distance over the dynamic coefficient: already sliding 1.00-1.02 with `inner=4`, 1.02-1.11 with `inner=1`; holding when shoved 1.09-1.16 and 1.5-1.9. Links other than the feet keep the static coefficient.
+
+**D3, the joint speed cut.** Computed: 40 N m held on one ankle in free flight for 0.1 s turns the shin at 3.6 rad/s, with an impulse that keeps the momentum at 0.5; 100 N m on a knee, the thigh at 19.6 against 4.7.
+
+**D8, waiting for an arm goal.** A new episode waits on the rest pose without a goal, as main's envs do while the gantry holds them. An env whose timer ran out keeps its old goal, is still paid for tracking it, and the goal is judged once, when its time ends.
 
 **Known gap in both:** hand goals that make a hand touch the body are not skipped (about 3 % of standing goals, 8 % with the low ones). Max wants them skipped in training; that comes with the next run.
 

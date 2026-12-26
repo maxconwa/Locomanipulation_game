@@ -6,7 +6,7 @@ export.yaml over it):
 
     policy step       control_dt; actions -> joint targets; MuJoCo steps of 2 ms with PD torques recomputed each
                       step; then the commands and the actors' observations (with the training noise) for the next step
-    legs action       target = default_joint_pos + leg_action_scales a, inside the URDF limits less target_margin and
+    legs action       target = default_joint_pos + leg_action_scales a, inside the joint limits plus target_margin and
                       the run's target_limits, then inside the targets whose PD torque at the measured state stays
                       within torque_headroom of the effort limit
     arms action       mdp.IKPostureArmAction: the trajectory to the arm command's joint solution, the gravity offset,
@@ -17,15 +17,14 @@ export.yaml over it):
     PD                tau = kp (target - q) - kd qd, clipped to the effort limit (kp, kd from the export)
     velocity command  vel_cmd through the run's command_filter_tau low-pass; the gait clock stands under zero_cmd_eps
     arm command       mdp.ArmTargetsCommand for one robot: a wrist pose per arm in the pelvis frame, set by
-                      set_arm_goal (riding on the stance frame, the pelvis at stance_height over the floor, or fixed
-                      in the world while the velocity command is still)
+                      set_arm_goal (riding on the stance frame, the pelvis at stance_height over the floor)
                       or clear_arm_goal (each wrist's rest pose), with its joint solution re-solved every step
     observations      each actor's terms in the export's order (legs_obs_terms, arms_obs_terms): the torso IMU with
                       its gyro low-pass sampled at every MuJoCo step, the gait phase's sin and cos, the agent's own
                       reward-share lambda (set_reward_share)
 
-Joint limits for the target bounds are the URDF's (as Isaac imported them, and as GOLEM's safety layer clips); the
-MJCF's own ranges act as the physical stops.
+Joint limits, for the target bounds and as the physical stops: the measured ones (assets/h1_2_joint_limits.yaml), written
+over the MJCF's ranges. With measured_limits=False: the URDF's and the MJCF's own.
 """
 
 from __future__ import annotations
@@ -217,10 +216,10 @@ class GyroLowpass:
         return self._x[0].copy()
 
 
+DRIVE_LINK_ARMATURE = 0.01  # kg m^2: a drive joint's link's own armature (GOLEM h12_drive.LINK_ARMATURE)
 # The robot's motor drivers report the velocity of these joints through a 2nd-order Butterworth low-pass at this cutoff
 # (~12 ms late; the ankles and arms unfiltered): the training env's JOINT_VEL_LOWPASS_HZ / _JOINTS
 # (locomanip_marl_env_cfg.py), which an export records as joint_vel_lowpass. stress_mujoco's hw condition applies it.
-DRIVE_LINK_ARMATURE = 0.01  # kg m^2: a drive joint's link's own armature (GOLEM h12_drive.LINK_ARMATURE)
 ROBOT_JOINT_VEL_LOWPASS = {
     "cutoff_hz": HD.load_velocity_lowpass_hz(),
     "joints": [".*_hip_(yaw|pitch|roll)_joint", ".*_knee_joint", "torso_joint"],
@@ -359,7 +358,8 @@ class MarlMujoco:
         if (self.act_id < 0).any():
             raise RuntimeError("MJCF lacks a motor for some joint")
         if physics == "isaac":
-            # the training plant's joint dynamics: no passive damping or friction, per-joint armatures from h1_2_dynamics.py
+            # training's per-joint armatures (h1_2_dynamics.py), without damping or friction: training draws joint friction
+            # since 2026-12-16, this plant has none
             armatures = HD.load_armatures() if measured_dynamics else {}
             for n in ALL_NAMES:
                 a = m.jnt_dofadr[jid[n]]
@@ -389,7 +389,7 @@ class MarlMujoco:
                 a = self.act_id[i]  # the spring's torque reaches the link unclamped (the clamp is on the rotor's PD)
                 m.actuator_ctrlrange[a] = m.actuator_forcerange[a] = (-1e4, 1e4)
                 m.jnt_actfrcrange[m.actuator_trnid[a, 0]] = (-1e4, 1e4)
-            # the joint targets reach the motors this many physics steps late (a delay line, as GOLEM's sim's)
+            # the joint targets reach the motors this many physics steps late (a delay line; GOLEM's sim draws its length per reset)
             self.drive_delay = int(round(float(drive.get("delay_ms", 0.0)) / 1000 / m.opt.timestep))
         # obs_delay_ms: every joint's q and dq reading (the controllers' and the observations', not the motors' own PD)
         # this late, sampled every physics substep: the latency the robot's stack adds between a /lowstate sample and the
@@ -830,8 +830,8 @@ class MarlMujoco:
         return self._drive_line[0]
 
     def _bounded(self, target: np.ndarray, idx: np.ndarray) -> np.ndarray:
-        """The joints' targets inside the position bounds, then inside the torque bound: the deploy's, the nominal
-        gains on the measured state."""
+        """The joints' targets inside the position bounds, then inside the torque bound: the nominal gains on the measured
+        angles and the links' true velocity (lmg_deploy's and Isaac's: on the reported velocity)."""
         target = np.clip(target, self.lower[idx], self.upper[idx])
         q, qd = self.measured_q()[idx], self.d.qvel[self.vadr][idx]
         h = self.torque_headroom * self.effort[idx]

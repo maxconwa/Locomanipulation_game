@@ -118,9 +118,7 @@ def reset_from(n: int) -> dict:
 a, b = reset_from(5), reset_from(40)
 for key in a:
     diff = float((a[key] - b[key]).abs().max())
-    # the link poses are world positions (env origins tens of m out): float32 resolution there
-    tol = 1e-4 if key == "link poses" else TOL
-    check(f"first step's {key} independent of the history", diff <= tol, f"max diff {diff:.2e}")
+    check(f"first step's {key} independent of the history", diff <= TOL, f"max diff {diff:.2e}")
 
 print(f"{'FAIL' if failed else 'PASS'}: {len(failed)} failed" + (f" ({', '.join(failed)})" if failed else ""),
       flush=True)

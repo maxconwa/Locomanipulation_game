@@ -19,7 +19,7 @@ linear and angular velocity error against the command the policy sees, and the f
 
 The arms: without --arms_checkpoint every arm joint is held at 0 rad, the rest pose (the arm action's hold_zero: no
 base controller, no residual), and there are no arm goals. With one (`same`: this checkpoint's own arms), the env is
-LocoManip-Marl-Paper-v0 and the arms policy runs the task's own goals on their own timer while the legs are scored;
+the run's own task (LocoManip-Marl-Paper-v0 for a run that trained one side only) and the arms policy runs the task's own goals on their own timer while the legs are scored;
 the scorecard adds a "Coupled" section (the wrists' errors during the program). See evals/isaac/env.py for what must
 match between the two runs.
 
@@ -30,7 +30,8 @@ Setup: no pushes, nominal starts (no pre-pose), the run's domain randomization w
 --reward_share v: both reward-share lambdas pinned at v (commands.reward_share's ranges (v, v)), or L/A: lambda_legs
 L, lambda_arms A (file suffix _share<L>-<A>); stamped into the conditions and the file name.
 
-Writes logs/evals/<run>/isaac/legs/scorecard_<N>[_traincmd][_sampled][_with_<arms run>_<M>][_share<v>].{json,md} (or
+Writes logs/evals/<run>/isaac/legs/scorecard_<N>[_traincmd][_sampled][_with_<arms run>_<M>][_share<v>]
+[_colliders_<v>].{json,md} (or
 --out).
 """
 
