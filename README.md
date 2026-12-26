@@ -172,8 +172,15 @@ pip install -e source/locomanipulation_game
 python scripts/list_envs.py               # ours: the six ids that start with LocoManip-
 ```
 
-The MuJoCo evaluations and the deploy gate's CPU checks run in a second python with mujoco, torch, numpy, scipy,
-pyyaml, matplotlib and tensorboard. The gate's GOLEM run needs GOLEM (`~/GOLEM`) and its ros container (docker).
+The MuJoCo evaluations and the deploy gate's CPU checks run in a second python with mujoco 3.17.0, torch, numpy, scipy,
+pyyaml, matplotlib and tensorboard. The version is part of the tests (`evals/mujoco/version.py`: GOLEM's simulator's; any
+other is refused). Where a python has the rest but another mujoco, a small environment over it does:
+
+```bash
+python -m venv --system-site-packages <folder> && <folder>/bin/pip install --no-deps mujoco==3.17.0
+CPU_PY=<folder>/bin/python bash evals/policy_tests/run.sh ...      # and <folder>/bin/python -m evals....
+```
+The gate's GOLEM run needs GOLEM (`~/GOLEM`) and its ros container (docker).
 
 ## Train, score, export
 

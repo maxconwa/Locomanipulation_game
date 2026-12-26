@@ -26,7 +26,7 @@ ISAAC_PY=${ISAAC_PY:-$CONDA/envs/env_isaaclab/bin/python}
 WORKERS=${WORKERS:-4}
 CORRECTIONS=${CORRECTIONS:-on off}
 export CL_ASSETS_DIR=${CL_ASSETS_DIR:-$PWD/third_party/CL_Assets}
-export PYTHONPATH=$PWD/source/locomanipulation_game OMP_NUM_THREADS=1
+export PYTHONPATH=$PWD/source/locomanipulation_game${PYTHONPATH:+:$PYTHONPATH} OMP_NUM_THREADS=1
 mkdir -p "$OUT"
 FAILED=0
 

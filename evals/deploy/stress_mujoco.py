@@ -742,7 +742,7 @@ def main():
                     **estop_cell(rs),
                 }
     out.mkdir(parents=True, exist_ok=True)
-    json.dump({"label": args.label, "export": os.path.abspath(args.export), "seeds": args.seeds,
+    json.dump({"label": args.label, "mujoco": mujoco.__version__, "export": os.path.abspath(args.export), "seeds": args.seeds,
                "seconds": args.seconds, "drive": args.drive, "colliders": args.colliders, "estop_limits": ESTOP_LIMITS,
                "safety_config": safety["config"], "golem": str(_SAFETY["golem"]),
                "estop_velocity_limits": dict(zip(ALL_NAMES, safety["velocity"].tolist())),
