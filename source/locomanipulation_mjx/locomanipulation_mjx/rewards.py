@@ -152,7 +152,7 @@ def cycle_memory(dims):
 
 @term
 def is_alive(s, L):
-    # its termination manager's: the caller passes the terminated flag through `alive` (total below)
+    # its termination manager's: the caller sets it to 0 for the envs that have just fallen (below)
     return jp.ones(s.q.shape[0], s.q.dtype)
 
 

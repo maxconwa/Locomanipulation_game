@@ -376,8 +376,8 @@ writer.close()
 wall, x = time.time() - started, np.array(times[2:] or times)
 result = (f"| | |\n|---|---|\n| env steps per env | {at} of {steps} |\n| envs | {a.envs} |\n| wall time, all of it | {wall / 3600:.2f} h |\n"
           f"| of it until the third iteration (start, compilation) | {compiled:.0f} s |\n| ms per env step, simulating and acting, median | {np.median(x[:, 0]):.1f} |\n"
-          f"| ms per env step, learning, median | {np.median(x[:, 1]):.1f} |\n| ms per env step over the whole run | {1e3 * wall / at:.1f} |\n"
-          f"| env steps per second, all envs, over the whole run | {at * a.envs / wall:,.0f} |\n| GPU memory in use on the card, peak seen | {memory_mb} MB |\n"
+          f"| ms per env step, learning, median | {np.median(x[:, 1]):.1f} |\n| ms per env step over the whole run | {1e3 * wall / (at - start):.1f} |\n"
+          f"| env steps per second, all envs, over the whole run | {(at - start) * a.envs / wall:,.0f} |\n| GPU memory in use on the card, peak seen | {memory_mb} MB |\n"
           f"| warm start over | {'yes' if log['enabled'] else 'no'} |\n| goal level at the end | {int(log['level'])} |\n| most constraint rows in one robot, every MuJoCo step counted | {rows_most} of {env.njmax} |\n")
 if over:
     result += f"\nStopped early: {over}.\n"

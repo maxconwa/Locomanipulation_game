@@ -7,6 +7,12 @@ arm. Each agent gets a share of the other's task reward, with a weight (lambda) 
 level of collaboration can be commanded at deployment. Policies deploy to the real robot through GOLEM's `lmg_deploy`
 package.
 
+## In MuJoCo Warp and JAX
+
+`source/locomanipulation_mjx/` trains the same task without Isaac. It reads this task's configuration from a snapshot, so
+after a change to the task's code or config its `tests/test_drift.py` fails until the port has been brought in step
+(`source/locomanipulation_mjx/README.md`; what differs: `docs/isaac_jax_parity.md`).
+
 ## The task
 
 `LocoManip-Marl-Paper-v0` (`tasks/locomanip_marl/locomanip_marl_env_cfg.py`) is the paper's task and the default of
@@ -172,8 +178,16 @@ pip install -e source/locomanipulation_game
 python scripts/list_envs.py               # ours: the six ids that start with LocoManip-
 ```
 
-The MuJoCo evaluations and the deploy gate's CPU checks run in a second python with mujoco, torch, numpy, scipy,
-pyyaml, matplotlib and tensorboard. The gate's GOLEM run needs GOLEM (`~/GOLEM`) and its ros container (docker).
+The MuJoCo evaluations and the deploy gate's CPU checks run in a second python with mujoco 3.17.0, torch, numpy, scipy,
+pyyaml, matplotlib and tensorboard. The version is part of the tests (`evals/mujoco/version.py`: GOLEM's simulator's; any
+other is refused). Where a python has the rest but another mujoco, a small environment over it does:
+
+```bash
+python -m venv --system-site-packages <folder> && <folder>/bin/pip install --no-deps mujoco==3.17.0
+CPU_PY=<folder>/bin/python bash evals/policy_tests/run.sh ...      # and <folder>/bin/python -m evals....
+<folder>/bin/python -m evals.deploy.gate --checkpoint <run>/checkpoints/agent_<N>.pt   # the gate too: another mujoco stops it
+```
+The gate's GOLEM run needs GOLEM (`~/GOLEM`) and its ros container (docker).
 
 ## Train, score, export
 

@@ -166,7 +166,7 @@ def compute(cmds: np.ndarray, kinds: np.ndarray, rec: dict, fell_at: np.ndarray,
             estop: np.ndarray | None = None, command_tau: float = COMMAND_TAU) -> dict:
     """Score a recording. cmds (N, T, 3) and kinds (N, T) from program() or sampled_program(); rec: (N, T, ...)
     arrays "vel" (3), "q" (12), "rp" (2), and optionally "foot_z" (2) and "contact" (2, bool); fell_at (N,): the step
-    of each env's first fall (T: none); estop (N, T) bool or None. dt: the policy step; gait_period: the run's stride
+    of each env's first fall (T: none); estop (N, T) bool or None (not measured). dt: the policy step; gait_period: the run's stride
     (the averaging window); command_tau: the env's command low-pass (s; 0: none), for the error against the command
     the policy sees."""
     N, T = cmds.shape[:2]
@@ -183,7 +183,7 @@ def compute(cmds: np.ndarray, kinds: np.ndarray, rec: dict, fell_at: np.ndarray,
                  vel=to_100hz(rec["vel"][e, :end], dt, False, n, dt),
                  q=to_100hz(rec["q"][e, :end], dt, False, n, dt),
                  rp=to_100hz(rp_all[e, :end], dt, False, n, dt),
-                 estop=to_100hz(estop[e, :end], dt, True, n, dt) if estop is not None else np.zeros(n, bool))
+                 estop=to_100hz(estop[e, :end], dt, True, n, dt) if estop is not None else np.full(n, np.nan))
         if has_feet:
             s["foot_z"] = to_100hz(rec["foot_z"][e, :end], dt, False, n, dt)
             s["contact"] = to_100hz(rec["contact"][e, :end].astype(bool), dt, True, n, dt)
@@ -280,10 +280,12 @@ def rows(res: dict) -> list[Row]:
             Row(sec, "air_lift_median_cm", "Peak lift per air phase, median (cm)", num(f.get("air_lift_median_cm")), digits=1),
             Row(sec, "air_lift_p90_cm", "Peak lift per air phase, p90 (cm)", num(f.get("air_lift_p90_cm")), digits=1)]
     sec = "Posture and safety"
+    mujoco = res.get("backend") == "mujoco"  # no e-stop model there; results up to 12-24 store 0 for it
     out += [Row(sec, "roll_sd_deg", "Torso roll sd while stepping (deg)", num(b.get("roll_sd_deg")), ref["roll_sd_deg"], digits=2),
             Row(sec, "pitch_sd_deg", "Torso pitch sd while stepping (deg)", num(b.get("pitch_sd_deg")), ref["pitch_sd_deg"], digits=2),
             Row(sec, "falls_per_min", "Falls per env-minute", num(res.get("falls_per_min"))),
-            Row(sec, "estop_share", "GOLEM e-stop trips, share of steps", num(res.get("estop_share")), digits=4),
+            Row(sec, "estop_share", "GOLEM e-stop trips, share of steps" + (" (not measured in MuJoCo)" if mujoco else ""),
+                num(None if mujoco else res.get("estop_share")), digits=4),
             Row(sec, "commanded_not_stepping_share", "Commanded but not stepping, share",
                 num(res.get("commanded_not_stepping_share"))),
             Row(sec, "small_not_stepping_share", "Small commands not stepped, share",

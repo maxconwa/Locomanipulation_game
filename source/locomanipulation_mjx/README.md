@@ -1,6 +1,6 @@
 # locomanipulation_mjx
 
-`LocoManip-Marl-Paper-v0` on MuJoCo Warp and JAX: an optional package, in progress. The Isaac Lab task is the
+`LocoManip-Marl-Paper-v0` on MuJoCo Warp and JAX: an optional package. The Isaac Lab task is the
 reference; this package reads its values and Isaac-free modules rather than copying them.
 
 **Start with `handover/HANDOVER.md`** (for Max: `handover/REPORT.md`): what works, what does not yet, and what to do next.
@@ -15,13 +15,13 @@ reference; this package reads its values and Isaac-free modules rather than copy
 - `ppo.py`, `scripts/train.py`: the learner, and training: `python source/locomanipulation_mjx/scripts/train.py --name <name>
   --pool <run>/arm_goal_pool.pt`. The run folder and checkpoints are in main's format, for the MuJoCo evals and the export.
 - `env.py`, `contacts.py`: the whole step, compiled over all envs; the contact forces. `bench/env_speed.py` times it.
-  `tests/gpu_contacts.py` (run by hand, on the GPU) checks the forces against C MuJoCo's; the pelvis on the ground isn't
-  covered yet.
+  `tests/gpu_contacts.py` (run by hand, on the GPU) checks the forces against C MuJoCo's; the pelvis on the ground was
+  checked once, with `handover/diagnostics/pelvis_on_floor.py` as of 966770c.
 - `bodies.py`, `randomize.py`, `resets.py`: the links' poses and velocities in Isaac's conventions; the per-env masses,
   payloads and friction; the starts, the gantry and the hands' pushes.
 - `observations.py`, `sensors.py`, `safety.py`: the observation groups, the IMU and encoder models, falls and e-stops.
-- `kinematics.py`, `arm_action.py`, `arm_goals.py`: the arms' kinematics and solver; their base controller and residual; the wrist goals, drawn from main's pool file (tests need one:
-  `LMG_GOAL_POOL=<run>/arm_goal_pool.pt`, else they skip).
+- `kinematics.py`, `arm_action.py`, `arm_goals.py`: the arms' kinematics and solver; their base controller and residual; the wrist goals, drawn from main's pool file (the tests take
+  `LMG_GOAL_POOL=<run>/arm_goal_pool.pt`, else a run's under `logs/` or `paper_results/`; with none they skip).
 - `velocity.py`, `actuation.py`: the legs' velocity command with its curriculum; targets, delay, motors, hip-roll drive.
 - `rewards.py`: the 84 reward terms (46 legs, 38 arms), with their parameters from the config snapshot.
 - `tests/`: `python -m pytest source/locomanipulation_mjx/tests`, on the CPU, no simulator needed. `test_rewards.py` runs

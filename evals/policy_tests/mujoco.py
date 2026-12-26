@@ -260,7 +260,8 @@ def main() -> int:
     from evals.common import conditions
     np.savez_compressed(a.out, **rec, fell=np.array([g[2] for g in got]), case=np.array(which), mass=np.array([g[3] for g in got]),
                         cases=K.digest(c), simulator="mujoco", policy=str(a.export), correction=a.correction,
-                        colliders=a.colliders, shapes=got[0][4], commit=str(conditions.commit()), sees_distance=got[0][5])
+                        colliders=a.colliders, shapes=got[0][4], commit=str(conditions.commit()), mujoco=mujoco.__version__,
+                        sees_distance=got[0][5])
     print(f"[policy tests] {len(which)} cases, {sum(g[2] >= 0 for g in got)} falls -> {a.out}")
     return 0
 

@@ -128,7 +128,7 @@ def test_draws():
 POOL = Path(os.environ.get("LMG_GOAL_POOL", "none"))
 
 
-@pytest.mark.skipif(not POOL.is_file(), reason="needs a goal pool (LMG_GOAL_POOL)")
+@pytest.mark.skipif("LMG_GOAL_POOL" not in os.environ, reason="needs a goal pool (LMG_GOAL_POOL)")
 def test_env():
     """Without a gap between the coefficients the option changes nothing, bit for bit; with one, only the feet that slip get the
     dynamic one, from the next step on; the default carries nothing new."""

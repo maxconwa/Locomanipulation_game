@@ -1,6 +1,6 @@
 """MuJoCo Warp's contact forces, as contacts.py reads them, against C MuJoCo's on the same states. Not part of the
-default tests: python source/locomanipulation_mjx/tests/gpu_contacts.py [elliptic]"""
-import sys
+default tests: python source/locomanipulation_mjx/tests/gpu_contacts.py
+The model is training's: sole points, the elliptic cone, impratio 20."""
 
 import jax
 import jax.numpy as jp
@@ -13,9 +13,9 @@ from locomanipulation_mjx import config, contacts, model
 from locomanipulation_mjx.env import FEET
 
 cfg, N = config.load(100), 64
-m = model.training_spec(cfg).compile()
+m = model.training_spec(cfg, soles="points").compile()
 m.opt.iterations, m.opt.ls_iterations = 50, 50
-m.opt.cone, m.opt.impratio = mujoco.mjtCone.mjCONE_ELLIPTIC if "elliptic" in sys.argv else mujoco.mjtCone.mjCONE_PYRAMIDAL, 20.0 if "elliptic" in sys.argv else 1.0
+m.opt.cone, m.opt.impratio = mujoco.mjtCone.mjCONE_ELLIPTIC, 20.0
 links = [model.mjcf_name(x) for x in cfg["rewards"]["legs"]["self_collision"]["params"]["filter_link_names"]]
 pairs = [(a, b) for i, a in enumerate(links) for b in links[i + 1:]]
 read, rng, d = contacts.Contacts(m, links, pairs, FEET), np.random.default_rng(0), mujoco.MjData(m)

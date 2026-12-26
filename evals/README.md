@@ -8,10 +8,11 @@ numpy, scipy, pyyaml, matplotlib and tensorboard; the gate's GOLEM run needs doc
 ```
 evals/
   common/    no simulator: the metric code, the scorecard format, the command programs, run discovery, plots
-  isaac/     get_video.py, env.py; legs/ and arms/: get_scorecard.py, get_plot.py
-  mujoco/    get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py (arms/ also get_crouch.py,
-             get_skill_replay.py); sim.py (the
-             policy loop in MuJoCo); almi.py (the ALMI baseline's legs in the same scorecards)
+  isaac/     get_video.py, env.py, check_reset_state.py; legs/ and arms/: get_scorecard.py, get_plot.py
+  mujoco/    get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py (legs/ also get_steps.py, the short
+             moves; arms/ also get_crouch.py, get_skill_replay.py, skills_acceptance.py); sim.py (the policy loop
+             in MuJoCo), colliders.py, drive.py (the hip rolls' drive; its fits: drive_fit/); almi.py (the ALMI
+             baseline's legs in the same scorecards)
   deploy/    gate.py + gate.yaml; golem/ (the run in GOLEM's sim); parity.py, stress_mujoco.py,
              test_sportmode_metrics.py
   policy_tests/  run.sh: the tests after every training, the same cases and marks in Isaac and MuJoCo
@@ -43,12 +44,13 @@ and rope release replayed in Isaac (whose robot is one of training's draws, MuJo
 
 ## Tasks
 
-Three two-agent tasks, one observation layout (`source/.../tasks/locomanip_marl/`): `LocoManip-Marl-Paper-v0` (both agents, the
+The paper's three two-agent tasks, one observation layout (`source/.../tasks/locomanip_marl/`): `LocoManip-Marl-Paper-v0` (both agents, the
 pelvis free), `LocoManip-LegsOnly-v0` (no arm goals, the arms at rest) and `LocoManip-ArmsOnly-v0` (the pelvis
-pinned, the legs held). An eval rebuilds the env its run trained in; whenever both bodies' policies run, the env is
-`LocoManip-Marl-Paper-v0`, and an arms eval without a legs policy runs in `LocoManip-ArmsOnly-v0`.
+pinned, the legs held). `LocoManip-Marl-Skills-v0` and `LocoManip-Marl-Skills2-v0` are variants of the first. An eval
+rebuilds the env its run trained in, also when both bodies' policies run (`LocoManip-Marl-Paper-v0` for a run that trained
+one side only); an arms eval without a legs policy runs in `LocoManip-ArmsOnly-v0`.
 
-`LocoManip-WholeBody-v0` is the monolithic baseline, one agent for all 26 joints: the MuJoCo evals take its checkpoint
+`LocoManip-WholeBody-v0` is the monolithic baseline, one agent for all 27 joints: the MuJoCo evals take its checkpoint
 as both the legs' and the arms' (`evals.paper.run` with `--lambdas 0`).
 
 What "the env its run trained in" is: an Isaac eval builds the run's task (`<run>/params/task.txt`, which must still
@@ -124,7 +126,8 @@ scores it again.
   8 commands = 1000 commands; the arms 125 robots x 8 goals = 1000 goals per phase) and stamped into every json; plots join only points
   taken under the same ones.
 - **Isaac vs MuJoCo**: the same programs and metric code; MuJoCo runs the export with the deploy's settings
-  (`--plant isaac` training's joint dynamics, `robocasa` GOLEM's sim's), with the same `--training_commands` and
+  (`--plant isaac`, the default: training's armatures, without the joint friction training has drawn since 2026-12-16;
+  `robocasa`: GOLEM's sim's joint dynamics, the measured friction included), with the same `--training_commands` and
   `--reward_share`, and the arms' standing phase at level 10.
 
 A new metric: compute it in `common/legs_metrics.py` / `arms_scorecard.py`, add its `Row` in the scorecard's
@@ -258,7 +261,8 @@ The paper's evals (`evals/paper/run.py`) use `old`. Checks: `evals/common/test_c
 In the MuJoCo scorecards and the crouch test no two seeds share commands, robots or goals (`independent`, since 2026-12-23;
 in the conditions and the file name, `_ind`). Before, robot e was drawn from seed + e, so of 125 robots the seeds 7 and 8
 shared 124: their agreement says little. `--seeding offset` reproduces those results; the paper's evals use it. An error bar
-counts independent robots, not goals or seeds. `get_skill_replay` still draws robot e from seed + e.
+counts independent robots, not goals or seeds. `get_skill_replay` and `get_steps` still draw robot e from seed + e: take
+seeds 1000 apart.
 Code and checks: `evals/common/seeding.py`, `test_seeding.py`.
 
 ## The hip-roll drive model (`--drive on`)
@@ -268,7 +272,7 @@ the MuJoCo evals take the same model with `--drive on` (default `off`: rigid joi
 `mujoco/drive.py` (fit and parameters in `mujoco/drive20.json`): each hip roll a rotor (J 0.08) carrying the motor's
 PD, a gear spring (k 2000) and damper (c 10; isaac plant 16) to the link, the encoder on the rotor (what the policy
 and the PD read), 10 rotor substeps per physics step, the spring's torque unclamped (the clamp is on the rotor's PD);
-and every joint target 4 ms late. The real robot's hip roll follows its 20 Hz targets ~10x more than a rigid joint
+and every joint target 4 ms late (GOLEM's sim has drawn 4 to 16 ms per reset since 2026-12-18, and 4 ms more for the arms). The real robot's hip roll follows its 20 Hz targets ~10x more than a rigid joint
 (the ring Coop150k showed on the robot and never in the rigid sim). It matches 4090 LMG's reference subclass exactly
 (the same episode step by step, and its Skills200k 105,600 coast numbers).
 

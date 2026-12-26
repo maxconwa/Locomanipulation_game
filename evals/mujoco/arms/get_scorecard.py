@@ -37,8 +37,8 @@ fall), whether the robot fell during it, and the pelvis height over it (mean, lo
 CPU only.
 
 Writes logs/evals/<run>/mujoco/arms/scorecard_<N><conditions>.{json,md}, and the reference
-scorecard_ik_only<conditions>.{json,md}; <conditions> is [_robocasa][_with_<legs run>_<M>[_level<k>]][_share<v>|
-_share<L>-<A>] (_level only when not 10).
+scorecard_ik_only<conditions>.{json,md}; <conditions> is [_robocasa][_with_<legs run>_<M>[_level<k>]][_stands][_share<v>|
+_share<L>-<A>][_drive][_obs<v>ms][_full][_ind] (_level only when not 10).
 """
 
 from __future__ import annotations
@@ -246,7 +246,7 @@ def main():
     p.add_argument("--goals", type=int, default=D["goals"], help="Arm goals per robot (and per phase).")
     p.add_argument("--seed", type=int, default=D["seed"])
     p.add_argument("--level", type=int, default=LEVEL,
-                   help="Coupled: the goal curriculum's level the standing goals' height offsets are drawn at.")
+                   help="Coupled: the goal curriculum's level the goals (standing and walking) are drawn at.")
     p.add_argument("--plant", default=D["plant"], choices=["isaac", "robocasa"])
     C.add_drive_argument(p)
     C.add_obs_delay_argument(p)
@@ -264,17 +264,15 @@ def main():
     a = p.parse_args()
     if a.run:
         from evals.common import dispatch
-        ckpts = dispatch.select(runs.resolve(a.run), a.steps)
         code = 0
-        if not a.ik_only and ckpts:
+        if not a.ik_only:
             # the reference first, under the same conditions: one for the run pinned or with another run's legs, one
             # per step with the run's own legs (each step has its own)
             ref = argparse.Namespace(**{**vars(a), "ik_only": True, "out": None})
-            for _, ckpt in (ckpts if a.legs_checkpoint == "same" else ckpts[-1:]):
-                code |= score_one(ref, str(ckpt))
-        for _, ckpt in ckpts:
-            code |= score_one(a, str(ckpt))
-        return code
+            last = dispatch.select(runs.resolve(a.run), a.steps)[-1:]
+            code = dispatch.score_all(a.run, a.steps if a.legs_checkpoint == "same" else ",".join(str(s) for s, _ in last) or a.steps,
+                                      lambda ckpt: score_one(ref, ckpt))
+        return code | dispatch.score_all(a.run, a.steps, lambda ckpt: score_one(a, ckpt))
     if a.checkpoint:
         return score_one(a, os.path.abspath(a.checkpoint))
     p.error("--checkpoint or --run")

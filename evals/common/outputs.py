@@ -6,6 +6,7 @@ cache); --force rescores.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -36,4 +37,13 @@ def base(run_name: str, backend: str, body: str, kind: str, step: int | None, su
 
 
 def cached(path_base: Path) -> bool:
-    return Path(str(path_base) + ".json").is_file()
+    """Whether the result is there already; says so when it was taken with another MuJoCo than evals/mujoco/version.py's."""
+    path = Path(str(path_base) + ".json")
+    if not path.is_file():
+        return False
+    c = json.loads(path.read_text()).get("conditions") or {}
+    if c.get("backend") == "mujoco":
+        from evals.mujoco.version import MUJOCO
+        if c.get("mujoco") != MUJOCO:
+            print(f"[evals] taken with MuJoCo {c.get('mujoco', '(version not recorded)')}, not {MUJOCO}; --force scores it again: {path}")
+    return True

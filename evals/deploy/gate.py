@@ -19,6 +19,9 @@ Checks (gate.yaml has their thresholds):
                robot's hip-roll drive (the hang_contact_hw_drive cells, the real engage, always have it) (CPU)
   golem        golem/run.sh: the export under lmg_deploy in GOLEM's RoboCasa sim, THE command program (docker, GPU)
 
+A check is judged only by what its own program wrote in this run and only if that ended well: an earlier run's folder of a
+check is moved beside it first (<check>.before_<time>), and PASS needs exit 0.
+
 Uses ~/GOLEM as checked out ($GOLEM); the report records its commit. Writes logs/evals/<run>/deploy/gate_<N>/
 (report.md, report.json, each check's own folder and log); exit 0 on PASS, 1 otherwise. Run from the repo root with
 a python that has mujoco, torch, numpy, scipy and pyyaml.
@@ -39,6 +42,7 @@ import yaml
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))  # the repo root
 from evals.common import conditions, outputs, runs  # noqa: E402
 from evals.mujoco import colliders as COL  # noqa: E402
+from evals.mujoco.version import MUJOCO  # noqa: E402  (refuses another MuJoCo than the tests')
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -59,6 +63,19 @@ def run(cmd, log: Path, env=None, cwd=REPO) -> int:
     with open(log, "w") as f:
         return subprocess.call([str(c) for c in cmd], stdout=f, stderr=subprocess.STDOUT, cwd=str(cwd),
                                env={**os.environ, **(env or {})})
+
+
+def empty_place(path: Path) -> Path:
+    """path, with nothing there: an earlier run's result is moved beside it (<name>.before_<its time>), or this run could be
+    judged by it when its own program does not get to writing one."""
+    if path.is_dir() and any(path.iterdir()) or path.is_file():
+        name = f"{path.name}.before_{datetime.datetime.fromtimestamp(path.stat().st_mtime):%Y-%m-%d_%H%M%S}"
+        old, n = path.with_name(name), 1
+        while old.exists():
+            old, n = path.with_name(f"{name}_{n}"), n + 1
+        path.rename(old)
+        print(f"[gate] an earlier result is now {old}", flush=True)
+    return path
 
 
 def tail(log: Path, n=3) -> str:
@@ -83,7 +100,7 @@ def check_metric_code(d: Path):
 def check_parity(a, g, d: Path, export: Path):
     if a.checkpoint is None:
         return NOT_RUN, "parity needs the checkpoint (--checkpoint)", {}
-    out = d / "parity"
+    out = empty_place(d / "parity")
     log = d / "parity.log"
     code = run([a.isaac_python, "-m", "evals.deploy.parity", "--checkpoint", a.checkpoint, "--export", export,
                 "--deploy_pkg", Path(a.golem) / "core_ws/src/lmg_deploy", "--tolerance", g["parity"]["tolerance"],
@@ -91,6 +108,8 @@ def check_parity(a, g, d: Path, export: Path):
     pj = out / "parity.json"
     if not pj.is_file():
         return NOT_RUN, f"parity did not finish (exit {code}): {tail(log)}", {}
+    if code != 0:
+        return NOT_RUN, f"parity ended with exit {code} after writing its result: {tail(log)}", {}
     result = json.load(open(pj))
     worst, refused = result["worst_abs_diff"], result["controller_refused"]
     over = result["over"] if "over" in result else {k: v for k, v in worst.items() if v > g["parity"]["tolerance"]}
@@ -112,13 +131,13 @@ def check_stress(a, g, d: Path, export: Path):
     }
     problems, details, missing = [], {}, []
     for name, extra in jobs.items():
-        out = d / f"stress_{name}"
+        out = empty_place(d / f"stress_{name}")
         code = run([sys.executable, "-m", "evals.deploy.stress_mujoco", "--export", export, "--label", name,
                     "--out", out, "--workers", a.workers, "--drive", a.drive,
                     "--safety_config", s.get("safety_config", "relax_safety_split"), "--golem", a.golem] + extra,
                    d / f"stress_{name}.log")
         f = out / "summary.json"
-        if not f.is_file():
+        if code != 0 or not f.is_file():
             missing.append(f"{name} (exit {code}: {tail(d / f'stress_{name}.log', 1)})")
             continue
         summ = json.load(open(f))
@@ -153,7 +172,7 @@ def check_stress(a, g, d: Path, export: Path):
 
 
 def check_golem(a, g, d: Path, export: Path):
-    out = d / "golem"
+    out = empty_place(d / "golem")
     log = d / "golem.log"
     env = {"GOLEM": a.golem, "SCORE_PYTHON": sys.executable}
     if a.imu_calibration_file:
@@ -167,6 +186,8 @@ def check_golem(a, g, d: Path, export: Path):
         return NOT_RUN, "the GOLEM run is INVALID (harness): " + "; ".join(s["invalid"])[:600], {
             "invalid": s["invalid"], "checks": s["checks"], "moves": s.get("moves")}
     failed = [c for c in s["checks"] if not c["pass"]]
+    if s["passed"] and code != 0:   # the driver or a container failed, whatever was scored (run.sh exits 0 only when both went well)
+        return NOT_RUN, f"the GOLEM run ended with exit {code} although its scoring passed: {tail(log)}", {"checks": s["checks"]}
     return (PASS if s["passed"] else FAIL), ("; ".join(f"{c['check']}: {c['detail']}" for c in failed)[:600]
                                             if failed else "every check passed"), {"checks": s["checks"],
                                                                                    "moves": s.get("moves")}
@@ -207,6 +228,8 @@ def main():
             ap.error("--out with --export")
         d = Path(a.out)
     d.mkdir(parents=True, exist_ok=True)
+    for old in ("report.json", "report.md"):   # a gate stopped half-way leaves no verdict, not the one before
+        empty_place(d / old)
     selected = [c for c in CHECKS if (not a.only or c in a.only.split(",")) and c not in a.skip.split(",")]
     fns = {"parity": check_parity, "stress": check_stress, "golem": check_golem}
     results = {}
@@ -229,10 +252,10 @@ def main():
     report = {"verdict": verdict, "checkpoint": a.checkpoint, "export": str(export),
               "time": datetime.datetime.now().isoformat(timespec="seconds"), "code_commit": conditions.commit(),
               "golem": f"{golem_branch} {golem_commit}", "skipped": [c for c in CHECKS if c not in selected],
-              "checks": results, "gate": g, "stress_drive": a.drive, "mujoco_colliders": a.colliders}
+              "checks": results, "gate": g, "stress_drive": a.drive, "mujoco_colliders": a.colliders, "mujoco": MUJOCO}
     json.dump(report, open(d / "report.json", "w"), indent=1, default=str)
     lines = [f"# Deploy gate: {verdict}", "", f"Export `{export}`" + (f", checkpoint `{a.checkpoint}`" if a.checkpoint else ""),
-             f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; stress hip-roll drive {a.drive}; MuJoCo colliders {a.colliders}.",
+             f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; stress hip-roll drive {a.drive}; MuJoCo {MUJOCO}, colliders {a.colliders}.",
              "" if not report["skipped"] else f"**Skipped (not judged): {', '.join(report['skipped'])}.**", "",
              "| Check | Result | Detail |", "| --- | --- | --- |"]
     lines += [f"| {k} | {'**' + v['status'] + '**' if v['status'] != PASS else v['status']} | {v['detail']} |"

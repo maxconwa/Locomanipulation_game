@@ -12,7 +12,7 @@ acts, coupled to the link by a gear spring k and damper c; the encoder reads the
 The rotor is integrated with SUBSTEPS semi-implicit Euler steps per physics step with the link's state held, and the
 link sees the mean spring torque over the step (the spring never enters MuJoCo's own integrator). The torque clamp is
 on the motor's PD, as on the robot, never on the spring. With the drive the joint targets also reach the motors
-delay_ms late (drive20.json), as GOLEM's sim delays them.
+delay_ms late (drive20.json: 4 ms). GOLEM's sim draws 4 to 16 ms per reset since 2026-12-18, and 4 ms more for the arms.
 
 GOLEM's RoboCasa sim models the robot this way by default (golem_robocasa/h12_drive.py, the same J, k, c); MarlMujoco
 takes it with drive=load_params(physics) (the evals' --drive on).

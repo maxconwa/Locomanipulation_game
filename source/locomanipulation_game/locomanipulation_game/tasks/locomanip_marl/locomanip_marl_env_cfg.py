@@ -1009,10 +1009,11 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     def sync_physics_rate(self):
         """The sensor periods and render interval for sim.dt and decimation."""
         self.sim.render_interval = self.decimation
-        # contacts every physics step (the gait-phase terms read them), the IMU too
-        self.scene.contact_forces.update_period = self.sim.dt
+        # contacts every physics step (the gait-phase terms read them), the IMU too: 0.0, as a period of sim.dt skips
+        # every second step for long stretches of an episode (Isaac Lab adds up the time in float32)
+        self.scene.contact_forces.update_period = 0.0
         self.scene.contact_forces.history_length = self.decimation  # the last policy step's substeps, no older
-        self.scene.imu.update_period = self.sim.dt
+        self.scene.imu.update_period = 0.0
         # the action delays and the contact-force window from their times, in physics steps (100 Hz: (1, 3), (0, 0) and
         # 1; 500 Hz: (4, 14), (0, 2) and 3)
         if self.action_delay_range is not None:
@@ -1025,7 +1026,7 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
         # the self-contact sensors once per policy step: they are slow; a contact shorter than that can be missed
         for name in SELF_CONTACT_SENSOR_NAMES:
             sensor = getattr(self.scene, name)
-            sensor.update_period = self.decimation * self.sim.dt
+            sensor.update_period = (self.decimation - 0.5) * self.sim.dt  # half a step of margin, see above
             sensor.history_length = 1
 
     def __post_init__(self):

@@ -37,3 +37,8 @@ def test_digest_ignores_comments_and_docstrings_only():
     base = 'X = 1\ndef f(a):\n    """doc"""\n    return a\n'
     assert sources.digest(base) == sources.digest('X = 1  # note\ndef f(a):\n    return a\n')
     assert sources.digest(base) != sources.digest(base.replace("X = 1", "X = 2"))
+
+
+def test_yaml_digest_reads_values_not_comments():
+    assert sources.digest_yaml("a: 1  # note\n") == sources.digest_yaml("a: 1\n") != sources.digest_yaml("a: 2\n")
+    assert {"assets/h1_2_joint_limits.yaml", "tasks/locomanip_marl/agents/skrl_mappo_cfg.yaml", "scripts/skrl/train.py"} <= set(sources.hashes())

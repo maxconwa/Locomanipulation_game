@@ -76,6 +76,7 @@ def score(rec: dict, c: dict) -> dict:
     test = lambda name: np.flatnonzero(c["test"] == K.TESTS.index(name))  # noqa: E731
     out = {"simulator": sim, "policy": str(rec["policy"]), "correction": str(rec["correction"]), "commit": str(rec["commit"]),
            "cases": str(rec["cases"]), "colliders": str(rec["colliders"]), "shapes": str(rec["shapes"]),
+           "mujoco": (str(rec["mujoco"]) if "mujoco" in rec else "not recorded") if sim == "mujoco" else None,
            "sees_distance": bool(rec.get("sees_distance", False)),   # a recording from before the input existed has no such key
            "falls": int(fell.sum()), "trips": int(trips.sum()), "trips_by": by,
            "falls_only_by_isaacs_rule": int(other_end.sum()),
@@ -175,7 +176,7 @@ LABEL = {"falls": "Falls, of 400 robots", "trips": "Robots that would trip the s
 def markdown(results: list[dict]) -> str:
     fmt = lambda v: f"{v}" if isinstance(v, int) else f"{v:.3f}" if abs(v) < 2 else f"{v:.1f}"  # noqa: E731
     head = [f"{r['simulator']}, correction {r['correction']}" for r in results]
-    lines = ["# Policy tests", "", *[f"- {h}: **{r['verdict']}** ({r['policy']}, code {r['commit']})" for h, r in zip(head, results)],
+    lines = ["# Policy tests", "", *[f"- {h}: **{r['verdict']}** ({r['policy']}, code {r['commit']}{', MuJoCo ' + r['mujoco'] if r['mujoco'] else ''})" for h, r in zip(head, results)],
              f"- cases {results[0]['cases']}",
              *(["- **This policy is told how far its move still has to go** (legs' input target_odometry), and most aren't: its short moves are "
                 "not a like-for-like comparison with theirs. On the robot GOLEM would have to supply that distance."]
