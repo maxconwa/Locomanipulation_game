@@ -30,7 +30,7 @@ from typing import Any
 import torch
 
 from .schema import Group, Schema
-from locomanipulation_game.lab.view import data as lab_data
+from locomanipulation_game.lab.view import data as lab_data, pose_to_sim
 
 # Object types whose attributes are walked: this repo's and Isaac Lab's, minus the configs, the sim, the markers
 _WALK_MODULES = ("locomanipulation_game", "isaaclab")
@@ -341,7 +341,7 @@ class WMRecorder:
         """Write the physics groups (values: physics/* -> (len(env_ids), size)) into PhysX for env_ids."""
         robot, origins = self.env.scene["robot"], self.env.scene.env_origins
         pose = torch.cat([values["physics/root_pos_env"] + origins[env_ids], values["physics/root_quat_w"]], dim=1)
-        robot.write_root_link_pose_to_sim(pose, env_ids=env_ids)
+        pose_to_sim(robot, pose, env_ids)
         robot.write_root_com_velocity_to_sim(
             torch.cat([values["physics/root_lin_vel_w"], values["physics/root_ang_vel_w"]], dim=1), env_ids=env_ids)
         robot.write_joint_state_to_sim(values["physics/joint_pos"], values["physics/joint_vel"], env_ids=env_ids)

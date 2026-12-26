@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING
 
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
 from locomanipulation_game.lab.math import euler_xyz_from_quat, quat_apply, quat_from_euler_xyz
-from locomanipulation_game.lab.view import data as lab_data
+from locomanipulation_game.lab.view import data as lab_data, pose_to_sim
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -148,14 +148,14 @@ class prepose_reset(ManagerTermBase):
         pose = lab_data(robot).root_link_pose_w[ids].clone()
         _, _, yaw = euler_xyz_from_quat(pose[:, 3:7])
         pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
-        robot.write_root_pose_to_sim(pose, env_ids=ids)
+        pose_to_sim(robot, pose, ids)
         env.sim.forward()  # the links' poses for the new joints and base
         kind = torch.rand(m, device=dev)
         hung = kind < hung_prob
         partial = (kind >= hung_prob) & (kind < hung_prob + partial_prob)
         lift = torch.where(hung, u(*lift_range, m), torch.zeros(m, device=dev))
         pose[:, 2] += env.scene.env_origins[ids, 2] + clearance + lift - self._lowest_sole(ids)
-        robot.write_root_pose_to_sim(pose, env_ids=ids)
+        pose_to_sim(robot, pose, ids)
 
         # -- the gantry
         self.share0[ids] = torch.where(hung, 1.0, torch.where(partial, u(*partial_share_range, m), 0.0))
