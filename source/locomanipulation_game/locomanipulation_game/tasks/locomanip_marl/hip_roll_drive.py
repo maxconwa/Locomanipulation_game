@@ -28,6 +28,8 @@ from isaaclab.actuators import IdealPDActuator, IdealPDActuatorCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.types import ArticulationActions
 
+from locomanipulation_game.lab import motors
+
 from locomanipulation_game.assets.h1_2 import LOWER_JOINT_NAMES
 
 HIP_ROLL_JOINTS = ["left_hip_roll_joint", "right_hip_roll_joint"]
@@ -114,7 +116,7 @@ class SeriesElasticActuator(IdealPDActuator):
         self.rigid = torch.rand(self._num_envs, device=dev) < cfg.rigid_prob
         # N m: the motor's limit as configured, before any per-env strength draw (mdp.randomize_actuator_scales); the
         # sim's own (effort_limit_sim, data.joint_effort_limits) is widened for the spring (motor_effort_limits)
-        self.nominal_effort_limit = self.effort_limit.clone()
+        self.nominal_effort_limit = motors.limit(self).clone()
         self.rotor_pos = torch.zeros(shape, device=dev)   # rad
         self.rotor_vel = torch.zeros(shape, device=dev)   # rad/s
         self.placed = torch.zeros(self._num_envs, dtype=torch.bool, device=dev)
@@ -123,9 +125,11 @@ class SeriesElasticActuator(IdealPDActuator):
               f"c U{tuple(cfg.damping_range)}, {rotor_substeps(cfg.physics_dt)} rotor steps per {cfg.physics_dt:g} s; "
               f"{n_rigid}/{self._num_envs} envs rigid")
 
-    def reset(self, env_ids: Sequence[int]):
-        """Unplace the rotors of env_ids: place() (the env's reset) or the next compute puts them on their links."""
-        self.placed[env_ids] = False
+    def reset(self, env_ids: Sequence[int] | None = None, env_mask=None):
+        """Unplace the rotors of env_ids (None: all): place() (the env's reset) or the next compute puts them on their links."""
+        if env_mask is not None:
+            raise NotImplementedError("hip_roll_drive: Isaac Lab 3.x's masked reset")
+        self.placed[slice(None) if env_ids is None else env_ids] = False
 
     def redraw_rigid(self, env_ids, prob: float):
         """Draw env_ids' rigid flags again, each rigid with prob (HipRollDriveCfg.warm_start_rigid, at an env's
@@ -162,7 +166,7 @@ class SeriesElasticActuator(IdealPDActuator):
         h = self.cfg.physics_dt / n
         self.rotor_pos, self.rotor_vel, self.computed_effort, eff_out = _integrate_rotors(
             self.rotor_pos, self.rotor_vel, q_cmd, dq_cmd, tau_ff, joint_pos, joint_vel,
-            self.stiffness, self.damping, self.effort_limit, self.spring_k, self.spring_c,
+            self.stiffness, self.damping, motors.limit(self), self.spring_k, self.spring_c,
             self._inv_rotor_inertia, self.rigid, h, n,
         )
         self.applied_effort = self.computed_effort
@@ -257,10 +261,10 @@ def with_hip_roll_drive(actuators: dict, drive: HipRollDriveCfg, physics_dt: flo
         armature=_for_joints(legs.armature, legs_joints),
     )
     own = lambda value: _for_joints(value, HIP_ROLL_JOINTS)  # noqa: E731
-    actuators[HIP_ROLL_GROUP] = SeriesElasticActuatorCfg(
-        joint_names_expr=list(HIP_ROLL_JOINTS), effort_limit=own(legs.effort_limit),
-        effort_limit_sim=SPRING_EFFORT_LIMIT_SIM, velocity_limit=own(legs.velocity_limit),
-        velocity_limit_sim=own(legs.velocity_limit_sim), stiffness=own(legs.stiffness), damping=own(legs.damping),
+    actuators[HIP_ROLL_GROUP] = motors.make(
+        SeriesElasticActuatorCfg, joint_names_expr=list(HIP_ROLL_JOINTS), effort_limit=own(motors.limit(legs)),
+        effort_limit_sim=SPRING_EFFORT_LIMIT_SIM, velocity_limit=own(motors.limit(legs, "velocity_limit")),
+        velocity_limit_sim=own(motors.limit(legs, "velocity_limit_sim")), stiffness=own(legs.stiffness), damping=own(legs.damping),
         armature=own(legs.armature), rotor_inertia=drive.rotor_inertia,
         rotor_inertia_range=(None if drive.rotor_inertia_range is None else tuple(drive.rotor_inertia_range)),
         stiffness_range=tuple(drive.stiffness_range),

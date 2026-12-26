@@ -14,6 +14,8 @@ from isaaclab.actuators import IdealPDActuatorCfg, ImplicitActuatorCfg
 from isaaclab.assets import ArticulationCfg
 from isaaclab.utils import configclass
 
+from locomanipulation_game.lab import motors
+
 from .h1_2_colliders import COLLIDER_SETS, add_colliders
 from .h1_2_dynamics import load_armatures
 
@@ -147,9 +149,9 @@ def _pd(joint_names_expr, effort, velocity, stiffness, damping, armature=None) -
     by default (ankles ~0.06, knees ~0.05, hips/torso ~0.03-0.04, elbows ~0.02, wrists 0.003-0.0075)."""
     if armature is None:
         armature = {j: _MEASURED_ARMATURES.get(j, 0.01) for j in joint_names_expr}
-    return IdealPDActuatorCfg(joint_names_expr=joint_names_expr, effort_limit=effort, effort_limit_sim=effort,
-                              velocity_limit=velocity, velocity_limit_sim=velocity, stiffness=stiffness,
-                              damping=damping, armature=armature)
+    return motors.make(IdealPDActuatorCfg, joint_names_expr=joint_names_expr, effort_limit=effort, effort_limit_sim=effort,
+                       velocity_limit=velocity, velocity_limit_sim=velocity, stiffness=stiffness, damping=damping,
+                       armature=armature)
 
 
 # Torque-matched RL PD gains (stiffness Nm/rad, damping Nm s/rad), tuned from Unitree sport mode's /lowcmd via the
@@ -179,8 +181,8 @@ _ACTUATORS = {
                  ".*_elbow_joint": 2.0, ".*_wrist_.*_joint": 1.0}),  # wrist kd 1.0: zeta 0.86-1.76 under measured I
     # Locked open by stiff implicit drives, which hold each hinge at default in place of the missing linkage
     # constraint (an explicit PD at 2 ms would not hold them stably).
-    "grippers": ImplicitActuatorCfg(
-        joint_names_expr=GRIPPER_JOINTS,
+    "grippers": motors.make(
+        ImplicitActuatorCfg, joint_names_expr=GRIPPER_JOINTS,
         effort_limit_sim=10.0,   # from the URDF
         velocity_limit_sim=3.14,
         stiffness=100.0,

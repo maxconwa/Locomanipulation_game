@@ -13,6 +13,8 @@ from collections import OrderedDict
 
 import torch
 
+from locomanipulation_game.lab import motors
+
 ARM_LINK_PATTERN = r"(left|right)_(shoulder_(pitch|roll|yaw)|elbow|wrist_(roll|pitch|yaw))_link"
 WRISTS = ["left_wrist_yaw_link", "right_wrist_yaw_link"]
 FEET = ["left_ankle_roll_link", "right_ankle_roll_link"]
@@ -90,7 +92,7 @@ def compact_xi(env) -> OrderedDict:
             strengths.append(torch.ones(n, act.num_joints, device=dev))
             continue
         kp0, _, limit0 = nominal[name]
-        strength = act.effort_limit / limit0
+        strength = motors.limit(act) / limit0
         strengths.append(strength)
         gains.append(act.stiffness / (kp0 * strength))
     out["actuator/gain"] = torch.cat(gains, dim=1)

@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 from isaaclab.actuators import IdealPDActuator
 from isaaclab.managers import SceneEntityCfg
 
+from locomanipulation_game.lab import motors
+
 from .joint_friction import friction_scale_draw, joint_friction_values, wrist_friction_values
 
 if TYPE_CHECKING:
@@ -32,7 +34,7 @@ def randomize_actuator_scales(
     robot = env.scene[asset_cfg.name]
     actuators = {n: a for n, a in robot.actuators.items() if isinstance(a, IdealPDActuator)}
     if not hasattr(env, "_actuator_nominal"):
-        env._actuator_nominal = {n: (a.stiffness.clone(), a.damping.clone(), a.effort_limit.clone())
+        env._actuator_nominal = {n: (a.stiffness.clone(), a.damping.clone(), motors.limit(a).clone())
                                  for n, a in actuators.items()}
     ids = torch.arange(env.num_envs, device=env.device) if env_ids is None else torch.as_tensor(env_ids, device=env.device)
     n = len(ids)
@@ -49,7 +51,7 @@ def randomize_actuator_scales(
         strength = strength_range[0] + (strength_range[1] - strength_range[0]) * torch.rand(n, cols, device=env.device)
         act.stiffness[ids] = kp[ids] * gain * strength
         act.damping[ids] = kd[ids] * gain * strength
-        act.effort_limit[ids] = limit[ids] * strength
+        motors.limit(act)[ids] = limit[ids] * strength
 
 
 
