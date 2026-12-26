@@ -185,6 +185,7 @@ other is refused). Where a python has the rest but another mujoco, a small envir
 ```bash
 python -m venv --system-site-packages <folder> && <folder>/bin/pip install --no-deps mujoco==3.17.0
 CPU_PY=<folder>/bin/python bash evals/policy_tests/run.sh ...      # and <folder>/bin/python -m evals....
+<folder>/bin/python -m evals.deploy.gate --checkpoint <run>/checkpoints/agent_<N>.pt   # the gate too: another mujoco stops it
 ```
 The gate's GOLEM run needs GOLEM (`~/GOLEM`) and its ros container (docker).
 
