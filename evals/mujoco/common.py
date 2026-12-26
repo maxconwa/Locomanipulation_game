@@ -168,6 +168,8 @@ def read_deploy_settings(run_dir: Path) -> dict:
             "goal_box_z_low": float(arm_cmd["unified_pinch_z"][0] if "unified_pinch_z" in arm_cmd
                                     else arm_cmd["goal_box"][2][0]),
             "z_on_pinch": "unified_pinch_z" in arm_cmd,
+            **({"curriculum_raise": float(arm_cmd["curriculum_raise"]), "goal_box_z_high": float(arm_cmd["unified_pinch_z"][1])}
+               if arm_cmd.get("curriculum_raise") else {}),
             "stance_height": float(arm_cmd["stance_height"]),
             **({"pair_retries": int(arm_cmd["pair_retries"])} if "pair_retries" in arm_cmd else {}),
             **({"pair_torso_tol": float(arm_cmd["pair_torso_tol"])} if "pair_torso_tol" in arm_cmd else {}),

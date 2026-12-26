@@ -50,6 +50,8 @@ class GoalPool:
         self.pair_torso_tol = float(sampler.get("pair_torso_tol", 0.0))
         self.levels, self.max_drop = int(sampler["curriculum_levels"]), float(sampler["curriculum_drop"])
         self.z_low = float(sampler["goal_box_z_low"])
+        # the last level's goals reach max_raise above z_high; absent (a run without it): no upper bound but the pool's
+        self.max_raise, self.z_high = float(sampler.get("curriculum_raise", 0.0)), float(sampler.get("goal_box_z_high", math.inf))
         self.z_on_pinch = bool(sampler.get("z_on_pinch", False))
         self.drop = 0.0  # the last draw's pelvis drop (m)
         self._kin = arm_kinematics(torso_q=float(settings["default_joint_pos"][12]))
@@ -79,16 +81,17 @@ class GoalPool:
     def draw(self, rng: np.random.Generator, level: int = 1,
              where: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
         """(poses (2, 7), joints): a pool row per arm among the level's (z at least goal_box's lower bound less
-        f x curriculum_drop, reached at a drop no larger; f = (level - 1) / (levels - 1)), drawn again (pair_retries
+        f x curriculum_drop, at most its upper bound plus f x curriculum_raise, reached at a drop no larger; f = (level - 1) / (levels - 1)), drawn again (pair_retries
         times) while the two arms' stored solutions collide with each other or share no drop the level allows; the
         last draw is kept; with the torso unlocked and pair_torso_tol, each draw's rows have torso angles within it of
         each other (mdp.draw_torso_pairs: a lead arm, its row uniform, the other's uniform among its rows within tol,
         the nearest when none is). joints: the rows' stored solutions, (15,) [torso, left 7, right 7] for a pool with
         the torso unlocked (each row's torso angle averaged, as ArmTargetsCommand._combine_pool_q), else (2, 7). self.drop: the pair's pelvis drop (the smallest common one). where: per arm a (rows,) bool
         mask further limiting the rows (the videos' low and high goals; training has none)."""
-        max_drop = (level - 1) / max(self.levels - 1, 1) * self.max_drop
+        frac = (level - 1) / max(self.levels - 1, 1)
+        max_drop, z_top = frac * self.max_drop, self.z_high + frac * self.max_raise + 1e-6
         allowed = sum(1 << i for i, d in enumerate(self.drops) if d <= max_drop + 1e-6)
-        eligible = [np.flatnonzero((z >= self.z_low - max_drop - 1e-6) & ((m & allowed) != 0))
+        eligible = [np.flatnonzero((z >= self.z_low - max_drop - 1e-6) & (z <= z_top) & ((m & allowed) != 0))
                     for z, m in zip(self._z_vals, self.masks)]
         if where is not None:
             eligible = [e[w[e]] for e, w in zip(eligible, where)]

@@ -147,7 +147,8 @@ def main():
             start = program.duration(segs)
             segs.append(program.Segment(f"squat goal: {-need:+.2f} m, standing still", "squat", start, SQUAT_S))
             special[int(round(start / sim.policy_dt))] = "low"
-        z_top = max(float(p[:, 2].max()) for p in pool.poses)
+        # the high goals are drawn at level 1: the top of its rows
+        z_top = max(float(p[z <= pool.z_high + 1e-6, 2].max()) for p, z in zip(pool.poses, pool._z_vals))
         z_high = z_top - HIGH_SHARE * (z_top - pool.z_low)
         where = {"low": (pool.levels, [pool.lowest_drops(arm) >= need - 1e-6 for arm in range(2)]),
                  "high": (1, [p[:, 2] >= z_high for p in pool.poses])}
