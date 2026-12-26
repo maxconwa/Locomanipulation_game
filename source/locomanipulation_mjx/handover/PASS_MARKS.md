@@ -19,7 +19,7 @@ Not walking: no more fixes stacked. Next: float32 learner check at 4096 envs, th
 Also report: ms per env step against the failed run's 23.6 ms simulate + 7.6 ms learn, falls, episode length at 10k and 15k.
 
 ## Addendum, 2026-12-22, written before the 25k run on niraj (the marks above are unchanged)
-The gate was not met (HANDOVER.md, "Correction"); the Orchestrator lifted the hold for this one run. Setup: all fixes in (rigid hip-roll reading, --soles
+The gate was not met (HANDOVER.md at 5ed91f8, in Git's history, "Correction"); the Orchestrator lifted the hold for this one run. Setup: all fixes in (rigid hip-roll reading, --soles
 points, --inner 4, the XLA barrier, full matrix precision, no armature on the free pelvis), Isaac's colliders, 4096 envs, seed 42, the baseline's recipe, 25k steps.
 Judged on Metrics/sport/speed_ratio and feet_swing_height_tracking, means over 24k-25k:
 - Walking: speed 0.61 or more AND swing 0.65/s or more.

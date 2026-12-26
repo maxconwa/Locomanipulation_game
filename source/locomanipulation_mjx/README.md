@@ -3,7 +3,38 @@
 `LocoManip-Marl-Paper-v0` on MuJoCo Warp and JAX: an optional package. The Isaac Lab task is the
 reference; this package reads its values and Isaac-free modules rather than copying them.
 
-**Start with `handover/HANDOVER.md`** (for Max: `handover/REPORT.md`): what works, what does not yet, and what to do next.
+The known differences from Isaac: `DIFFERENCES.md`. The runs, their marks and results: `handover/PASS_MARKS.md`, `handover/TARGET_MARKS.md`.
+
+## Setup
+Without Isaac, from the repo root (Python 3.11, driver 580; the versions it was built with):
+```bash
+git lfs pull --include "paper_results/100hz_mjx_corrected/**,paper_results/100hz_baseline_124800/**" && git submodule update --init third_party/CL_Assets
+uv venv --python 3.11 .venv && uv pip install -p .venv/bin/python "jax[cuda12]==0.10.2" mujoco==3.15.0 mujoco-mjx==3.15.0 warp-lang==1.17.0 numpy==2.4.6 scipy==1.17.1 pyyaml==6.0.5 \
+  tensorboard==2.22.0 skrl==2.1.0 pytest==9.2.0 && uv pip install -p .venv/bin/python torch==2.7.0 --index-url https://download.pytorch.org/whl/cpu
+uv pip install -p .venv/bin/python --no-deps -e source/locomanipulation_mjx
+export XLA_PYTHON_CLIENT_PREALLOCATE=false CL_ASSETS_DIR=$PWD/third_party/CL_Assets LMG_GOAL_POOL=$PWD/paper_results/100hz_mjx_corrected/arm_goal_pool.pt
+```
+Tests, on the CPU, one process per file, four at a time (about 10 minutes, 14 GB of memory); `ISAACLAB_PATH` names an Isaac Lab 2.3 checkout:
+```bash
+ls source/locomanipulation_mjx/tests/test_*.py | JAX_PLATFORMS=cpu xargs -P4 -I{} .venv/bin/python -m pytest {} -q
+```
+On a new graphics card run `tests/gpu_solver.py` first: it catches the compiler fault below.
+
+**Continue a stopped run:** the run's own command and options, plus `--resume <run>/checkpoints/agent_<N>.pt`. It needs the run's `optimizer/` and `curriculum/` beside
+`checkpoints/`. `--until <local time>` or SIGTERM stops with a full checkpoint. The physics options are off by default, so name them all, as the runs since the evening of 22 December do:
+`--envs 4096 --inner 4 --soles points --speed_cap --grippers isaac --friction stickslip`.
+
+## What went wrong in the first port
+For the next one; the full account is in Git's history, `handover/HANDOVER.md` at 5ed91f8.
+- It was trained before single steps were compared, and never walked. First force the same steps (`scripts/record_steps.py`, `force_steps.py`), then run a known policy, then train.
+- Several small faults at once: the hip rolls read a step late, soles on too few contact points, one contact solve per 10 ms, no joint speed limits, sliding feet held too hard, an
+  armature on the free pelvis, grippers too heavy. Read limits, masses and shapes back from the running simulator.
+- An XLA fusion pass put the wrists up to 0.6 m off, at some batch sizes only; GPU matrix products were too coarse for the arm solver. Compare the CPU with the GPU, small batches with large ones.
+- A metric that still held the warm-up made the gap look larger than it was: one script on the recordings of both simulators.
+- One seed proves little (Isaac's own runs differ by a factor of 1.9 in foot swing at 24,500 steps), and marks are written before a run.
+- MuJoCo before 3.13 puts the mesh feet on fewer contact points, which alone made policies sway.
+
+## What is where
 
 - `model.py`: the robot's colliders, chosen by the task's `colliders` setting: `"full"`, main's default (the USD's shapes plus those main adds in
   `assets/h1_2_colliders.py`, on 32 links, less its excluded pairs), or main's `"old"` (`"isaac"` here: the USD's own 26 links). `"mjcf"`: the MJCF's own.

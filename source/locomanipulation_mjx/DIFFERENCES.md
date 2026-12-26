@@ -19,8 +19,8 @@ For the comparison with the Isaac-trained policies. Measured numbers are marked;
 | Pelvis free joint | no armature | none (0.1 from the MJCF's default until 92d0a39) | - |
 | Hip-roll spring torque | clipped at 10,000 N m | at 200 | sprung envs only |
 | Arm integral's Jacobian | the baseline's: with the hand payload | main's since 91a5567: without | payload envs only |
-| Contact solves per 10 ms | PhysX TGS, 4 position iterations | 1; `inner=4` as an option | see the handover |
-| Sole on the floor | PhysX hull | vertices within 1 mm of the deepest; `soles="points"` as an option | see the handover |
+| Contact solves per 10 ms | PhysX TGS, 4 position iterations | 1; `inner=4` as an option | "What went wrong in the first port" in README.md |
+| Sole on the floor | PhysX hull | vertices within 1 mm of the deepest; `soles="points"` as an option | "What went wrong in the first port" in README.md |
 | Head camera, IMU, lidar, logo | 0.01 kg each | massless | 0.04 kg |
 | Self-contacts | PhysX | MuJoCo, same colliders, hulls cut to 64 vertices; the cylinders main adds are cylinders, in Isaac 16-sided prisms inside them; a hand's fingers are one body with its wrist | with the old 26 colliders, on 4096 poses: same verdict in 99.2 %; more pairs and larger forces per contact. With the full ones: `docs/isaac_jax_parity.md` |
 
@@ -42,5 +42,5 @@ run, every env at once, would take up to 0.85 s, so the first goals are to be dr
 
 ## Replays, and Isaac's policy in this environment
 
-Moved to `handover/HANDOVER.md` with the current numbers. The first replay's (2026-12-21) are withdrawn: it had MuJoCo's default friction cone
+The numbers of 22 December: `handover/HANDOVER.md` at 5ed91f8, in Git's history. The first replay's (2026-12-21) are withdrawn: it had MuJoCo's default friction cone
 and damping on the pelvis. The first probes' had the hip-roll reading one step late.
