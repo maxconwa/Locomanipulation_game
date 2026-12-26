@@ -160,7 +160,7 @@ def test_the_skills_postures_and_near_goals_get_their_shares_and_the_rest_stays(
     far = np.abs(q[:, None] - want).max(2)
     which, close = far.argmin(1), far.min(1) < 0.25
     assert (close & other).mean() == pytest.approx(0.05, abs=0.006) and (drop[close & other] == 0).all()
-    np.testing.assert_allclose(np.bincount(which[close & other], minlength=4) / (close & other).sum(), [0.4, 0.2, 0.2, 0.2], atol=0.05)
+    np.testing.assert_allclose(np.bincount(which[close & other], minlength=5) / (close & other).sum(), np.array([2, 1, 1, 1, 1]) / 6, atol=0.05)
     at = np.asarray(g.arms.wrists(jp.asarray(q[close & other])))
     np.testing.assert_allclose(at[..., :3], pose[close & other][..., :3], atol=1e-5)
     x, z = pose[other & ~close, :, 0], pose[other & ~close, :, 2]

@@ -144,7 +144,7 @@ def walk(steps, n=256, change=None, move=None, **more):
     """A point that does what it is asked. move(t, stand, yaw): metres it is shifted besides, (N, 3)."""
     cfg = copy.deepcopy(CFG)
     for k, v in (change or {}).items():
-        cfg["target"][k] = {**cfg["target"][k], **v} if isinstance(v, dict) else v
+        cfg["target"][k] = {**cfg["target"].get(k, {}), **v} if isinstance(v, dict) else v
     c = target.TargetCommand(cfg, DT)
     s = c.reset(c.init(n), jp.ones(n, bool), jp.zeros(n, bool), None)
 
@@ -155,6 +155,8 @@ def walk(steps, n=256, change=None, move=None, **more):
         out = {k: e[k] for k in ("stand", "restart", "reopened", "arrived", "raw", "command", "tried", "quiet", "age", "kind", "limits", "way", "missed", "ended", "target")}
         out |= {"force": c.carried(s) if c.carry else jp.zeros((n, 2)), "around": e["carry"]["around"] if c.carry else jp.zeros(n), "read": e["odom"]["read"], "blind": e["odom"]["blind"], "offset": e["odom"]["offset"],
                 "pose": pose, "stage": jp.stack([s["all"]["stage"][k] for k in ("lin", "ang")])}
+        if c.losing:
+            out["without"] = e["without"]
         v = v + DT / 0.3 * (e["command"] - v)
         if move is not None:
             pose = pose + move(i, e)
@@ -204,6 +206,39 @@ def test_the_force_comes_only_after_stops(run):
     forward = (o["force"][..., 0] > 0)[on].mean()
     print(f"{begins.sum()} pushes, {100 * have:.0f} % of the robots have them, {100 * forward:.0f} % straight ahead")
     assert not on[:, o["around"][-1] == 0].any() and abs(have - c["episodes"]) < 0.1 and abs(forward - c["forward"]) < 0.08
+
+
+def test_a_lost_target_leaves_no_way_and_no_speed_until_the_next():
+    """What GOLEM's walk_target.py gives the policy then: inputs of a way of 0 with the old limits, the speed run down by the law's own follow()."""
+    on = waypoint.apply(config.load(100), lost=0.3)["target"]["losing"]
+    assert "losing" not in CFG["target"] and "slow" not in CFG["target"]["odometry"]
+    _, o = walk(3000, change={"losing": on})
+    gone = o["without"]
+    begin, end = gone[1:] & ~gone[:-1], ~gone[1:] & gone[:-1]
+    assert begin.sum() > 100 and (np.linalg.norm(o["raw"][:-1][begin], axis=1) > 0).all()  # only under way
+    assert (o["way"][gone] == 0).all() and (o["raw"][gone] == 0).all() and o["stand"][gone].all()
+    np.testing.assert_array_equal(o["limits"][1:][begin], o["limits"][:-1][begin])
+    for i, e in np.argwhere(begin):
+        last = np.flatnonzero(end[i:, e])
+        if len(last):
+            assert 2.0 - 2 * DT <= last[0] * DT <= 6.0 + 2 * DT
+        speed = o["command"][i:i + 150, e]
+        for a, b in zip(speed[:3], speed[1:4]):
+            np.testing.assert_allclose(b, target.L.follow(a[None], np.zeros((1, 3)), DT)[0], atol=1e-5)
+        assert len(speed) < 150 or (speed[-1] == 0).all()
+    assert (o["kind"][1:][end] != target.STILL).mean() > 0.8  # and then another one
+    print(f"{begin.sum()} lost, {100 * gone.mean():.1f} % of the time without a target")
+
+
+def test_slow_readings_come_in_their_share_of_the_episodes_and_leave_the_others():
+    slow = waypoint.apply(config.load(100), slow=0.1)
+    a, b = (target.TargetCommand(c, DT) for c in (CFG, slow))
+    x, y = (c.draw(jax.random.PRNGKey(1), 20000, None) for c in (a, b))
+    late, same = np.asarray(y["odom"]["delay"]), np.asarray(x["odom"]["delay"] == y["odom"]["delay"])
+    assert (~same).mean() == pytest.approx(0.1, abs=0.01) and late[~same].min() >= 15 and late.max() == 25
+    y["odom"]["delay"] = x["odom"]["delay"]
+    assert all(np.array_equal(p, q) for p, q in zip(jax.tree.leaves(x), jax.tree.leaves(y)))
+    assert b.init(2)["env"]["odom"]["past"].shape[1] == 26
 
 
 def test_dropouts_and_jumps_are_as_often_and_as_big_as_asked():

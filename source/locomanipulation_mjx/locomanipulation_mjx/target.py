@@ -112,6 +112,8 @@ class TargetCommand(VelocityCommand):
         law = self.t.get("law") or {}
         self.law, self.final, self.near = {k: law[k] for k in ("gain", "slowest", "near") if k in law}, {k: law[k] for k in ("tries", "final", "reopen") if k in law}, law.get("near") or (L.STOP, L.START, L.STOP_TURN, L.START_TURN)
         self.carry, self.faults, self.fixed = self.t.get("carry"), self.t.get("faults"), self.t.get("kernels_fixed", False)
+        self.losing, self.slow = self.t.get("losing"), self.o.get("slow")
+        self.longest = max(self.o["delay_steps"][1], self.slow["delay_steps"][1] if self.slow else 0)
 
     def init(self, n):
         s, z = super().init(n), lambda *x: jp.zeros((n, *x))
@@ -120,7 +122,7 @@ class TargetCommand(VelocityCommand):
             "on": jp.zeros((n, 2), bool), "limits": jp.ones((n, 2)) * jp.array([0.5, 1.0]), "way": z(3), "ahead": z(),  # ahead: the route after this point
             "points": z(self.K, 2), "end": z(), "count": jp.ones(n, jp.int32), "at": jp.zeros(n, jp.int32), "next": z(), "shift": z(3),
             "age": z(), "deadline": z(), "hold": z(), "cancel": z(), "wait": no, "kind": jp.zeros(n, jp.int32),
-            "odom": {"past": z(self.o["delay_steps"][1] + 1, 3), "offset": z(3), "read": z(3), "yaw": z(), "due": jp.zeros(n, jp.int32),
+            "odom": {"past": z(self.longest + 1, 3), "offset": z(3), "read": z(3), "yaw": z(), "due": jp.zeros(n, jp.int32),
                      "every": jp.ones(n, jp.int32), "delay": jp.zeros(n, jp.int32)},
             "width": jp.ones((n, 2)) * 100.0, "been": no, "ended": no, "missed": no, "lost": no, "restart": no, "arrived": no, "miss": z(2), "follow": z(3, 3), "seg_axes": z(2), "seg_done": z(2), "seg_want": z(2)}
         if self.faults:
@@ -129,6 +131,8 @@ class TargetCommand(VelocityCommand):
             s["env"] |= {"tried": z(), "quiet": z(), "off": z(), "reopened": no}
         if self.carry:
             s["env"]["carry"] = {**C.none(n, jp), "around": z()}
+        if self.losing:
+            s["env"] |= {"lose": z(), "without": no}  # when the target is taken away; whether there is none now
         s["all"]["counts"]["side"] = jp.zeros_like(s["all"]["counts"]["lin"])
         return s
 
@@ -186,11 +190,19 @@ class TargetCommand(VelocityCommand):
                               "by": jp.stack([r * jp.cos(a), r * jp.sin(a), 0.0 * r], 1)}
         if self.carry:
             more["carry"] = {"episode": v(6), "u": v(7, (0.0, 1.0), 4), "normal": jax.random.normal(extra[8], (n, 2))}
+        own = jax.random.split(jax.random.fold_in(key, 79), 5)  # as above
+        if self.losing:
+            f, w = self.losing, lambda i, r: jax.random.uniform(own[i], (n,), minval=r[0], maxval=r[1])  # noqa: E731
+            more["losing"] = {"on": w(0, (0.0, 1.0)) < f["share"], "at": w(1, f["at"]), "hold": w(2, f["hold_s"])}
+        delay = whole(21, o["delay_steps"])
+        if self.slow:  # some episodes with readings that come much later
+            low, high = self.slow["delay_steps"]
+            delay = jp.where(jax.random.uniform(own[3], (n,)) < self.slow["share"], jax.random.randint(own[4], (n,), low, high + 1), delay)
         return {**more, "rel": rel, "warm_long": warm, "route": jp.cumsum(legs, 1), "route_end": wrap(heading[:, -1]), "count": count, "pick": u(10, (0, 1)),
                 "limits": jp.stack([u(11, t["speed"]), u(12, t["turn_speed"])], 1), "next": u(13, t["next_m"]), "hold": u(14, t["hold_s"]),
                 "wait": u(15, self.c["resampling_time_range"]), "cancels": u(16, (0, 1)) < t["cancel_share"], "cancel": u(17, (0.1, 0.9)),
                 "odom": {"noise": jax.random.normal(k[18], (n, 3)), "offset": jax.random.normal(k[19], (n, 3)), "every": whole(20, o["every"]),
-                         "delay": whole(21, o["delay_steps"]), "phase": whole(22, (0, o["every"][1]))}}
+                         "delay": delay, "phase": whole(22, (0, o["every"][1]))}}
 
     # ------------------------------------------------------------ one policy step
 
@@ -237,8 +249,9 @@ class TargetCommand(VelocityCommand):
         assert floor.shape == (n, K, 2)
         # "arrived" may be wider early on, but never more than a third of the way or turn asked for: else a short move is over at birth
         far, turn = jp.linalg.norm(points[:, 0], axis=1) + length, jp.abs(rel[:, 2])
+        more = {"lose": jp.where(practice & new["losing"]["on"] & ~stop, new["losing"]["at"] * nominal, jp.inf), "without": jp.zeros(n, bool)} if self.losing else {}
         width = jp.stack([jp.where((kind == STILL) | (kind == TURN), 100.0, far / 3.0 / self.near[0]), jp.where(kind == TURN, turn / 3.0 / self.near[2], 100.0)], 1)
-        return {"width": jp.maximum(width, 1.0), "been": jp.zeros(n, bool), "points": floor, "end": wrap(here[:, 2] + jp.where(route, new["route_end"], rel[:, 2])), "count": count, "at": jp.zeros(n, jp.int32),
+        return {**more, "width": jp.maximum(width, 1.0), "been": jp.zeros(n, bool), "points": floor, "end": wrap(here[:, 2] + jp.where(route, new["route_end"], rel[:, 2])), "count": count, "at": jp.zeros(n, jp.int32),
                 "next": new["next"], "limits": new["limits"], "shift": e["odom"]["offset"], "age": jp.zeros(n), "deadline": t["late"] * nominal,
                 "hold": jp.where(e["wait"] | (kind == STILL), new["wait"], new["hold"]), "kind": kind, "on": jp.broadcast_to((kind != STILL)[:, None], (n, 2)),
                 "cancel": jp.where(practice & new["cancels"] & ~stop, new["cancel"] * nominal, jp.inf), "since": jp.zeros(n)}
@@ -269,11 +282,16 @@ class TargetCommand(VelocityCommand):
         old = ~e["fresh"]
         ended, missed = old & e["stand"] & (e["hold"] <= 0.0), old & ~e["stand"] & (e["age"] > e["deadline"])
         stop = old & ~e["stand"] & ~missed & (e["age"] > e["cancel"])
+        if self.losing:
+            lose = old & ~e["stand"] & ~missed & ~stop & (e["age"] > e["lose"])
+            stop, limits = stop | lose, e["limits"]  # the rewards count from "stay here", where braking ends; the policy sees nothing of it
         way = self._true_way(e, root_pos, root_quat)
         miss = jp.stack([jp.linalg.norm(way[:, :2], axis=1), jp.abs(way[:, 2])], 1)
         due = e["fresh"] | ended | missed | stop
         real, been = e["kind"] != STILL, e["been"]  # "stay here" is all but free: not counted
         e = where(due, {**e, **self._new_target(e, here, new, stop | (e["fresh"] & e["wait"]), practice)}, e)
+        if self.losing:
+            e = {**e, "without": jp.where(due, lose, e["without"]), "limits": jp.where(lose[:, None], limits, e["limits"]), "hold": jp.where(lose, new["losing"]["hold"], e["hold"])}
         if self.faults:
             e = {**e, "odom": self._jump(e["odom"], new["faults"], due)}
             here = here.at[:, :2].set(e["odom"]["read"][:, :2])
@@ -288,6 +306,9 @@ class TargetCommand(VelocityCommand):
         # -- the way there and the speed
         way = L.way(here, target, xp=jp)
         raw, on = L.wanted(way, ahead, e["on"], e["limits"], jp, jp.minimum(e["width"], band), **self.law)
+        if self.losing:  # as GOLEM's walk_target.py in its states "lost" and "strayed": a way of 0, no speed, the limits as they were
+            none = e["without"][:, None]
+            way, raw, on = jp.where(none, 0.0, way), jp.where(none, 0.0, raw), on & ~none
         if self.final:  # as evals/common/target_walk.py: out of corrections, or arrived for so long that the move is over
             stood, (off, off_turn, off_s) = s["env"]["stand"] & ~due, self.final["reopen"]
             over = stood & (e["quiet"] >= self.final["final"] - 1e-4)
@@ -305,6 +326,8 @@ class TargetCommand(VelocityCommand):
         e = {**e, "at": at, "ahead": ahead, "way": way, "on": on, "raw": raw, "command": L.follow(e["command"], raw, dt, jp), "stand": arrived,
              "target": target - e["shift"], "been": e["been"] | arrived, "ended": ended & real, "missed": missed & real, "lost": missed & real & been, "miss": miss, "arrived": arrived & (due | ~s["env"]["stand"]),
              "restart": ~arrived & ~due & s["env"]["stand"], "fresh": jp.zeros_like(due), "wait": jp.zeros_like(due)}
+        if self.losing:
+            e["arrived"] = e["arrived"] & ~e["without"]
         # -- a stretch of walking is judged when it ends, by the speeds asked during it
         count = jp.maximum(e["seg_steps"], 1.0)[:, None]
         judged = self._end_segments({"env": {**e, "seg_cmd": e["seg_cmd"] / count}, "all": s["all"]}, e["arrived"] | due, jp.zeros_like(due))
