@@ -22,6 +22,9 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--colliders", choices=["full", "old"], default="full")
 WP.add_arguments(parser)
+import importlib.util
+if importlib.util.find_spec("isaaclab_newton"):
+    raise SystemExit("not ported to Isaac Lab 3.x yet: run it under 2.3 (env_isaaclab)")
 from isaaclab.app import AppLauncher  # noqa: E402
 
 AppLauncher.add_app_launcher_args(parser)

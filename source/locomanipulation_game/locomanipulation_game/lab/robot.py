@@ -75,7 +75,10 @@ def set_wrench(asset, forces, torques, body_ids, positions=None, is_global=False
                                         body_ids=torch.as_tensor(body_ids, device=asset.device), is_global=is_global)
         return
     parts = asset.__dict__.setdefault("_lmg_wrenches", {})
-    parts[tuple(int(b) for b in body_ids)] = dict(forces=forces, torques=torques, positions=positions, is_global=is_global)
+    key = tuple(int(b) for b in body_ids)
+    if any(set(key) & set(other) for other in parts if other != key):
+        raise ValueError(f"set_wrench: links {key} overlap another caller's ({list(parts)}): 2.3 would replace that wrench, here they'd add")
+    parts[key] = dict(forces=forces, torques=torques, positions=positions, is_global=is_global)
     composer.reset()
     for ids, part in parts.items():
         composer.add_forces_and_torques_index(body_ids=torch.tensor(ids, dtype=torch.int32, device=asset.device), **part)

@@ -60,6 +60,8 @@ class View:
     def __getattr__(self, name):
         if name in COPIED_LATE:
             raise AttributeError(f"{name}: 3.x copies it at the first read, after the startup events; keep a copy of your own")
+        if name.startswith(("root_link_vel", "root_link_lin_vel", "root_link_state")):
+            raise AttributeError(f"{name}: PhysX 3.1 gives the centre of mass's velocity here; take the root's own from body_link_lin_vel_w")
         if name in ("default_joint_stiffness", "default_joint_damping"):
             if self._asset is None:
                 raise AttributeError(f"{name}: ask through data(asset)")

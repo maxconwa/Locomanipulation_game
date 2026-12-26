@@ -14,6 +14,9 @@ fire). Exit 0 on PASS.
 import argparse
 import sys
 
+import importlib.util
+if importlib.util.find_spec("isaaclab_newton"):
+    raise SystemExit("not ported to Isaac Lab 3.x yet: run it under 2.3 (env_isaaclab)")
 from isaaclab.app import AppLauncher
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

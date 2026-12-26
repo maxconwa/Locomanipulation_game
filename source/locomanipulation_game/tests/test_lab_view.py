@@ -60,6 +60,8 @@ def test_nothing_is_guessed_or_written():
         d.quat_w
     with pytest.raises(AttributeError):
         d.net_forces_w_history
+    with pytest.raises(AttributeError, match="centre of mass"):
+        d.root_link_lin_vel_w
     with pytest.raises(AttributeError):
         d.joint_pos = 1
 

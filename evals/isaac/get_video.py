@@ -46,6 +46,9 @@ parser.add_argument("--squat_offset", type=float, default=-0.3,
                     help="Legs and arms: the pelvis drop (m, as a negative offset) the closing squat goal needs at"
                          " least; 0 = no squat goal.")
 parser.add_argument("--program", help="A MuJoCo video's program (.program.json) to run exactly.")
+import importlib.util
+if importlib.util.find_spec("isaaclab_newton"):
+    raise SystemExit("not ported to Isaac Lab 3.x yet: run it under 2.3 (env_isaaclab)")
 from isaaclab.app import AppLauncher  # noqa: E402
 
 AppLauncher.add_app_launcher_args(parser)
