@@ -812,7 +812,7 @@ class ArmTargetsCommand(CommandTerm):
             print(f"\t\tarm {arm}: {torch.bincount(low, minlength=len(drops)).tolist()}")
         data = {"settings": settings, "body_names": list(cfg.body_names), "poses": poses, "joints": joints,
                 "masks": masks, "drops": drops, "rest_pose": self._kin.rest_pose(self._default_arm_q)}
-        if path:
+        if path and getattr(env.cfg, "training", True):  # an evaluation leaves the run's own pool alone
             os.makedirs(log_dir, exist_ok=True)
             torch.save(data, path)
         return data
