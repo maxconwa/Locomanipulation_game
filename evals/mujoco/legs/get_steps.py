@@ -23,6 +23,10 @@ Seeds: robot e starts from seed + e, so seeds closer than the number of episodes
 
 --tau: another time constant of the command low-pass than the run's (s; 0: none). --mirrored: the legs' action is the mean of
 the policy's and of its mirror image's (symmetry.LegsMirrorSpec, each with its own LSTM state): a policy without a side.
+
+Legs that also see a target get the plain speeds with no target there: --target_inputs zero: all 8 inputs 0; neutral: no way left (0, cosine 1)
+and the middle limits of the training, inputs they know; ahead: a target that stays AHEAD in front of the robot, the way the speed points,
+with the speed as its limits (no lower than training's), and none left once the speed is 0. The json's `follow` is the steady speed done over the one asked, and its error.
 """
 
 import argparse
@@ -77,6 +81,37 @@ def steady(track: np.ndarray, cmd: np.ndarray, dt: float) -> list[float]:
     return (v.mean(0) - cmd).tolist()
 
 
+class PlainSpeed:
+    """In the place of sim.walk (evals/common/target_walk.py): the sim's own low-passed velocity command, and target inputs that never change."""
+
+    def __init__(self, sim, inputs):
+        self.sim, self.inputs = sim, inputs
+
+    @property
+    def command(self):
+        return self.sim.cmd_filtered[None]
+
+    @property
+    def walking(self):
+        return np.array([bool(np.any(self.sim.vel_cmd))])
+
+    def seen(self):
+        if self.inputs != "ahead":
+            return np.array([TARGET_INPUTS[self.inputs]])
+        from evals.common.target_walk import L
+        v = np.asarray(self.sim.vel_cmd, float)
+        speed, turn = np.linalg.norm(v[:2]), abs(v[2])
+        way = np.array([[*(v[:2] / max(speed, 1e-9) * AHEAD[0]), np.sign(v[2]) * AHEAD[1]]])
+        return L.inputs(way, np.maximum([[speed, turn]], L.least(L.PICKED["slowest"])))
+
+    def step(self, pose):
+        pass
+
+
+TARGET_INPUTS = {"zero": (0.0,) * 8, "neutral": (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.35, 0.65), "ahead": None}
+AHEAD = (1.5, 1.0)  # m, rad
+
+
 class Mirrored:
     """The mean of the legs policy's action and of its mirror image's."""
 
@@ -113,6 +148,8 @@ def job(spec):
     if a["mirrored"]:
         sim.actors["legs"] = Mirrored(lambda: R.actor(a["export"], "legs"), mirror_spec(sim.obs_terms["legs"]))
     sim.track_moves, sim.no_distance, sim.odometry_case = True, a["no_distance"], (a["seed"], e)
+    if "target" in sim.obs_terms["legs"]:
+        sim.walk = PlainSpeed(sim, a["target_inputs"])
     sim.reset(np.random.default_rng(a["seed"] + e))
     R.reset_actors(sim)
     pool = R.GoalPool(settings)
@@ -178,6 +215,13 @@ def summary(rows: list[dict]) -> dict:
            "bias_forward": float(E[:, 0].mean()), "bias_right": float(-E[:, 1].mean()), "bias_right_turn": float(-E[:, 2].mean())}
     V = np.array([r["steady"] for r in ok if r["steady"] is not None])
     out["steady_bias"] = {"forward": float(V[:, 0].mean()), "right": float(-V[:, 1].mean()), "turn_right": float(-V[:, 2].mean())}
+    out["follow"] = {}
+    for d in DIRECTIONS:
+        k = [r for r in ok if r["direction"] == d and r["steady"] is not None]
+        if k:
+            asked, off = np.array([command((d, r["speed"], 0)) for r in k]), np.array([r["steady"] for r in k])
+            out["follow"][d] = {"n": len(k), "done": float(np.median(((asked + off) * asked).sum(1) / (asked**2).sum(1))),
+                                "error": float(np.sqrt((off[:, :2] ** 2).sum(1).mean())), "turn_error": float(np.sqrt((off[:, 2] ** 2).mean()))}
     out["steps"] = {}
     for kind, limit in (("walks", STEP_M), ("turns", STEP_RAD)):
         short = [r for r in rows if ("turn" in r["direction"]) == (kind == "turns")
@@ -245,6 +289,7 @@ def main() -> int:
     p.add_argument("--tau", type=float)
     p.add_argument("--mirrored", action="store_true")
     p.add_argument("--no_distance", action="store_true", help="A policy that sees its distance to the target gets 0 instead.")
+    p.add_argument("--target_inputs", default="zero", choices=list(TARGET_INPUTS), help="What legs that also see a target get in its inputs.")
     p.add_argument("--arms", default="goal", choices=["goal", "rest"])
     p.add_argument("--plant", default="robocasa", choices=["robocasa", "isaac"])
     p.add_argument("--drive", default="on", choices=["on", "off"])
