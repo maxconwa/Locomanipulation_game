@@ -29,6 +29,19 @@ FAULTS = dict(drop_rate=0.1, drop_s=(0.0, 0.5), jump_rate=0.05, jump_m=(0.0, 0.0
 # GOLEM's controller does after a lost or impossible reading. --slow_readings: this share of the episodes with readings this late (steps): one real
 # recording in nine had them 141 ms later than its quickest one at 95 %, 205 ms at most.
 LOSING, SLOW = dict(at=(0.1, 0.9), hold_s=(2.0, 6.0)), dict(delay_steps=(15, 25))
+# --plain_speeds: this share of the time the robot is driven by a plain speed, drawn, low-passed and paid as in the run it starts from, and the 8
+# target inputs are 0 (target_law.nothing). leaves: the chance that a target follows a speed. PLAIN_S, TARGET_S: s, how long each lasts on average
+# (a target: 11.6 for a point that does what it is asked, about 17 in the full run of 25 Dec 2026).
+# INTERRUPTS: of the changes from a target to a speed, the share that comes while it is still under way, at a share of the nominal time.
+PLAIN, PLAIN_S, TARGET_S, INTERRUPTS = dict(leaves=0.25, at=(0.1, 0.9)), 6.0, 14.0, 1.0 / 3.0
+
+
+def plain(share: float) -> dict:
+    """The chances at a new command that give `share` of the time."""
+    comes = PLAIN["leaves"] * share / (1.0 - share) * TARGET_S / PLAIN_S
+    return {**copy.deepcopy(PLAIN), "share": share, "comes": comes * (1.0 - INTERRUPTS), "takes": comes * INTERRUPTS}
+
+
 # In units of the reward: per restart, per missed target, per second under way beyond the nominal time. What pays, from the rates measured with
 # the start here (standing 13.32, late 10.35, walking 9.69 a second, before these costs), averaged over whole targets of 2 to 12 s under way, held
 # for 4 s: without a cost for being late, arriving at once is only .1 to .4 a second ahead of arriving just before the deadline, and no cost for
@@ -51,7 +64,7 @@ HAND_GOALS = dict(postures=dict(weights=(2, 1, 1, 1, 1), noise=0.05,  # prep, st
 LEAST_STD = 0.05                      # of a new input's scaler
 
 
-def apply(cfg: dict, carry: bool = True, wide: float = 0.0, hand_goals=(0.0, 0.0), lost: float = 0.0, slow: float = 0.0, **learn) -> dict:
+def apply(cfg: dict, carry: bool = True, wide: float = 0.0, hand_goals=(0.0, 0.0), lost: float = 0.0, slow: float = 0.0, plain_speeds: float = 0.0, **learn) -> dict:
     old_inputs = copy.deepcopy(cfg["observations"]["legs"])
     cfg = target.apply(cfg)
     cfg["observations"]["legs"] = {**old_inputs, "target": cfg["observations"]["legs"]["target"]}  # the old ones in their old places, the new one last
@@ -65,6 +78,8 @@ def apply(cfg: dict, carry: bool = True, wide: float = 0.0, hand_goals=(0.0, 0.0
         cfg["target"]["losing"] = {**LOSING, "share": lost}
     if slow:
         cfg["target"]["odometry"]["slow"] = {**SLOW, "share": slow}
+    if plain_speeds:
+        cfg["target"]["plain"] = plain(plain_speeds)
     if any(hand_goals):
         cfg["commands"]["arm_targets"]["more"] = {k: {**copy.deepcopy(HAND_GOALS[k]), "share": x} for k, x in zip(("postures", "near"), hand_goals)}
     cfg["waypoint"] = w = {**LEARN, **learn}

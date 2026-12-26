@@ -92,6 +92,12 @@ def inputs(way, limits, xp=np):
     return xp.concatenate([cut(CUT), cut(FINE), xp.stack([xp.sin(way[:, 2]), xp.cos(way[:, 2])], 1), limits], 1)
 
 
+def nothing(n, xp=np):
+    """(N, 8) the inputs without a target, of a policy trained with plain speeds too (train.py --plain_speeds): all 0, the speed input alone
+    counts. Never the inputs of a target, not even of one that is reached: there the cosine is 1 and the limits are least() or more."""
+    return xp.zeros((n, INPUTS))
+
+
 def stay(command, xp=np):
     """(N, 3) where, in the stance frame, a robot at this command comes to rest: the target that means "stop here"."""
     v = _length(command[:, :2], xp)

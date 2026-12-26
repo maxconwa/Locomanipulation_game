@@ -59,6 +59,7 @@ ap.add_argument("--wide_kernel", type=float, default=0.0, metavar="SHARE", help=
 ap.add_argument("--hand_goals", type=float, nargs=2, default=(0.0, 0.0), metavar=("POSTURES", "NEAR"), help="with --waypoint: these shares of the fresh hand goals are the "
                 "block skills' postures, and pairs with both hands near or behind the body (waypoint.HAND_GOALS)")
 ap.add_argument("--lost_targets", type=float, default=0.0, metavar="SHARE", help="with --waypoint: in this share of the targets it is taken away under way, for 2 to 6 s (waypoint.LOSING)")
+ap.add_argument("--plain_speeds", type=float, default=0.0, metavar="SHARE", help="with --waypoint: this share of the time a plain speed command and no target, its 8 inputs 0 (waypoint.PLAIN)")
 ap.add_argument("--slow_readings", type=float, default=0.0, metavar="SHARE", help="with --waypoint: this share of the episodes with readings 150 to 250 ms late (waypoint.SLOW)")
 ap.add_argument("--njmax", type=int, default=400, help="room for constraint rows per robot; the run stops, with a checkpoint, once one needs 95 %% of it. 200: about a tenth faster")
 ap.add_argument("--max_falls", type=float, default=None, help="falls per robot-minute: stop, with a checkpoint, if the mean of 1,000 steps is over it once the first 5,000 are past, or that of any 500 steps over 1.0")
@@ -85,7 +86,7 @@ if a.waypoint:
         raise SystemExit("--waypoint goes with either --start_from or --resume, not with --target, --short_moves or --after_warm")
     if a.critic_only_steps % cfg["agent"]["agent"]["rollouts"]:
         raise SystemExit("--critic_only_steps: whole rollouts")
-    cfg = waypoint.apply(cfg, not a.no_carry, wide=a.wide_kernel, hand_goals=a.hand_goals, lost=a.lost_targets, slow=a.slow_readings, critic_only_steps=a.critic_only_steps, legs_lr=a.legs_lr, max_lr=a.max_lr)
+    cfg = waypoint.apply(cfg, not a.no_carry, wide=a.wide_kernel, hand_goals=a.hand_goals, lost=a.lost_targets, slow=a.slow_readings, plain_speeds=a.plain_speeds, critic_only_steps=a.critic_only_steps, legs_lr=a.legs_lr, max_lr=a.max_lr)
 elif a.start_from:
     raise SystemExit("--start_from is for --waypoint")
 agent, rollout = cfg["agent"]["agent"], cfg["agent"]["agent"]["rollouts"]
@@ -311,7 +312,7 @@ for it in range(first_it, -(-steps // rollout)):
         put("Target/restarts_per_arrival", m["restart"] / max(float(m["arrived"]), 1e-9))
         put("Target/held_share", m["ended"] / max(float(m["missed"] + m["ended"]), 1e-9))
         put("Target/falls_per_robot_minute", kept[-1]["falls"])
-        for k in ("share_carried", "fell_carried", "share_without", "fell_without"):
+        for k in ("share_carried", "fell_carried", "share_without", "fell_without", "share_plain", "fell_plain"):
             if k in m:
                 put(f"Target/{k}", m[k])
     for k, v in log["feet"].items():

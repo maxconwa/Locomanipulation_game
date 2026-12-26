@@ -150,13 +150,16 @@ def walk(steps, n=256, change=None, move=None, **more):
 
     def one(carry, i):
         s, pose, v = carry
-        s = c.step(s, jp.concatenate([pose[:, :2], jp.ones((n, 1))], 1), quat(pose[:, 2]), v, i, c.draw(jax.random.fold_in(jax.random.PRNGKey(3), i), n, None), jp.ones((), bool), 1.0)
+        s = c.step(s, jp.concatenate([pose[:, :2], jp.ones((n, 1))], 1), quat(pose[:, 2]), v, i, c.draw(jax.random.fold_in(jax.random.PRNGKey(3), i), n, jp.zeros(n, bool)), jp.ones((), bool), 1.0)
         e = s["env"]
         out = {k: e[k] for k in ("stand", "restart", "reopened", "arrived", "raw", "command", "tried", "quiet", "age", "kind", "limits", "way", "missed", "ended", "target")}
         out |= {"force": c.carried(s) if c.carry else jp.zeros((n, 2)), "around": e["carry"]["around"] if c.carry else jp.zeros(n), "read": e["odom"]["read"], "blind": e["odom"]["blind"], "offset": e["odom"]["offset"],
                 "pose": pose, "stage": jp.stack([s["all"]["stage"][k] for k in ("lin", "ang")])}
         if c.losing:
             out["without"] = e["without"]
+        if c.plain:
+            out |= {"plain": e["plain"], "speed": e["speed"], "seen": c.odometry(s), "critic": c.target_error(s, jp.concatenate([pose[:, :2], jp.ones((n, 1))], 1), quat(pose[:, 2])),
+                    "off": c.pose_error(s, jp.concatenate([pose[:, :2], jp.ones((n, 1))], 1), quat(pose[:, 2]))[0]}
         v = v + DT / 0.3 * (e["command"] - v)
         if move is not None:
             pose = pose + move(i, e)
@@ -228,6 +231,38 @@ def test_a_lost_target_leaves_no_way_and_no_speed_until_the_next():
         assert len(speed) < 150 or (speed[-1] == 0).all()
     assert (o["kind"][1:][end] != target.STILL).mean() > 0.8  # and then another one
     print(f"{begin.sum()} lost, {100 * gone.mean():.1f} % of the time without a target")
+
+
+def test_plain_speeds_and_targets_take_turns():
+    cfg = waypoint.apply(config.load(100), lost=0.3, plain_speeds=0.3)["target"]
+    assert "plain" not in CFG["target"]
+    c, o = walk(6000, n=384, change={"losing": cfg["losing"], "plain": cfg["plain"]})
+    P, G, S = o["plain"], o["without"], o["stand"]
+    print(f"plain {100 * P.mean():.1f} % of the time ({100 * P[:300].mean():.1f} at first), without a target {100 * G.mean():.1f} %")
+    assert 0.25 < P.mean() < 0.4 and not (P & G).any()
+    # the inputs: all 0 without a target, whichever way it is without; never with one
+    assert (o["seen"][P | G] == 0).all() and (o["seen"][~(P | G)][:, 6:] >= np.array([0.2, 0.3]) - 1e-6).all()
+    # the speed: main's draws through main's low-pass, and the law's own ramp for a target
+    now, before = P[1:], o["command"][:-1]
+    np.testing.assert_allclose(o["command"][1:][now], (before + c.alpha * (o["speed"][1:] - before))[now], atol=1e-6)
+    rest = ~P[1:] & ~P[:-1]
+    np.testing.assert_allclose(o["command"][1:][rest][:5000], target.L.follow(before[rest][:5000], o["raw"][1:][rest][:5000], DT), atol=1e-5)
+    speed = o["speed"][P]
+    assert np.abs(speed[:, :2]).max() <= 0.5 and np.abs(speed[:, 2]).max() <= 1.0 and 0.15 < (speed == 0).all(1).mean() < 0.35
+    assert (S[P] == (speed == 0).all(1)).all() and not o["ended"][1:][P[:-1]].any() and not o["missed"][1:][P[:-1]].any()
+    # both changes happen while walking, and the speed goes on from where it was
+    to, back = P[1:] & ~P[:-1], ~P[1:] & P[:-1]
+    under_way = to & ~S[:-1] & (np.linalg.norm(o["command"][:-1], axis=-1) > 0.1)
+    assert to.sum() > 100 and back.sum() > 100 and under_way.sum() > 20 and (back & (np.linalg.norm(o["command"][:-1], axis=-1) > 0.1)).sum() > 50
+    assert np.linalg.norm(np.diff(o["command"], axis=0), axis=-1)[to].max() <= c.alpha * np.linalg.norm([1.0, 1.0, 2.0]) + 1e-6  # the low-pass, no jump
+    # what is paid: walking has no place to be at; standing it is where the speed led it, and the critic sees the way back there
+    assert (o["off"][P & ~S] == 0).all() and np.median(o["off"][P & S]) > 0 and np.percentile(o["off"][P & S], 95) < 0.25
+    assert (o["critic"][P & ~S][:, :8] * np.array([1, 1, 1, 1, 1, 0, 1, 1]) == 0).all() and (o["critic"][P][:, 6:8] == 0).all()
+
+
+def test_a_reached_target_and_no_target_differ_in_the_inputs():
+    at = target.L.inputs(np.zeros((1, 3)), np.array([target.L.least(target.L.PICKED["slowest"])]))
+    assert np.abs(at - target.L.nothing(1)).max() >= 0.3 and (target.L.nothing(1) == 0).all()
 
 
 def test_slow_readings_come_in_their_share_of_the_episodes_and_leave_the_others():

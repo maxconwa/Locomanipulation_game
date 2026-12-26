@@ -336,6 +336,8 @@ class Env:
                 step_log.update(share_carried=pushed.mean(), fell_carried=(fell & pushed).sum())
             if self.velocity.losing:
                 step_log.update(share_without=c["without"].mean(), fell_without=(fell & c["without"]).sum())
+            if self.velocity.plain:
+                step_log.update(share_plain=c["plain"].mean(), fell_plain=(fell & c["plain"]).sum())
         lam = self._lambdas(e["share"], ramp)
         reward = {b: own[b] + lam[b] * track[OTHER[b]] for b in AGENTS}
         size = jp.linalg.norm(state.foot_force, axis=-1).max(1)  # per foot, the step's peak
