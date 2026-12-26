@@ -15,7 +15,7 @@ from isaaclab.assets import ArticulationCfg
 from isaaclab.utils import configclass
 
 from locomanipulation_game.lab import motors
-from locomanipulation_game.lab.usd import marks_on_meshes
+from locomanipulation_game.lab.usd import marks_on_meshes, mass_on_frames
 
 from .h1_2_colliders import COLLIDER_SETS, add_colliders
 from .h1_2_dynamics import load_armatures
@@ -88,6 +88,7 @@ def spawn_h1_2(prim_path, cfg, translation=None, orientation=None, **kwargs):
         add_colliders(prim)
     if motors.NEW:  # Isaac Lab 3.x: Newton needs the marks on the meshes; 2.3's PhysX keeps the USD as it is
         marks_on_meshes(prim)
+        mass_on_frames(prim)
     return prim
 
 

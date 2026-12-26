@@ -25,3 +25,24 @@ def marks_on_meshes(root) -> int:
         UsdPhysics.MeshCollisionAPI.Apply(meshes[0]).CreateApproximationAttr().Set(how)
         moved += 1
     return moved
+
+
+def mass_on_frames(root) -> list:
+    """Frames without a mass in the URDF (camera, IMU, lidar, logo): PhysX gives each 1 kg and 1e-4 kg m^2, which the event massless_frames
+    turns into 0.01 kg; Newton gives them 0, and the event's ratio 0.01 / 0 makes their inertia NaN (Steel's whole state with it).
+    Writes PhysX's values; returns the frames' names."""
+    from pxr import Gf, Usd, UsdPhysics
+
+    done = []
+    for p in Usd.PrimRange(root):
+        if not p.HasAPI(UsdPhysics.RigidBodyAPI):
+            continue
+        has = p.HasAPI(UsdPhysics.MassAPI) and (UsdPhysics.MassAPI(p).GetMassAttr().Get() or 0.0) > 0.0
+        if has or any(q.HasAPI(UsdPhysics.CollisionAPI) for q in Usd.PrimRange(p)):
+            continue
+        mass = UsdPhysics.MassAPI.Apply(p)
+        mass.CreateMassAttr().Set(1.0)
+        mass.CreateDiagonalInertiaAttr().Set(Gf.Vec3f(1e-4))
+        mass.CreateCenterOfMassAttr().Set(Gf.Vec3f(0.0))
+        done.append(p.GetName())
+    return done
