@@ -2,7 +2,12 @@
 
 Isaac's default limit stiffness and damping give stops with a damping ratio near 0.1, and MuJoCo has no joint speed limit: at 100 Hz
 a wrist (0.003 to 0.0075 kg m^2 of armature, 19 N m) can swing between its stops, faster each time, until its state is no longer
-finite. PhysX limits the speed itself. No effect under 2.3, nor in PhysX or Steel."""
+finite. No effect under 2.3, nor in PhysX or Steel.
+
+What differs from PhysX, which limits the speed inside its solver: the cut comes after the solve, without a reaction on the other joints
+or the pelvis, so a step that cuts doesn't keep the momentum. locomanipulation_mjx/DIFFERENCES.md ("Joint speed limits") has numbers: 40 N m held on
+one ankle in free flight for 0.1 s turn the shin at 3.6 rad/s, against 0.5 with a joint impulse that keeps it. solref 0.02 is two physics
+steps at 100 Hz, the least MuJoCo recommends: look at it again with another step."""
 import warp as wp
 
 from .view import is_new

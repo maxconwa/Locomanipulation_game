@@ -939,6 +939,8 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """The joint position limits: GolemSysID's measured stops (assets/h1_2_joint_limits.yaml) written over the USD's at
     load (LocoManipMarlEnv._set_measured_joint_limits); False: the USD's. The target clip and the e-stop follow the
     measured stops either way (golem_safety.py)."""
+    firm_joints: bool = True
+    """Isaac Lab 3.x with MJWarp only (lab/newton.py): MuJoCo's own joint stops, joint speeds cut to their limits after each step."""
     action_delay_range: tuple[int, int] | None = (1, 3)
     """ACTION_DELAY_RANGE_MS in physics steps (sync_physics_rate writes it for sim.dt): the steps each env's joint targets reach the robot late, drawn at each reset; None: on time."""
     action_delay_warm_start_range: tuple[int, int] | None = (0, 0)

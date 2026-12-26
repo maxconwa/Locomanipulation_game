@@ -53,6 +53,7 @@ from .symmetry import LegsMirrorSpec
 from .locomanip_marl_env_cfg import ARM_COMMAND, LocoManipMarlEnvCfg
 from locomanipulation_game.lab.model import shape_friction
 from locomanipulation_game.lab.robot import body_props, imu_reading, refresh_after_reset
+from locomanipulation_game.lab.newton import firm_joints
 from locomanipulation_game.lab.view import data as lab_data
 
 
@@ -64,6 +65,9 @@ class LocoManipMarlEnv(DirectMARLEnv):
         cfg.sync_derived()
         super().__init__(cfg, render_mode, **kwargs)
         self._set_measured_joint_limits()
+        firm = self.cfg.firm_joints and firm_joints(self.scene["robot"])
+        print("[INFO] Joint stops and speeds:", "firm stops, speeds cut to their limits after each step (lab/newton.py)"
+              if firm else "the engine's own")
         self._set_soft_joint_limits()
         # each episode's own length in policy steps (cfg.episode_length_range_s; mdp.episode_limit_reached), drawn at
         # its reset; None: every episode max_episode_length (episode_length_range_s None)
