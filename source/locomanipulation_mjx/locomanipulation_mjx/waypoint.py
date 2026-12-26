@@ -10,6 +10,7 @@ target.py, whose rewards, targets and odometry it keeps; without the option noth
 - at first only the critics learn, then the legs too, with a small, capped rate, little exploration noise and no entropy bonus.
   The arms' actor and every scaler stay as they are for the whole run."""
 import copy
+import json
 import math
 
 import jax.numpy as jp
@@ -97,6 +98,27 @@ def too_many_falls(past, start, limit) -> str:
     if (at - start >= 500 and few > 1.0) or (at - start >= 6000 and many > limit):
         return f"falls per robot-minute: {few:.2f} over 500 steps, {many:.2f} over 1,000 (limits 1.0 and {limit})"
     return ""
+
+
+def reference(past) -> list:
+    """What fading() compares with: the rollouts of steps 5,000 to 10,000."""
+    return [r for r in past if 5000 < r["step"] <= 10000]
+
+
+def history(file, start) -> list:
+    """`past` of the run that is continued, up to the checkpoint; [] where it kept none (before 26 Dec 2026)."""
+    return [r for r in json.loads(file.read_text()) if r["step"] <= start] if file.exists() else []
+
+
+def plant(line: str) -> str:
+    """The physics line of params/backend.txt without what only sizes the buffers."""
+    return line.strip().split(", arm goal slots")[0]
+
+
+def physics_of(file) -> str:
+    """plant() of a run's params/backend.txt; "" where it names none."""
+    lines = file.read_text().splitlines() if file.exists() else []
+    return next((plant(x) for x in lines if x.startswith("physics ")), "")
 
 
 def fading(past) -> str:

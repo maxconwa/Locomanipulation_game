@@ -1,6 +1,7 @@
 """Training for targets from a policy that already walks (waypoint.py): it starts as exactly that policy, the law's rules for the
 end of a move, the hidden force, the readings' faults, the costs, and who learns when."""
 import copy
+import json
 import math
 import os
 
@@ -253,6 +254,25 @@ def test_the_guard_against_fading():
         return [{"step": s, **(first if s < 20000 else then)} for s in range(48, 30049, 48)]
     assert not waypoint.fading(past(1.0, 0.1, 0.2)) and not waypoint.fading(past(0.9, 0.1, 0.2))
     assert waypoint.fading(past(0.9, 0.12, 0.2)) and waypoint.fading(past(1.0, 0.12, 0.3)) and not waypoint.fading(past(0.9, 0.12, 0.3)[:600])
+
+
+def test_a_continued_run_keeps_what_fading_compares_with(tmp_path):
+    good, bad = dict(reward=1.0, lin_err=0.1, falls=0.2, cos=0.9, action_change=-1.0), dict(reward=0.3, lin_err=0.3, falls=1.2, cos=0.9, action_change=-1.0)
+    rows = [{"step": s, **(good if s < 40000 else bad)} for s in range(48, 48001, 48)]
+    file = tmp_path / "past.json"
+    assert waypoint.history(file, 38400) == []
+    file.write_text(json.dumps(rows))
+    kept, later = waypoint.history(file, 38400), rows[800:]
+    assert kept[-1]["step"] == 38400 and later[0]["step"] == 38448 and waypoint.reference(kept)
+    assert waypoint.fading(kept + later) == waypoint.fading(rows) != ""
+    assert not waypoint.fading(later) and not waypoint.reference(later)  # why it is kept: without it nothing is ever worse
+
+
+def test_the_plant_of_a_run_is_read_from_its_folder(tmp_path):
+    line, file = "physics 100 Hz, MuJoCo steps in each 4, soles points, impratio 20", tmp_path / "backend.txt"
+    assert waypoint.physics_of(file) == ""
+    file.write_text(f"locomanipulation_mjx\ncommit 1af851e\n{line}, arm goal slots 96\nstarts from x\n")
+    assert waypoint.physics_of(file) == line == waypoint.plant(f"{line}, arm goal slots 8\n")
 
 
 # ------------------------------------------------------------ in the whole env

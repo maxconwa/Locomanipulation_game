@@ -42,6 +42,7 @@ ap.add_argument("--speed_cap", action="store_true", help=SPEED_CAP + ": ankles 9
 ap.add_argument("--grippers", default="mjcf", choices=["mjcf", "isaac"], help="whose gripper masses: the MJCF's, 0.51 kg a hand, or the ones Isaac trains with, 0.45")
 ap.add_argument("--resume", type=Path, default=None, help="continue from this run's checkpoints/agent_<step>.pt, in a new run folder: --steps stays the total. "
                 "Episodes, the tracking windows and the arm goals' counts start afresh")
+ap.add_argument("--other_physics", action="store_true", help="with --resume or --start_from: go on although the physics line in that run's params/backend.txt is another one")
 ap.add_argument("--resume_lr", type=float, nargs=2, default=None, metavar=("LEGS", "ARMS"), help="the learning rates to go on with where the checkpoint has no optimizer/ file (Adam then starts at zero)")
 ap.add_argument("--friction", default="static", choices=FRICTIONS, help="which of Isaac's two coefficients holds a foot; stickslip: the static one until it slips, then the dynamic")
 ap.add_argument("--short_moves", type=int, default=0, choices=[0, 1, 2, 3], help="short_moves.py: 1 practice, 2 the distance pays too, 3 the policy sees it too")
@@ -99,6 +100,18 @@ if a.start_from:
     resumed = {"nets": torch.load(a.start_from, map_location="cpu", weights_only=False),
                "env": torch.load(a.start_from.parents[1] / f"curriculum/state_{old}.pt", map_location="cpu", weights_only=False)["env_state"]}
     clock = waypoint.clock_of(resumed["env"].get("clock", {}))
+env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap, grippers=a.grippers, friction=a.friction)
+o = env.m.opt
+physics = (f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, friction {env.friction}, {SPEED_CAP if a.speed_cap else 'no joint speed limits'}, gripper masses {a.grippers}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
+           f" impratio {o.impratio:g}, arm goal slots {env.goals.slots}\n")
+source = a.resume or a.start_from
+if source:
+    before = waypoint.physics_of(source.parents[1] / "params/backend.txt")
+    if before != waypoint.plant(physics) and not a.other_physics:
+        raise SystemExit(f"{source} was trained with other physics (or its run doesn't say which). Give its options, or --other_physics if the change is meant.\n  then: {before}\n  now:  {waypoint.plant(physics)}")
+history = waypoint.history(a.resume.parents[1] / "curriculum/past.json", start) if a.resume else []  # per rollout, for the stops
+if a.fade and start > 10000 - rollout and not waypoint.reference(history):
+    raise SystemExit(f"--fade compares with steps 5,000 to 10,000, and {a.resume.parents[1]} kept no record of them: leave --fade out")
 run = a.logs / f"{a.family}-{datetime.now():%Y-%m-%d_%H%M}_{a.name}"
 if run.exists():
     raise SystemExit(f"{run} exists: a run of this name started this minute")
@@ -113,11 +126,8 @@ full = json.loads(json.dumps(cfg).replace("<repo>", str(REPO)))
 git = lambda *c: subprocess.run(["git", "-C", str(REPO), *c], capture_output=True, text=True).stdout.strip()  # noqa: E731
 (run / "params/backend.txt").write_text(f"locomanipulation_mjx (MuJoCo Warp + JAX)\ncommit {os.environ.get('LMG_COMMIT') or git('rev-parse', 'HEAD') + (' with local changes' if git('status', '--porcelain') else '')}\n")
 
-env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap, grippers=a.grippers, friction=a.friction)
 with open(run / "params/backend.txt", "a") as f:
-    o = env.m.opt
-    f.write(f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, friction {env.friction}, {SPEED_CAP if a.speed_cap else 'no joint speed limits'}, gripper masses {a.grippers}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
-            f" impratio {o.impratio:g}, arm goal slots {env.goals.slots}\n")
+    f.write(physics)
 
 
 def readme(result=""):
@@ -225,6 +235,7 @@ def save(at, S):
              "clock": {"step": int(w["step"]), "enabled": bool(w["enabled"]), "enabled_at": int(w["enabled_at"]), "streak": int(w["streak"])}}
     for name in (f"state_{at}.pt", "state_latest.pt"):
         torch.save({"env_state": state}, run / "curriculum" / name)
+    (run / "curriculum/past.json").write_text(json.dumps(past))
 
 
 writer, stop = SummaryWriter(str(run)), []
@@ -232,7 +243,7 @@ signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 signal.signal(signal.SIGINT, lambda *_: stop.append(1))
 print(f"[TRAIN] {run}\n[TRAIN] {steps} steps x {a.envs} envs, observations {sizes}", flush=True)
 began, saved, enabled, times, memory_mb, compiled = time.time(), start, False, [], 0, 0.0
-last, kept, past, over = float("inf"), [], [], ""  # kept, past: per rollout, for the targets' summary and the stops
+last, kept, past, over = float("inf"), [], history, ""  # kept, past: per rollout, for the targets' summary and the stops
 first_it = start // rollout
 for it in range(first_it, -(-steps // rollout)):
     t = time.time()
