@@ -43,7 +43,8 @@ import torch
 from typing import TYPE_CHECKING
 
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
-from isaaclab.utils.math import euler_xyz_from_quat, quat_apply, quat_from_euler_xyz
+from locomanipulation_game.lab.math import euler_xyz_from_quat, quat_apply, quat_from_euler_xyz
+from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -121,8 +122,8 @@ class prepose_reset(ManagerTermBase):
         roll = torch.zeros(m, device=dev) if self.fixed else u(*roll_range, m)
 
         # -- the joints: per group, or a sag with the feet flat under the base's pitch
-        default = robot.data.default_joint_pos[ids]
-        q = robot.data.joint_pos[ids].clone()
+        default = lab_data(robot).default_joint_pos[ids]
+        q = lab_data(robot).joint_pos[ids].clone()
         offset = self._low + (self._high - self._low) * torch.rand(m, len(self._low), device=dev)
         q[:, self._drawn] = (default + offset)[:, self._drawn]
         sag = torch.rand(m, device=dev) < sag_prob
@@ -134,9 +135,9 @@ class prepose_reset(ManagerTermBase):
             hip = -(ankle + knee) - pitch[rows].unsqueeze(1)
             for joint_ids, value in ((self._ankle, ankle), (self._knee, knee), (self._hip, hip)):
                 q[rows.unsqueeze(1), torch.tensor(joint_ids, device=dev)] = default[rows][:, joint_ids] + value
-        limits = robot.data.soft_joint_pos_limits[ids]
+        limits = lab_data(robot).soft_joint_pos_limits[ids]
         q = torch.maximum(torch.minimum(q, limits[..., 1]), limits[..., 0])
-        dq = robot.data.joint_vel[ids].clone()
+        dq = lab_data(robot).joint_vel[ids].clone()
         fast = torch.rand(m, device=dev) < fast_vel_prob
         dq[fast] = u(-fast_vel, fast_vel, int(fast.sum()), dq.shape[1])
         robot.write_joint_state_to_sim(q, dq, env_ids=ids)
@@ -144,7 +145,7 @@ class prepose_reset(ManagerTermBase):
         if self.fixed:
             return
         # -- the base: the reset's x, y, yaw and velocities, the drawn tilt, placed on the ground (or hung above it)
-        pose = robot.data.root_link_pose_w[ids].clone()
+        pose = lab_data(robot).root_link_pose_w[ids].clone()
         _, _, yaw = euler_xyz_from_quat(pose[:, 3:7])
         pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
         robot.write_root_pose_to_sim(pose, env_ids=ids)
@@ -172,14 +173,14 @@ class prepose_reset(ManagerTermBase):
         self.release_start[ids] = torch.where(lowered, after, self.release_start[ids])
         # the anchor where the hook is now: the rope at rest there (the base only moved up since the links' poses)
         hook = self._hook()[0][ids]
-        self.anchor[ids] = hook + (pose[:, :3] - robot.data.root_link_pos_w[ids])
+        self.anchor[ids] = hook + (pose[:, :3] - lab_data(robot).root_link_pos_w[ids])
 
     def _lowest_sole(self, ids: torch.Tensor) -> torch.Tensor:
         """The lowest corner of either sole (SOLE_BOX), world z, per env of ids."""
         (x0, x1), (y0, y1), z = SOLE_BOX
         corners = torch.tensor([[x, y, z] for x in (x0, x1) for y in (y0, y1)], device=ids.device)
-        pos = self.robot.data.body_link_pos_w[ids][:, self._feet]  # (m, feet, 3)
-        quat = self.robot.data.body_link_quat_w[ids][:, self._feet]
+        pos = lab_data(self.robot).body_link_pos_w[ids][:, self._feet]  # (m, feet, 3)
+        quat = lab_data(self.robot).body_link_quat_w[ids][:, self._feet]
         c = corners.view(1, 1, 4, 3).expand(len(ids), len(self._feet), 4, 3)
         q = quat.unsqueeze(2).expand(-1, -1, 4, -1)
         world = pos.unsqueeze(2) + quat_apply(q.reshape(-1, 4), c.reshape(-1, 3)).view(c.shape)
@@ -187,7 +188,7 @@ class prepose_reset(ManagerTermBase):
 
     def _hook(self) -> tuple[torch.Tensor, torch.Tensor]:
         """(position, velocity) of support_point on support_body, world frame, every env."""
-        data, b = self.robot.data, self._support_body
+        data, b = lab_data(self.robot), self._support_body
         arm = quat_apply(data.body_link_quat_w[:, b], self._support_point.expand(self.robot.num_instances, 3))
         pos = data.body_link_pos_w[:, b] + arm
         vel = data.body_link_lin_vel_w[:, b] + torch.cross(data.body_link_ang_vel_w[:, b], arm, dim=1)
@@ -227,7 +228,7 @@ class prepose_reset(ManagerTermBase):
         tether = share.unsqueeze(1) * (k_xy * (anchor[:, :2] - pos[:, :2]) - c_xy * vel[:, :2])
         self._forces[:, 0, 2] = torch.where(carrying, lift.clamp(min=0.0), 0.0)
         self._forces[:, 0, :2] = torch.where(carrying.unsqueeze(1), tether, 0.0)
-        lever = pos - self.robot.data.body_com_pos_w[:, self._support_body]
+        lever = pos - lab_data(self.robot).body_com_pos_w[:, self._support_body]
         self._torques[:, 0] = torch.cross(lever, self._forces[:, 0], dim=1)
         self.robot.set_external_force_and_torque(self._forces, self._torques, body_ids=[self._support_body],
                                                  is_global=True)

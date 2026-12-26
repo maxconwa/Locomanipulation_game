@@ -14,6 +14,9 @@ from collections import OrderedDict
 import torch
 
 from locomanipulation_game.lab import motors
+from locomanipulation_game.lab.model import shape_friction
+from locomanipulation_game.lab.robot import body_props
+from locomanipulation_game.lab.view import data as lab_data
 
 ARM_LINK_PATTERN = r"(left|right)_(shoulder_(pitch|roll|yaw)|elbow|wrist_(roll|pitch|yaw))_link"
 WRISTS = ["left_wrist_yaw_link", "right_wrist_yaw_link"]
@@ -27,9 +30,9 @@ def _static(env) -> OrderedDict:
         return cached
     robot = env.scene["robot"]
     dev = env.device
-    view = robot.root_physx_view
-    masses, coms, materials = view.get_masses(), view.get_coms(), view.get_material_properties()
-    default = robot.data.default_mass.cpu()
+    props, materials = body_props(robot), shape_friction(robot)
+    masses, coms = props["mass"], props["com"]
+    default = lab_data(robot).default_mass.cpu()
     torso = robot.find_bodies("torso_link")[0][0]
     ev = getattr(env.cfg.events, "arm_link_mass", None)  # the arm mass draw's own bodies, else the pattern
     pattern = ev.params["asset_cfg"].body_names if ev is not None else ARM_LINK_PATTERN

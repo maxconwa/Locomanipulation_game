@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING
 from isaaclab.actuators import IdealPDActuator
 from isaaclab.managers import SceneEntityCfg
 
-from locomanipulation_game.lab import motors
+from locomanipulation_game.lab import model, motors
+from locomanipulation_game.lab.robot import joint_inertia
+from locomanipulation_game.lab.view import data as lab_data
 
 from .joint_friction import friction_scale_draw, joint_friction_values, wrist_friction_values
 
@@ -79,9 +81,7 @@ def joint_friction_from_measured(
     c_nom = torch.tensor([float(coulomb_nm[n]) for n in names], device=env.device)
     v_nom = torch.tensor([float(viscous_nms.get(n, 0.0)) for n in names], device=env.device)
     friction, viscous = joint_friction_values(c_nom, v_nom, c_scale, v_scale)
-    robot.write_joint_friction_coefficient_to_sim(
-        joint_friction_coeff=friction, joint_dynamic_friction_coeff=friction, joint_viscous_friction_coeff=viscous,
-        joint_ids=torch.as_tensor(joint_ids, device=env.device), env_ids=ids)
+    model.write_joint_friction(robot, friction, viscous, joint_ids, ids)
     env.joint_friction = {"names": names, "friction": friction, "viscous": viscous}
     wrist_idx = [i for i, n in enumerate(names) if "_wrist_" in n]
     if wrist_idx:
@@ -108,19 +108,14 @@ def wrist_friction_from_decel(env: ManagerBasedEnv, env_ids: torch.Tensor | None
            else torch.as_tensor(env_ids, device=env.device))
     names = list(decel)
     joint_ids = robot.find_joints(names, preserve_order=True)[0]
-    mass = robot.root_physx_view.get_generalized_mass_matrices().to(env.device)
-    off = mass.shape[1] - robot.num_joints  # a floating base's 6 leading rows
-    cols = torch.as_tensor(joint_ids, device=env.device) + off
-    inertia = mass[ids][:, cols, cols]
+    inertia = joint_inertia(robot)[ids][:, joint_ids]
     if add_armature:
-        inertia = inertia + robot.data.joint_armature[ids][:, joint_ids]
+        inertia = inertia + lab_data(robot).joint_armature[ids][:, joint_ids]
     scale = friction_scale_draw(len(ids), len(names), scale_range, device=env.device)
     a = torch.tensor([decel[n] for n in names], device=env.device)
     b = torch.tensor([viscous_rate.get(n, 0.0) for n in names], device=env.device)
     friction, viscous = wrist_friction_values(inertia, a, b, scale)
-    robot.write_joint_friction_coefficient_to_sim(
-        joint_friction_coeff=friction, joint_dynamic_friction_coeff=friction, joint_viscous_friction_coeff=viscous,
-        joint_ids=torch.as_tensor(joint_ids, device=env.device), env_ids=ids)
+    model.write_joint_friction(robot, friction, viscous, joint_ids, ids)
     env.wrist_friction = {"names": names, "inertia": inertia, "friction": friction, "viscous": viscous}
     print("[INFO] Wrist friction (mean over envs; I kg m^2, Coulomb N m, viscous N m s/rad): " + ", ".join(
         f"{n} I {i:.4f} F {f:.3f} B {v:.3f}" for n, i, f, v in zip(

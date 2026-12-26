@@ -31,6 +31,7 @@ from isaaclab.utils.types import ArticulationActions
 from locomanipulation_game.lab import motors
 
 from locomanipulation_game.assets.h1_2 import LOWER_JOINT_NAMES
+from locomanipulation_game.lab.view import data as lab_data
 
 HIP_ROLL_JOINTS = ["left_hip_roll_joint", "right_hip_roll_joint"]
 HIP_ROLL_GROUP = "hip_roll"
@@ -292,7 +293,7 @@ def without_hip_roll_drive(actuators: dict, legs_group: str = "legs") -> dict:
 def motor_effort_limits(asset) -> torch.Tensor:
     """N m per env and robot joint: the motors' nominal torque limits. data.joint_effort_limits, with the hip rolls'
     motor limit in place of the sim's widened one when the asset has the series drive."""
-    limits = asset.data.joint_effort_limits
+    limits = lab_data(asset).joint_effort_limits
     drive = asset.actuators.get(HIP_ROLL_GROUP)
     if not isinstance(drive, SeriesElasticActuator):
         return limits

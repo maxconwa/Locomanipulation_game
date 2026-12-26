@@ -13,13 +13,14 @@ from typing import TYPE_CHECKING
 
 from isaaclab.managers import ManagerTermBase, RewardTermCfg, SceneEntityCfg
 from isaaclab.sensors import ContactSensor
-from isaaclab.utils.math import quat_apply_inverse, yaw_quat
+from locomanipulation_game.lab.math import quat_apply_inverse, yaw_quat
 
 from ..golem_safety import GOLEM_LIMITS
 from ..smoothness import SecondDifference, rate_l2, term_actions
 from .heading_hold import heading_hold_kernel
 from ..terrain import ground_height
 from .legs_rewards import STANCE_THRESHOLD, leg_phase, standing_command
+from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -64,7 +65,7 @@ class action_term_accel_l2(ManagerTermBase):
 def ang_vel_xy_standing_l2(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
     """The pelvis's roll and pitch rate squared (base frame, rad^2/s^2) while standing is commanded (the stand/walk
     gate), 0 otherwise."""
-    w = env.scene["robot"].data.root_ang_vel_b[:, :2]
+    w = lab_data(env.scene["robot"]).root_ang_vel_b[:, :2]
     standing = standing_command(env, env.command_manager.get_command(command_name))
     return torch.sum(torch.square(w), dim=1) * standing.float()
 
@@ -117,7 +118,7 @@ class self_contacts_involving(ManagerTermBase):
         count = torch.zeros(env.num_envs, device=env.device)
         for sensor, mask in zip(self._sensors, self._masks):
             # (N, T, 1, M, 3) -> peak over history, per filter link -> (N, M)
-            peak = sensor.data.force_matrix_w_history.norm(dim=-1).max(dim=1)[0][:, 0]
+            peak = lab_data(sensor).force_matrix_w_history.norm(dim=-1).max(dim=1)[0][:, 0]
             count += torch.sum((peak > threshold) & mask, dim=1)
         return count
 
@@ -156,7 +157,7 @@ class track_velocity_cycle_exp(_CycleMean):
         super().__init__(cfg, env, 2 if cfg.params["component"] == "lin_xy" else 1)
 
     def __call__(self, env: ManagerBasedRLEnv, command_name: str, component: str) -> torch.Tensor:
-        data, term = env.scene["robot"].data, env.command_manager.get_term(command_name)
+        data, term = lab_data(env.scene["robot"]), env.command_manager.get_term(command_name)
         if component == "lin_xy":
             velocity, command, std = data.root_lin_vel_b[:, :2], term.command[:, :2], term.lin_vel_std
         else:
@@ -190,7 +191,7 @@ def joint_offset_band(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, max_off
     x rad beyond it. With command_name, paid only while standing is commanded (0 otherwise). With arm_command_name,
     1 whatever the joints' angles while that command's arm goal needs the pelvis lowered (needs_legs): the band
     asks for the standing pose only for goals within the standing reach."""
-    data = env.scene[asset_cfg.name].data
+    data = lab_data(env.scene[asset_cfg.name])
     offset = (data.joint_pos[:, asset_cfg.joint_ids] - data.default_joint_pos[:, asset_cfg.joint_ids]).abs()
     score = torch.exp(-torch.clamp(offset - max_offset, min=0.0) / scale).mean(dim=1)
     if arm_command_name is not None:
@@ -239,7 +240,7 @@ def arm_hold_still(env: ManagerBasedRLEnv, command_name: str, tolerance: float, 
     pos_tol = term.cfg.reach_pos_tol if pos_tol is None else pos_tol
     rot_tol = term.cfg.reach_rot_tol if rot_tol is None else rot_tol
     on_goal = (pos_error < pos_tol).all(dim=1) & (rot_error < rot_tol).all(dim=1)
-    speed = env.scene[term.cfg.asset_name].data.body_lin_vel_w[:, term.body_ids].norm(dim=-1).amax(dim=1)
+    speed = lab_data(env.scene[term.cfg.asset_name]).body_lin_vel_w[:, term.body_ids].norm(dim=-1).amax(dim=1)
     excess = (speed * env.step_dt - tolerance).clamp(min=0.0)
     return torch.exp(-excess / scale) * (on_goal & term.arm_mode)
 
@@ -247,7 +248,7 @@ def arm_hold_still(env: ManagerBasedRLEnv, command_name: str, tolerance: float, 
 def joint_power_l1(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
     """Mechanical power over asset_cfg's joints (W): sum of |applied torque x joint velocity|. Zero for a joint held
     still, whatever torque holds it: a standing crouch is the torque terms', not this one's."""
-    data = env.scene[asset_cfg.name].data
+    data = lab_data(env.scene[asset_cfg.name])
     return torch.sum(torch.abs(data.applied_torque[:, asset_cfg.joint_ids] * data.joint_vel[:, asset_cfg.joint_ids]),
                      dim=1)
 
@@ -284,7 +285,7 @@ class sport_gait_exp(_CycleMean):
 
     def __call__(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, command_name: str, std: float,
                  reference_file: str, std_end: float | None = None, std_steps: int = 0) -> torch.Tensor:
-        q = env.scene[asset_cfg.name].data.joint_pos[:, self._ids]
+        q = lab_data(env.scene[asset_cfg.name]).joint_pos[:, self._ids]
         swing = q - self._push(q)
         error = torch.sum(torch.square(swing - self.swing(env, command_name)), dim=1)
         if std_end is not None:
@@ -304,7 +305,7 @@ class feet_pass_cycle(_CycleMean):
 
     def __call__(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, command_name: str, target: float = 0.05,
                  min_speed: float = 0.15) -> torch.Tensor:
-        data = env.scene[asset_cfg.name].data
+        data = lab_data(env.scene[asset_cfg.name])
         offset = data.body_pos_w[:, asset_cfg.body_ids[0]] - data.body_pos_w[:, asset_cfg.body_ids[1]]
         self._push(quat_apply_inverse(yaw_quat(data.root_quat_w), offset)[:, 0:1])
         dx = self._samples[:, :, 0]
@@ -322,10 +323,10 @@ def knee_valgus(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, margin: float
     cost nothing. asset_cfg's bodies are the left hip, knee and ankle, then the right (preserve_order).
     """
     asset = env.scene[asset_cfg.name]
-    pos_w = asset.data.body_pos_w[:, asset_cfg.body_ids]  # (n, 6, 3)
+    pos_w = lab_data(asset).body_pos_w[:, asset_cfg.body_ids]  # (n, 6, 3)
     n, k = pos_w.shape[:2]
-    quat = yaw_quat(asset.data.root_quat_w).unsqueeze(1).expand(n, k, 4).reshape(-1, 4)
-    rel = quat_apply_inverse(quat, (pos_w - asset.data.root_pos_w.unsqueeze(1)).reshape(-1, 3)).view(n, 2, 3, 3)
+    quat = yaw_quat(lab_data(asset).root_quat_w).unsqueeze(1).expand(n, k, 4).reshape(-1, 4)
+    rel = quat_apply_inverse(quat, (pos_w - lab_data(asset).root_pos_w.unsqueeze(1)).reshape(-1, 3)).view(n, 2, 3, 3)
     hip, knee, ankle = rel[:, :, 0], rel[:, :, 1], rel[:, :, 2]  # (n, leg, xyz)
     # the ankle is below the hip; the clamp only guards the division
     s = (knee[..., 2] - hip[..., 2]) / (ankle[..., 2] - hip[..., 2]).clamp(max=-0.05)
@@ -354,7 +355,7 @@ def feet_swing_height_tracking_exp(
     touchdown to soften footstrike).
     """
     asset = env.scene[asset_cfg.name]
-    foot_z = asset.data.body_pos_w[:, asset_cfg.body_ids, 2]
+    foot_z = lab_data(asset).body_pos_w[:, asset_cfg.body_ids, 2]
     if above_ground:
         foot_z = foot_z - ground_height(env).unsqueeze(1)
     phase = leg_phase(env, command_name)
@@ -415,7 +416,7 @@ class golem_limits(ManagerTermBase):
 
     def __call__(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, quantity: str, margin: float = 0.0,
                  joint_margins: dict[str, float] | None = None, command_name: str | None = None):
-        data, ids = self._asset.data, self._ids
+        data, ids = lab_data(self._asset), self._ids
         if quantity == "position":
             q, m = data.joint_pos[:, ids], self._q_margin
             inside = (self._q_low + m - q).clamp(min=0.0) + (q - (self._q_high - m)).clamp(min=0.0)
@@ -451,7 +452,7 @@ class arm_joint_target_rate_l2(ManagerTermBase):
         self._fresh[slice(None) if env_ids is None else env_ids] = True
 
     def __call__(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, arm_command_name: str) -> torch.Tensor:
-        target = env.scene[asset_cfg.name].data.joint_pos_target[:, self._ids]
+        target = lab_data(env.scene[asset_cfg.name]).joint_pos_target[:, self._ids]
         rate = torch.sum(torch.square(target - self._prev), dim=1)
         rate = torch.where(self._fresh, torch.zeros_like(rate), rate)
         self._prev[:] = target

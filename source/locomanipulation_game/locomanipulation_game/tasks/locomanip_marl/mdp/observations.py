@@ -8,10 +8,11 @@ from typing import TYPE_CHECKING
 
 from isaaclab.assets import Articulation
 from isaaclab.managers import SceneEntityCfg
-from isaaclab.utils.math import compute_pose_error, quat_unique, subtract_frame_transforms
+from locomanipulation_game.lab.math import compute_pose_error, quat_unique, subtract_frame_transforms
 
 from ..hip_roll_drive import reported_joint_state
 from ..terrain import ground_height
+from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -47,7 +48,7 @@ def reward_share_lambdas(env: ManagerBasedRLEnv, command_name: str, agents: list
 
 def pelvis_height_above_ground(env: ManagerBasedRLEnv) -> torch.Tensor:
     """Pelvis height over the ground under it (m, terrain.py). Shape (num_envs, 1). Privileged."""
-    return (env.scene["robot"].data.root_pos_w[:, 2] - ground_height(env)).unsqueeze(1)
+    return (lab_data(env.scene["robot"]).root_pos_w[:, 2] - ground_height(env)).unsqueeze(1)
 
 
 def joint_pos_rel_measured(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
@@ -55,8 +56,8 @@ def joint_pos_rel_measured(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) ->
     each env's encoder offset (LocoManipMarlEnv.encoder_offset, the robot's joint order; none on an env that draws
     none)."""
     asset: Articulation = env.scene[asset_cfg.name]
-    q = reported_joint_state(env, asset.data.joint_pos, asset.data.joint_vel)[0]
-    rel = q[:, asset_cfg.joint_ids] - asset.data.default_joint_pos[:, asset_cfg.joint_ids]
+    q = reported_joint_state(env, lab_data(asset).joint_pos, lab_data(asset).joint_vel)[0]
+    rel = q[:, asset_cfg.joint_ids] - lab_data(asset).default_joint_pos[:, asset_cfg.joint_ids]
     offset = getattr(env, "encoder_offset", None)
     return rel if offset is None else rel + offset[:, asset_cfg.joint_ids]
 
@@ -66,12 +67,12 @@ def joint_vel_rel_reported(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) ->
     motor drivers' filter, which samples the hip rolls' rotors with the series drive) at the filter's output, the rest
     as the encoders read them (hip_roll_drive.reported_joint_state)."""
     asset: Articulation = env.scene[asset_cfg.name]
-    dq = reported_joint_state(env, asset.data.joint_pos, asset.data.joint_vel)[1]
+    dq = reported_joint_state(env, lab_data(asset).joint_pos, lab_data(asset).joint_vel)[1]
     lowpass = getattr(env, "joint_vel_lowpass", None)
     if lowpass is not None:
         dq = dq.clone()
         dq[:, env.joint_vel_lowpass_ids] = lowpass.output.to(dq.dtype)
-    return dq[:, asset_cfg.joint_ids] - asset.data.default_joint_vel[:, asset_cfg.joint_ids]
+    return dq[:, asset_cfg.joint_ids] - lab_data(asset).default_joint_vel[:, asset_cfg.joint_ids]
 
 
 def body_pose_in_root_xyzw(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
@@ -80,8 +81,8 @@ def body_pose_in_root_xyzw(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) ->
     poses = []
     for body_id in asset_cfg.body_ids:
         pos_b, quat_b = subtract_frame_transforms(
-            asset.data.root_pos_w, asset.data.root_quat_w,
-            asset.data.body_pos_w[:, body_id], asset.data.body_quat_w[:, body_id],
+            lab_data(asset).root_pos_w, lab_data(asset).root_quat_w,
+            lab_data(asset).body_pos_w[:, body_id], lab_data(asset).body_quat_w[:, body_id],
         )
         poses.append(torch.cat([pos_b, _wxyz_to_xyzw(quat_unique(quat_b))], dim=-1))
     return torch.cat(poses, dim=-1)
@@ -109,7 +110,7 @@ def _target_errors(term: ArmTargetsCommand, targets_b: torch.Tensor) -> torch.Te
     errors = []
     for arm, body_id in enumerate(term.body_ids):
         pos_b, quat_b = subtract_frame_transforms(
-            robot.data.root_pos_w, robot.data.root_quat_w, robot.data.body_pos_w[:, body_id], robot.data.body_quat_w[:, body_id]
+            lab_data(robot).root_pos_w, lab_data(robot).root_quat_w, lab_data(robot).body_pos_w[:, body_id], lab_data(robot).body_quat_w[:, body_id]
         )
         target = targets_b[:, arm]
         pos_err, rot_err = compute_pose_error(pos_b, quat_b, target[:, :3], target[:, 3:], rot_error_type="axis_angle")
