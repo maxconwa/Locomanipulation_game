@@ -160,11 +160,12 @@ def give_goals(arm, pose, start, drop_of):
     """arm._draw_arm_goals with these goals in place of the pool draw; its placing and its solve as they are. Per env
     (read at each draw, so they may be changed in place): pose (n, 2, 7) in the stance frame, start (n, 15) the solve's
     start, drop_of (n,) the pelvis drop (m) the goal needs."""
+    from locomanipulation_game.lab.view import data as lab_data
     from locomanipulation_game.tasks.locomanip_marl.mdp.commands import _apply, _relative, yaw_quat
     dev = arm.device
 
     def draw(arm_ids, rest=None):
-        cfg, data = arm.cfg, arm.robot.data
+        cfg, data = arm.cfg, lab_data(arm.robot)
         goal, drop, start_q = pose[arm_ids], drop_of[arm_ids], start[arm_ids].to(arm.seed_q.dtype)
         root_pos, root_quat = data.root_pos_w[arm_ids], data.root_quat_w[arm_ids]
         world = _apply(arm._stance_frame(arm_ids), yaw_quat(root_quat), goal)

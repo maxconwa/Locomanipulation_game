@@ -31,12 +31,13 @@ def joint_friction(asset):
 
 
 def _newton_friction(asset):
-    """Newton's own (N, shapes) array as a tensor: writing to it changes the model."""
+    """Newton's own (N, shapes) array as a tensor (writing to it changes the model), the manager, and how many times the drawn friction
+    the array holds (newton.foot_friction: 2 in Steel)."""
     import warp as wp
     from isaaclab.sim import SimulationContext
 
     manager = SimulationContext.instance().backend_manager
-    return wp.to_torch(asset.root_view.get_attribute("shape_material_mu", manager.backend.model)[:, 0]), manager
+    return wp.to_torch(asset.root_view.get_attribute("shape_material_mu", manager.backend.model)[:, 0]), manager, getattr(manager, "_lmg_friction_factor", None) or 1.0
 
 
 def shape_friction(asset):
@@ -47,7 +48,8 @@ def shape_friction(asset):
         import warp as wp
 
         return wp.to_torch(asset.root_view.get_material_properties())[..., :2].cpu().clone()
-    return _newton_friction(asset)[0].cpu().clone().unsqueeze(-1).expand(-1, -1, 2).clone()
+    held, _, factor = _newton_friction(asset)
+    return (held.cpu() / factor).unsqueeze(-1).expand(-1, -1, 2).clone()
 
 
 def write_shape_friction(asset, friction, env_ids=None):
@@ -56,8 +58,8 @@ def write_shape_friction(asset, friction, env_ids=None):
     if is_new(asset.data) and not hasattr(asset.root_view, "get_material_properties"):
         from newton import ModelFlags
 
-        held, manager = _newton_friction(asset)
-        held[ids.to(held.device)] = friction[ids][..., 0].to(held)
+        held, manager, factor = _newton_friction(asset)
+        held[ids.to(held.device)] = factor * friction[ids][..., 0].to(held)
         manager.add_model_change(ModelFlags.SHAPE_PROPERTIES)
         return
     if is_new(asset.data):

@@ -14,7 +14,8 @@ spec = importlib.util.spec_from_file_location("lab_pkg_newton", HERE / "__init__
 pkg = importlib.util.module_from_spec(spec)
 sys.modules["lab_pkg_newton"] = pkg
 spec.loader.exec_module(pkg)
-_cap = importlib.import_module("lab_pkg_newton.newton")._cap
+N = importlib.import_module("lab_pkg_newton.newton")
+_cap = N._cap
 
 
 def test_speed_cap():
@@ -29,3 +30,24 @@ def test_speed_cap():
     assert V.numpy()[6:9].tolist() == [30.0, -30.0, 3.0] and np.isnan(V.numpy()[9])
     assert (V.numpy()[:6] == 50.0).all() and (Q.numpy()[[*range(7), 9, 10]] == q[[*range(7), 9, 10]]).all()
     assert np.allclose(Q.numpy()[7:9], [q[7] - dt * 10, q[8] + dt * 10])
+
+
+BODY = [-1, 3, 3, 3, 4, 4, 5]
+LABEL = ["/World/ground", "/R/left_ankle_roll_link/collisions/mesh", "/R/left_ankle_roll_link/sole_0", "/R/left_ankle_roll_link/sole_1",
+         "/R/right_ankle_roll_link/collisions/mesh", "/R/right_ankle_roll_link/sole_0", "/R/pelvis/collisions/mesh"]
+
+
+def test_the_ground_meets_the_soles_and_not_the_foot_meshes():
+    group = [1] * 7
+    assert N.group_soles(BODY, LABEL, group) == 2
+    meet = lambda a, b: (a == b or b < 0) if a > 0 else a != b  # Newton's test_group_pair for groups other than 0  # noqa: E731
+    assert [meet(group[0], g) for g in group[1:]] == [False, True, True, False, True, True]
+    assert all(meet(group[i], group[6]) for i in range(1, 6))  # every shape of a foot still meets the other links
+    assert meet(group[1], group[5]) and meet(group[4], group[2])  # and one foot the other, through its points
+
+
+def test_a_foot_has_one_friction_and_the_ground_none():
+    torch = pytest.importorskip("torch")
+    mu = torch.tensor([1.0, 0.3, 0.9, 0.5, 0.7, 0.2, 0.4])
+    N.feet_and_ground(mu, torch.tensor(BODY), LABEL, 2.0)
+    torch.testing.assert_close(mu, torch.tensor([0.0, 0.6, 0.6, 0.6, 1.4, 1.4, 0.8]))

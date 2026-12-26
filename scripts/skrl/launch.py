@@ -13,6 +13,16 @@ def is_3x() -> bool:
         return False
 
 
+def engine_of(argv) -> str | None:
+    """--engine's value in a command line, before the parser knows the argument (None: not given, 2.3)."""
+    for i, a in enumerate(argv):
+        if a == "--engine" and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith("--engine="):
+            return a.split("=", 1)[1]
+    return None
+
+
 def start(parser):
     """The arguments, what is left for Hydra, and the app (None under 3.x)."""
     if not is_3x():
@@ -40,6 +50,7 @@ def physics(engine: str):
         cfg.num_substeps = 1
     if engine == "steel":  # Isaac's 192 were too few for our robot once in the first 100 steps of 4,096 robots (201 asked for)
         cfg.solver_cfg.articulation_constraint_max = 320
+        cfg.default_shape_cfg.margin = 0.0  # Isaac's 0.01 m makes every shape thicker; the soles stand on spheres of 5 mm
     name = type(getattr(cfg, "solver_cfg", None) or cfg).__name__
     if name != {"physx": "OvPhysxCfg", "mjwarp": "MJWarpSolverCfg", "steel": "SteelSolverCfg"}[engine]:
         raise RuntimeError(f"--engine {engine} gave {name}")
@@ -58,6 +69,10 @@ def task_config(task: str, agent_entry: str, args):
         def run():
             env_cfg, agent_cfg = resolve_task_config(task, agent_entry)
             env_cfg.sim.physics = physics(args.engine)
+            if args.engine != "physx":
+                from locomanipulation_game.lab import newton
+
+                newton.settings(env_cfg)
             print(f"[INFO] Isaac Lab {importlib.metadata.version('isaaclab')}, engine {args.engine}")
             return main(env_cfg, agent_cfg)
         return run

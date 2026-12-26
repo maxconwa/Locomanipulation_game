@@ -46,3 +46,31 @@ def mass_on_frames(root) -> list:
         mass.CreateCenterOfMassAttr().Set(Gf.Vec3f(0.0))
         done.append(p.GetName())
     return done
+
+
+# The foot collider's lowest corners and its toe, ankle_roll frame (as locomanipulation_mjx/model.py's SOLE)
+SOLE = [(0.1316, 0.038, -0.045), (0.1316, -0.038, -0.045), (-0.0759, 0.038, -0.045), (-0.0759, -0.038, -0.045),
+        (0.1708, 0.022, -0.0443), (0.1708, -0.022, -0.0443)]
+SOLE_RADIUS = 0.005
+
+
+def soles(root) -> int:
+    """Newton only: six small spheres under each foot, for the ground; the foot's mesh stays for the other links (newton.soles_meet_ground).
+    MJWarp and Steel carry the mesh alone on 1 to 4 points, and on a height field its edges catch on the triangles' inner edges:
+    a policy that walks in PhysX fell within seconds. Returns how many spheres were added."""
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+    added = 0
+    for p in list(Usd.PrimRange(root)):
+        if not (p.GetName().endswith("ankle_roll_link") and p.HasAPI(UsdPhysics.RigidBodyAPI)):
+            continue
+        for i, (x, y, z) in enumerate(SOLE):
+            ball = UsdGeom.Sphere.Define(root.GetStage(), p.GetPath().AppendChild(f"sole_{i}"))
+            ball.CreateRadiusAttr(SOLE_RADIUS)
+            ball.AddTranslateOp().Set(Gf.Vec3d(x, y, z + SOLE_RADIUS))
+            ball.CreatePurposeAttr(UsdGeom.Tokens.guide)
+            UsdPhysics.CollisionAPI.Apply(ball.GetPrim())
+            added += 1
+    if added != 2 * len(SOLE):
+        raise RuntimeError(f"{root.GetPath()}: {added} sole points, not {2 * len(SOLE)}")
+    return added

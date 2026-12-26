@@ -15,7 +15,7 @@ from isaaclab.assets import ArticulationCfg
 from isaaclab.utils import configclass
 
 from locomanipulation_game.lab import motors
-from locomanipulation_game.lab.usd import marks_on_meshes, mass_on_frames
+from locomanipulation_game.lab.usd import marks_on_meshes, mass_on_frames, soles
 
 from .h1_2_colliders import COLLIDER_SETS, add_colliders
 from .h1_2_dynamics import load_armatures
@@ -78,6 +78,9 @@ GRIPPER_JOINTS = ["[lr]g_.*_hinge_.*"]
 STANCE_PELVIS_HEIGHT = 0.9798
 # The knee links' horizontal distance in the stance (the same forward kinematics); the feet are as far apart.
 STANCE_KNEE_DISTANCE = 0.326
+SOLES = ("mesh", "points")
+
+
 @sim_utils.clone
 def spawn_h1_2(prim_path, cfg, translation=None, orientation=None, **kwargs):
     """Isaac Lab's spawn_from_usd, with h1_2_colliders' added shapes and excluded pairs if cfg.colliders is "full"."""
@@ -89,6 +92,13 @@ def spawn_h1_2(prim_path, cfg, translation=None, orientation=None, **kwargs):
     if motors.NEW:  # Isaac Lab 3.x: Newton needs the marks on the meshes; 2.3's PhysX keeps the USD as it is
         marks_on_meshes(prim)
         mass_on_frames(prim)
+    if cfg.soles not in SOLES:
+        raise ValueError(f"soles {cfg.soles!r}: one of {SOLES}")
+    if cfg.soles == "points":
+        from locomanipulation_game.lab.newton import soles_meet_ground
+
+        soles(prim)
+        soles_meet_ground()
     return prim
 
 
@@ -97,6 +107,8 @@ class H12UsdFileCfg(sim_utils.UsdFileCfg):
     func: Callable = spawn_h1_2
     # set by the env cfg's colliders (LocoManipMarlEnvCfg.sync_derived)
     colliders: str = "full"
+    # "points" (MJWarp and Steel; lab/newton.py's settings): six small spheres under each foot meet the ground in place of its mesh
+    soles: str = "mesh"
 
 
 _SPAWN_CFG = H12UsdFileCfg(

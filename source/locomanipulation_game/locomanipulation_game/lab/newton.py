@@ -54,3 +54,70 @@ def firm_joints(asset) -> bool:
 
     manager.register_post_solver_substep_callback(cap)
     return True
+
+
+def group_soles(body: list, label: list, group: list) -> int:
+    """The collision groups, changed in place: -1 for the ground (body < 0) and for the feet's own meshes, which therefore don't meet (nor
+    does one foot's mesh meet the other's: its sole points do). Returns how many foot meshes."""
+    meshes = 0
+    for i, (b, name) in enumerate(zip(body, label)):
+        if b < 0:
+            group[i] = -1
+        elif "ankle_roll_link/" in name and "/sole_" not in name and group[i] != 0:
+            group[i], meshes = -1, meshes + 1
+    return meshes
+
+
+def soles_meet_ground():
+    """Before Newton's model is finalized: the ground meets usd.soles' points and not the foot's mesh. Called at each spawn, done once."""
+    from isaaclab.physics import PhysicsEvent
+    from isaaclab.sim import SimulationContext
+
+    manager = SimulationContext.instance().backend_manager
+    if getattr(manager, "_lmg_soles", None) is not None:
+        return
+
+    def grouped(_payload):
+        b = manager.builder
+        n = group_soles(b.shape_body, b.shape_label, b.shape_collision_group)
+        points = sum("/sole_" in x for x in b.shape_label)
+        if not n or points != 6 * n:
+            raise RuntimeError(f"{n} foot meshes and {points} sole points in Newton's model")
+
+    manager._lmg_soles = manager.register_callback(grouped, PhysicsEvent.MODEL_INIT, wrap_weak_ref=False)
+
+
+def feet_and_ground(mu, body, label, factor: float):
+    """Newton's friction per shape (a tensor, changed in place): every shape of a foot gets the value of that foot's first one, the ground 0,
+    every shape of a robot factor times its own."""
+    feet = [i for i, name in enumerate(label) if "ankle_roll_link/" in name]
+    first = {}
+    for i in feet:
+        first.setdefault(int(body[i]), i)
+    mu[feet] = mu[[first[int(body[i])] for i in feet]]
+    mu[body >= 0] *= factor
+    mu[body < 0] = 0.0
+
+
+def foot_friction(env, env_ids):
+    """Startup event, Newton only, after physics_material's draw: a foot has one friction, and on the ground its own, as in PhysX (which
+    multiplies it by the ground's 1.0). MJWarp takes the larger of two frictions, so the ground gets 0; Steel their mean, so its robots also
+    hold twice their value (lab/model.py reads and writes the drawn one). Between two links of a robot Steel then has twice the friction."""
+    import newton
+
+    manager = env.sim.backend_manager
+    if getattr(manager, "_lmg_friction_factor", None) is not None:
+        raise RuntimeError("foot_friction runs once, at startup")
+    model = manager.backend.model
+    factor = {"SolverMuJoCo": 1.0, "MJWarpSolver": 1.0, "SolverSteel": 2.0, "SteelSolver": 2.0}[type(manager.backend.solver).__name__]
+    feet_and_ground(wp.to_torch(model.shape_material_mu), wp.to_torch(model.shape_body), [str(x) for x in model.shape_label], factor)
+    manager._lmg_friction_factor = factor
+    manager.add_model_change(newton.ModelFlags.SHAPE_PROPERTIES)
+
+
+def settings(env_cfg):
+    """What an env config needs for MJWarp and Steel, beside the engine's own settings (scripts/skrl/launch.py)."""
+    from isaaclab.managers import EventTermCfg
+
+    env_cfg.scene.robot.spawn.soles = "points"
+    env_cfg.events.foot_friction = EventTermCfg(func=foot_friction, mode="startup")

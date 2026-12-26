@@ -140,7 +140,8 @@
     },
     "usd_path": "<repo>/third_party/CL_Assets/isaac_assets/robots/h1_2_magpie/h1_2_magpie.usd",
     "variants": null,
-    "colliders": "full"
+    "colliders": "full",
+    "soles": "mesh"
    },
    "init_state": {
     "pos": [
@@ -9263,7 +9264,7 @@
   }
  },
  "sources": {
-  "assets/h1_2.py": "9009765cb408ac31",
+  "assets/h1_2.py": "15e7f2a35a2562ea",
   "assets/h1_2_colliders.py": "e6e7e380a65b31d9",
   "assets/h1_2_dynamics.py": "d19bb35d7374126d",
   "assets/h1_2_limits.py": "79b46fa0b620d3b7",

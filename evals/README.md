@@ -8,7 +8,7 @@ numpy, scipy, pyyaml, matplotlib and tensorboard; the gate's GOLEM run needs doc
 ```
 evals/
   common/    no simulator: the metric code, the scorecard format, the command programs, run discovery, plots
-  isaac/     get_video.py, env.py, check_reset_state.py; legs/ and arms/: get_scorecard.py, get_plot.py
+  isaac/     get_video.py, env.py, check_reset_state.py, check_engine.py (does the robot stand and slide the same in this engine?); legs/ and arms/: get_scorecard.py, get_plot.py
   mujoco/    get_video.py; legs/ and arms/: get_scorecard.py, get_plot.py (legs/ also get_steps.py, the short
              moves; arms/ also get_crouch.py, get_skill_replay.py, skills_acceptance.py); sim.py (the policy loop
              in MuJoCo), colliders.py, drive.py (the hip rolls' drive; its fits: drive_fit/); almi.py (the ALMI
