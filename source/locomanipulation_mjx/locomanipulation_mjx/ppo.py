@@ -12,6 +12,7 @@ import jax.numpy as jp
 import numpy as np
 
 from .shared import task
+from .target import MIRROR
 
 AGENTS, OTHER = ("legs", "arms"), {"legs": "arms", "arms": "legs"}
 CLIP, EPS = 5.0, 1e-8  # RunningStandardScaler's
@@ -95,8 +96,13 @@ class Learner:
         self.std_clamp = (min(b[0] for b in self.bounds.values()), max(b[1] for b in self.bounds.values()))
         self.init_std, self.init_scale = cfg["policy_initial_std"], cfg["policy_output_init_scale"]
         self.initial_log_std, self.frozen_first = policy["initial_log_std"], cfg["warm_start_frozen_policies"]
-        spec = task("symmetry").build_legs_mirror([k for k, v in cfg["observations"]["legs"].items() if isinstance(v, dict)])
+        names = [k for k, v in cfg["observations"]["legs"].items() if isinstance(v, dict)]
+        last = {"target_odometry": [1.0, -1.0, -1.0], "target": MIRROR}.get(names[-1], [])  # short_moves.py's x, y, yaw; target.py's: main's mirror doesn't know them
+        spec = [list(x) for x in task("symmetry").build_legs_mirror(names[:-1] if last else names)]
+        spec[0] += [len(spec[0]) + i for i in range(len(last))]
+        spec[1] += last
         self.mirror, self.sym_weight = [np.array(x) for x in spec], cfg["legs_symmetry_loss_scale"]
+        self.start = cfg.get("waypoint")  # waypoint.py: the arms' actor and all scalers stay, the critics have a rate of their own
         self.length, self.batches = self.c["rollouts"], self.c["mini_batches"]
         assert num_envs % self.batches == 0
 
@@ -226,6 +232,7 @@ class Learner:
 
     def _adam(self, s, grads, frozen):
         """clip_grad_norm_ over the actor and the critic together, then torch's Adam; a frozen actor is not touched."""
+        rate = {"policy": s["lr"], "value": self.start["critic_lr"] if self.start else s["lr"]}
         g = {"policy": jax.tree.map(lambda x: jp.where(frozen, 0.0, x), grads["policy"]), "value": grads["value"]}
         norm = jp.sqrt(sum(jp.square(x).sum() for x in jax.tree.leaves(g)))
         shrink = jp.minimum(self.c["grad_norm_clip"] / (norm + 1e-6), 1.0)
@@ -235,7 +242,7 @@ class Learner:
             t = s["t"][part] + 1.0
             m = jax.tree.map(lambda m, g: 0.9 * m + 0.1 * g * shrink, s["m"][part], g[part])
             v = jax.tree.map(lambda v, g: 0.999 * v + 0.001 * jp.square(g * shrink), s["v"][part], g[part])
-            p = jax.tree.map(lambda p, m, v: p - s["lr"] * (m / (1 - 0.9**t)) / (jp.sqrt(v / (1 - 0.999**t)) + 1e-8), s["params"][part], m, v)
+            p = jax.tree.map(lambda p, m, v: p - rate[part] * (m / (1 - 0.9**t)) / (jp.sqrt(v / (1 - 0.999**t)) + 1e-8), s["params"][part], m, v)
             for k, x, old in (("params", p, s["params"][part]), ("m", m, s["m"][part]), ("v", v, s["v"][part]), ("t", t, s["t"][part])):
                 new[k][part] = jax.tree.map(lambda a, b: jp.where(skip, b, a), x, old)
         return {**s, **new}, norm
@@ -249,7 +256,7 @@ class Learner:
 
         def batch(carry, b):
             s, stopped, first = carry
-            train = first & ~stopped
+            train = first & ~stopped if not self.start else jp.zeros((), bool)
             pick = lambda new, old: jax.tree.map(lambda a, b: jp.where(train, a, b), new, old)  # noqa: E731
             s = {**s, "obs": pick(fit(s["obs"], b["obs"]), s["obs"]), "state": pick(fit(s["state"], b["state"]), s["state"])}
             x, states = scale(s["obs"], b["obs"]), scale(s["state"], b["state"])
@@ -274,8 +281,8 @@ class Learner:
         log = {k: v.sum() / total for k, v in parts.items()}
         return s, {**log, "kl": kl.mean(), "lr": s["lr"], "std": jp.exp(self.log_std(s["params"]["policy"])).mean()}
 
-    def update(self, s, roll, last_states, last_lambda, warm):
-        """roll: obs {legs, arms, critic}, action {a}, log_prob {a}, value {a: (T, N, 2)}, streams, lambda, terminated,
+    def update(self, s, roll, last_states, last_lambda, warm, hold=None):
+        """hold (waypoint.py): only the critics learn. roll: obs {legs, arms, critic}, action {a}, log_prob {a}, value {a: (T, N, 2)}, streams, lambda, terminated,
         truncated, memory {a: (h, c) at its first step}. warm: the warm start is on (its frozen actors stay)."""
         goals, out, logs = self.targets(s, roll, last_states, last_lambda), {}, {}
         for a in AGENTS:
@@ -283,7 +290,10 @@ class Learner:
             data = {"obs": roll["obs"][a], "state": roll["obs"]["critic"], "action": roll["action"][a], "log_prob": roll["log_prob"][a],
                     "value": roll["value"][a], "returns": returns, "advantage": advantage, "terminated": roll["terminated"],
                     "truncated": roll["truncated"], "memory": roll["memory"][a]}
-            out[a], logs[a] = self._update_agent(a, s[a], data, jp.asarray(warm) & (a in self.frozen_first))
+            frozen = jp.asarray(warm) & (a in self.frozen_first)
+            if self.start:
+                frozen = jp.ones((), bool) if a == "arms" else jp.asarray(hold)
+            out[a], logs[a] = self._update_agent(a, s[a], data, frozen)
         return out, logs
 
 
@@ -317,6 +327,33 @@ def from_torch(s, modules):
                              "log_std": x(m["policy"]["log_std_parameter"])}, "value": layers(m["value"], len(s[a]["params"]["value"]))}
         get = lambda d: {"mean": x(d["running_mean"]), "var": x(d["running_variance"]), "count": x(d["current_count"])}  # noqa: E731
         out[a] = {**s[a], "params": params, "obs": get(m["observation_preprocessor"]), "state": get(m["state_preprocessor"])}
+    return out
+
+
+def widen(s, sizes, new):
+    """from_torch's state of a run with fewer inputs, for the networks of `sizes`, whose additional inputs come after the old ones.
+    Their weights are 0 in the LSTM, in the actor's MLP, which sees [h, x], and in the critics: so the networks do what they did.
+    Adam starts afresh. new {"legs", "critic"}: mean and var for the scalers of the additional inputs."""
+    def pad(w, k):
+        return jp.concatenate([w, jp.zeros((*w.shape[:-1], k), w.dtype)], -1)
+
+    def scaled(old, x, k):
+        if not k:
+            return old
+        if x is None or len(x["mean"]) != k:
+            raise ValueError(f"{k} additional inputs, scalers for {0 if x is None else len(x['mean'])}")
+        return {**old, **{i: jp.concatenate([old[i], jp.asarray(x[i], old[i].dtype)]) for i in ("mean", "var")}}
+    out = {}
+    for a in AGENTS:
+        k, c = (sizes[g] - len(s[a][x]["mean"]) for g, x in ((a, "obs"), ("critic", "state")))
+        if min(k, c) < 0:
+            raise ValueError(f"{a}: the checkpoint has more inputs than this run")
+        policy, value = s[a]["params"]["policy"], s[a]["params"]["value"]
+        first = lambda layers, n: [{**layers[0], "weight": pad(layers[0]["weight"], n)}, *layers[1:]]  # noqa: E731
+        params = {"policy": {**policy, "lstm": {**policy["lstm"], "weight_ih": pad(policy["lstm"]["weight_ih"], k)}, "net": first(policy["net"], k)}, "value": first(value, c)}
+        zeros = lambda: jax.tree.map(jp.zeros_like, params)  # noqa: E731
+        out[a] = {**s[a], "params": params, "m": zeros(), "v": zeros(), "t": jax.tree.map(jp.zeros_like, s[a]["t"]),
+                  "obs": scaled(s[a]["obs"], new.get(a), k), "state": scaled(s[a]["state"], new["critic"], c)}
     return out
 
 

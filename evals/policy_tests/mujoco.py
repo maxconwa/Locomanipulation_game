@@ -77,7 +77,7 @@ class CaseSim(MarlMujoco):
         self.imu_cfg = {"noise": 0.015 * math.sqrt(K.DT / m.opt.timestep), "vibration": 1.4, "axes": np.array([0.6, 1.0, 0.4])}
         # (LowstateImuCfg; the noise as strong behind the gyro's low-pass as at training's one sample per policy step)
         self.t = 0.0
-        self.target_rate, self.push = 0.0, None
+        self.target_rate, self.push, self.pelvis_force = 0.0, None, None
         self.worst, self.worst_joint = np.full(3, -np.inf), np.zeros(3, int)
 
     # -- the motors and encoders
@@ -158,6 +158,8 @@ class CaseSim(MarlMujoco):
         self.worst, self.knee_tau = np.full(3, -np.inf), np.zeros(2)
         for _ in range(self.substeps):
             d.xfrc_applied[:] = 0.0
+            if self.pelvis_force is not None:  # get_targets.py --carry
+                d.xfrc_applied[self.pelvis, :2] = self.pelvis_force
             if self.push is not None:
                 arm, force = self.push
                 w = self.wrists[arm]
@@ -199,6 +201,7 @@ def job(spec):
     settings = combined_settings(export, export)
     actors = {"legs": actor(export, "legs"), **({"arms": actor(export, "arms")} if correction else {})}
     sim = CaseSim(actors, settings, c)
+    sim.track_moves, sim.odometry_case = K.TESTS[int(c["test"])] == "moves", (int(every["seed"]), i)
     sim.start(np.random.default_rng([int(every["seed"]), i]))
     R.reset_actors(sim)
     T, end = int(every["end"].max()), int(c["end"])
@@ -226,7 +229,7 @@ def job(spec):
             fell = k
             break
     shapes = collision_shapes(sim.m)
-    return i, rec, fell, float(sim.m.body_mass.sum()), shapes
+    return i, rec, fell, float(sim.m.body_mass.sum()), shapes, "target_odometry" in sim.obs_terms["legs"]
 
 
 def collision_shapes(m) -> str:
@@ -257,7 +260,8 @@ def main() -> int:
     from evals.common import conditions
     np.savez_compressed(a.out, **rec, fell=np.array([g[2] for g in got]), case=np.array(which), mass=np.array([g[3] for g in got]),
                         cases=K.digest(c), simulator="mujoco", policy=str(a.export), correction=a.correction,
-                        colliders=a.colliders, shapes=got[0][4], commit=str(conditions.commit()), mujoco=mujoco.__version__)
+                        colliders=a.colliders, shapes=got[0][4], commit=str(conditions.commit()), mujoco=mujoco.__version__,
+                        sees_distance=got[0][5])
     print(f"[policy tests] {len(which)} cases, {sum(g[2] >= 0 for g in got)} falls -> {a.out}")
     return 0
 

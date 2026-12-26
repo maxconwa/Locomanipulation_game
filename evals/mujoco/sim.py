@@ -40,6 +40,8 @@ import mujoco
 import numpy as np
 import torch
 
+from evals.common.target_odometry import TargetOdometry
+
 from . import common as C
 from .colliders import robot_spec
 from .drive import SeriesDrive
@@ -326,6 +328,13 @@ class MarlMujoco:
         # each actor's observation terms by name, in order
         self.obs_terms = {agent: list(settings[f"{agent}_obs_terms"]) for agent in ("legs", "arms", "whole")
                           if f"{agent}_obs_terms" in settings}
+        # the legs' distance to where the move should end (evals/common/target_odometry.py), for a run that trained on it.
+        # track_moves: whether moves keep their target through the stop, as after /skill/step; set before the first step
+        self.odometry_cfg, self.track_moves, self.no_distance = settings.get("target_odometry"), False, False
+        # legs that walk to targets: a target_walk.TargetWalk for one robot; its speed is then the velocity command, unfiltered.
+        # Also for a policy that follows velocity commands, driven to the same targets
+        self.walk = None
+        self.odometry_case = None          # (seed, case) its errors follow from; None: drawn from the sim's own noise
         self.reward_share = default_reward_share(settings)  # each agent's lambda, which its actor observes
         jid = {n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n) for n in ALL_NAMES}
         self.qadr = np.array([m.jnt_qposadr[jid[n]] for n in ALL_NAMES])
@@ -479,6 +488,7 @@ class MarlMujoco:
         self.vel_cmd = np.zeros(3)
         self.cmd_filtered = np.zeros(3)
         self.steps = 0
+        self._odometry = None
 
     def set_reward_share(self, legs: float, arms: float):
         """Each agent's reward-share lambda, which its actor observes."""
@@ -959,6 +969,8 @@ class MarlMujoco:
 
     # -- the velocity command and the gait clock
     def observed_cmd(self) -> np.ndarray:
+        if self.walk is not None:
+            return self.walk.command[0].copy()
         return self.cmd_filtered.copy() if self.cmd_alpha is not None else np.asarray(self.vel_cmd, float)
 
     def _filter_command(self):
@@ -993,6 +1005,12 @@ class MarlMujoco:
                  "ee_targets": np.concatenate([xyzw(b) for b in self.believed]),
                  "joint_pos": u(self.measured_q() - self.default, n["jpos"]), "joint_vel": self.noisy_dq(n["jvel"]),
                  "gait_phase": sin, "gait_phase_cos": cos}
+        if "target" in self.obs_terms.get("legs", ()):
+            if self.walk is None:
+                raise RuntimeError("these legs walk to targets: set sim.walk (evals/common/target_walk.py) before the first observation")
+            terms["target"] = self.walk.seen()[0]
+        if self.odometry_cfg:
+            terms["target_odometry"] = np.zeros(3) if self._odometry is None else self._odometry.out[0]
         # a leg scale of 0 holds the default pose (LocoManip-ArmsOnly-v0's legs): its action reads 0, as in the env
         held = self.leg_scale == 0.0
         legs_action = (self.applied[self.leg_idx] - self.default[self.leg_idx]) / np.where(held, 1.0, self.leg_scale)
@@ -1023,7 +1041,19 @@ class MarlMujoco:
         self.process_actions(a_l, a_a)
         self.physics_step()
         self.steps += 1                    # the env's episode_length_buf counts the step before its observations
+        if self.walk is not None:
+            p, q = self.root()
+            self.walk.step([[p[0], p[1], math.atan2(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] ** 2 + q[3] ** 2))]])
         self._filter_command()
+        if self.odometry_cfg:
+            if self._odometry is None:
+                seed, case = self.odometry_case or (int(self.rng.integers(2**31)), 0)
+                self._odometry = TargetOdometry(self.odometry_cfg, [case], self.policy_dt, seed, self.track_moves, self.no_distance)
+            p, q = self.root()
+            yaw = math.atan2(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] ** 2 + q[3] ** 2))
+            # driven to a target: 0 on the way, and while the gait clock stands the way back to where it stopped
+            asked = self.vel_cmd if self.walk is None else self.walk.command[0] * self.walk.walking[0]
+            self._odometry.step([[p[0], p[1], yaw]], [self.observed_cmd()], [np.asarray(asked, float)])
         self._update_arm_command()
         return self.observations()
 

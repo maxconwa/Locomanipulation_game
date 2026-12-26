@@ -15,7 +15,8 @@ from .arm_action import ArmAction
 from .arm_goals import ArmGoals, to_frame
 from .kinematics import Arms, main_kinematics
 from .maths import quat_apply_inverse
-from .velocity import VelocityCommand, where
+from .target import TargetCommand
+from .velocity import VelocityCommand, where, yaw_of
 
 FEET = ["left_ankle_roll_link", "right_ankle_roll_link"]
 AGENTS = ("legs", "arms")
@@ -74,7 +75,8 @@ class Env:
         self.arm = ArmAction(cfg, L, hard, self.arms)
         up = self.arm.i
         self.goals = ArmGoals(cfg, pool, {joints[i]: tuple(soft[i]) for i in up}, default[up], self.step_dt, min(slots, n), self.arms)
-        self.velocity = VelocityCommand(cfg, self.step_dt)
+        self.targets = "target" in cfg  # target.py: the legs walk to targets
+        self.velocity = (TargetCommand if self.targets else VelocityCommand)(cfg, self.step_dt)
         self.rewards = {a: rewards.Rewards(cfg, a, L) for a in AGENTS}
         self.shared_terms = {a: [self.rewards[a].names.index(t) for t in cfg["reward_share_terms"][a]] for a in AGENTS}
         self.groups = {g: observations.Group(cfg, g, L) for g in (*AGENTS, "critic")}
@@ -137,6 +139,15 @@ class Env:
         ramp = lambda steps: jp.where(w["enabled"], jp.clip(since / max(steps, 1), 0.0, 1.0), 0.0)  # noqa: E731
         floor = self.cfg["action_accel_warm_start_scale"]
         return ramp(self.cfg["commands"]["arm_targets"]["arm_goal_ramp_steps"]), floor + (1.0 - floor) * ramp(self.cfg["action_accel_ramp_steps"])
+
+    def _practice(self, w):
+        """short_moves.py, target.py: whether their moves are on, and how far their rewards are in."""
+        c = self.cfg["target" if self.targets else "short_moves"]
+        since = w["step"] - w["enabled_at"] - c["start_steps"]
+        on = w["enabled"] & (since >= 0)
+        if c["start_steps"] < 0:  # a smoke test: from step 0, whatever the warm start does
+            since, on = w["step"], jp.ones((), bool)
+        return on, jp.where(on, jp.clip(since.astype(jp.float32) / c["ramp_steps"], 0.0, 1.0), 0.0)
 
     def _gate(self, w, velocity):
         """Every warm_start_sport_every steps the tracking metrics against the thresholds; enough passes in a row end it."""
@@ -216,7 +227,8 @@ class Env:
         """main's ModalVelocityCommand.stand at the pre-pose starts: a zero command until the next one."""
         e = v["env"]
         z = jp.zeros_like
-        return {"env": where(mask, {**e, "raw": z(e["raw"]), "command": z(e["command"]), "stand": jp.ones_like(e["stand"])}, e), "all": v["all"]}
+        more = {"wait": jp.ones_like(e["wait"])} if self.targets else {}
+        return {"env": where(mask, {**e, "raw": z(e["raw"]), "command": z(e["command"]), "stand": jp.ones_like(e["stand"]), **more}, e), "all": v["all"]}
 
     # ------------------------------------------------------------ the step
 
@@ -240,6 +252,10 @@ class Env:
         links, t = self.fk(d.qpos, d.qvel, self.com), e["t"] * self.step_dt
         hands = self.pushes.wrench(e["pushes"], links.pos[:, self.wrist], links.quat[:, self.wrist], self.com[:, self.wrist])
         xfrc = jp.zeros_like(d.xfrc_applied).at[:, self.m.body("torso_link").id].set(self.start.rope(e["gantry"], t, links))
+        if self.targets and self.velocity.carry:
+            c, yaw = self.velocity.carried(s["velocity"]), yaw_of(links.quat[:, self.pelvis])
+            cos, sin = jp.cos(yaw), jp.sin(yaw)
+            xfrc = xfrc.at[:, self.m.body("pelvis").id, :2].set(self.start.weight[:, None] * jp.stack([cos * c[:, 0] - sin * c[:, 1], sin * c[:, 0] + cos * c[:, 1]], 1))
         for i, b in enumerate(self.push_bodies):
             xfrc = xfrc.at[:, b].set(hands[:, i])
         drive = {**s["drive"], **e["rotor"], "rigid": e["rigid"]}
@@ -288,8 +304,8 @@ class Env:
         smooth = jp.concatenate([jp.clip(mean[:, :12], -clip, clip), a[:, 12:]], 1)
         assert cfg["smoothness_on_mean_action"] == ["legs"]
         e = {**e, "arm": arm, "t": t, "imu": imu, "dq_filter": dq_filter}
-        state = self._state(d, e, s["velocity"], s["goals"], tau, target, jp.stack(feet, 1), pairs, t, accel, action, smooth, beyond, legs)
-        own, track, terms, memory, new_trips, floor = {}, {}, {}, {}, {}, {}
+        state = self._state(d, e, s["velocity"], s["goals"], tau, target, jp.stack(feet, 1), pairs, t, accel, action, smooth, beyond, legs, w)
+        own, track, terms, memory, new_trips, floor, v_sum = {}, {}, {}, {}, {}, {}, {}
         for i, b in enumerate(AGENTS):
             v, memory[b] = self.rewards[b](state, s["rewards"][b], fell)
             v = jp.where(broken[:, None], 0.0, v)
@@ -297,7 +313,26 @@ class Env:
             own[b] = jp.maximum(v.sum(1) * self.step_dt, 0.0) + cfg["termination_penalty"] * fell + cfg["golem_estop_penalty"] * new_trips[b]
             track[b] = jp.maximum(v[:, jp.array(self.shared_terms[b])].sum(1) * self.step_dt, 0.0)
             terms[b] = v.mean(0)
-            floor[b] = (v.sum(1) <= 0.0).mean()  # its step reward is cut to 0: the terms no longer count
+            v_sum[b] = v.sum(1)
+            floor[b] = (v_sum[b] <= 0.0).mean()  # its step reward is cut to 0: the terms no longer count
+        if self.targets and self.velocity.t.get("costs"):  # waypoint.py: beside the terms, so that the cut at 0 can't swallow them
+            c, k = s["velocity"]["env"], self.velocity.t["costs"]
+            is_late = ~c["stand"] & (c["age"] > c["deadline"] / self.velocity.t["late"])
+            own["legs"] = own["legs"] - k["restart"] * (c["restart"] & ~c["reopened"]) - k["missed"] * c["missed"] - k["late"] * self.step_dt * is_late
+        if self.velocity.short:
+            c = s["velocity"]["env"]
+            zero_floor = v_sum["legs"] <= 0.0
+            step_log = {"moving": c["short"].mean(), "stopped": c["hold"].mean(), "fell": (fell & (c["short"] | c["hold"])).sum(),
+                        "floor_stopped": (zero_floor & c["hold"]).mean(), "floor_moving": (zero_floor & c["short"]).mean(), "change": state.change}
+        if self.targets:  # what a second of walking, of standing at the target and of being late earns the legs
+            c = s["velocity"]["env"]
+            late = ~c["stand"] & (c["age"] > c["deadline"] / self.velocity.t["late"])
+            groups = {"walking": ~c["stand"] & ~late, "standing": c["stand"], "late": late}
+            step_log = {**{f"share_{k}": m.mean() for k, m in groups.items()}, **{f"reward_{k}": (v_sum["legs"] * m).mean() for k, m in groups.items()},
+                        "fell_walking": (fell & ~c["stand"]).sum(), "fell_standing": (fell & c["stand"]).sum(), "change": state.change}
+            if self.velocity.carry:
+                pushed = jp.abs(self.velocity.carried(s["velocity"])).max(1) > 0.0
+                step_log.update(share_carried=pushed.mean(), fell_carried=(fell & pushed).sum())
         lam = self._lambdas(e["share"], ramp)
         reward = {b: own[b] + lam[b] * track[OTHER[b]] for b in AGENTS}
         size = jp.linalg.norm(state.foot_force, axis=-1).max(1)  # per foot, the step's peak
@@ -332,7 +367,26 @@ class Env:
         links = self.fk(d.qpos, d.qvel, self.com)
         p, quat = links.pos[:, self.pelvis], links.quat[:, self.pelvis]
         vel = jp.stack([*jp.moveaxis(quat_apply_inverse(quat, links.vel[:, self.pelvis]), -1, 0)[:2], quat_apply_inverse(quat, links.omega[:, self.pelvis])[:, 2]], 1)
-        velocity = self.velocity.step(velocity, p, quat, vel, w["step"], self.velocity.draw(k_vel2, n, self.velocity._walked(velocity["env"])))
+        practice = ()
+        if self.velocity.short:
+            c, (dist, yaw, _) = velocity["env"], self.velocity.pose_error(velocity, p, quat)
+            end = c["hold"] & (c["left"] - self.step_dt <= 0.0)  # a stop after a short move is over: where did it end?
+            step_log.update(ended=end.sum(), miss=(dist * end).sum(), miss_yaw=(yaw * end).sum(), hit=((dist <= 0.04) & (yaw <= 0.08) & end).sum())
+            log["short"], practice = step_log, (self._practice(w)[0],)
+        if self.targets:
+            t, since = self.velocity.t, jp.where(w["enabled"], w["step"] - w["enabled_at"], 0).astype(jp.float32)
+            band = 1.0 + (t["band"] - 1.0) * (1.0 - jp.clip(since / t["band_steps"], 0.0, 1.0))
+            practice = (self._practice(w)[0], band)
+            step_log["band"] = band
+        velocity = self.velocity.step(velocity, p, quat, vel, w["step"], self.velocity.draw(k_vel2, n, self.velocity._walked(velocity["env"])), *practice)
+        if self.targets:
+            c = velocity["env"]
+            step_log.update({k: c[k].sum() for k in ("ended", "missed", "lost", "restart", "arrived")}, miss=(c["miss"][:, 0] * c["ended"]).sum(), miss_yaw=(c["miss"][:, 1] * c["ended"]).sum(),
+                            hit=((c["miss"][:, 0] <= 0.04) & (c["miss"][:, 1] <= 0.08) & c["ended"]).sum(), between=((c["miss"][:, 0] > 0.04) & (c["miss"][:, 0] <= 0.06) & c["ended"]).sum())
+            for i, k in enumerate(("forward", "sideways", "turn")):
+                step_log.update({f"asked_{k}": c["follow"][:, 0, i].sum(), f"done_{k}": c["follow"][:, 1, i].sum(), f"right_{k}": c["follow"][:, 2, i].sum(), f"count_{k}": (c["follow"][:, 0, i] > 0).sum()})
+            step_log["hits"] = {k: x for k, x in velocity["all"]["counts"].items()}  # this window's hits and stretches judged, so far
+            log["target"] = step_log
         still = jp.linalg.norm(velocity["env"]["command"], axis=1) < L.zero_cmd_eps
         wrists = jp.concatenate([links.pos[:, self.wrist], links.quat[:, self.wrist]], -1)
         hung = self.start.share(e["gantry"], e["t"] * self.step_dt) > 0
@@ -363,7 +417,7 @@ class Env:
         imu = self.imu.sample(imu, quat, quat_apply_inverse(quat, links.omega[:, self.torso]), rate, jax.random.normal(key, (self.n, 3)))
         return imu, sensors.lowpass(dq_filter, self._reported(d, rotor)[1][:, self.slow], self.dq_filter)
 
-    def _state(self, d, e, velocity, goals, tau, target, feet, pairs, t, accel, action, smooth, beyond, legs):
+    def _state(self, d, e, velocity, goals, tau, target, feet, pairs, t, accel, action, smooth, beyond, legs, w):
         """What the reward terms and the observations read."""
         n, p, links = self.n, self.pelvis, self.fk(d.qpos, d.qvel, self.com)
         quat, zero = links.quat[:, p], jp.zeros(n)
@@ -371,14 +425,16 @@ class Env:
         wrists = jp.concatenate([links.pos[:, self.wrist], links.quat[:, self.wrist]], -1)
         pos, rot = self.goals.errors(goals, links.pos[:, p], quat, zero, wrists)
         rel = lambda v: quat_apply_inverse(quat, v)  # noqa: E731
+        more = {"change": self._practice(w)[1], "target_error": self.velocity.target_error(velocity, links.pos[:, p], quat)} if self.velocity.short or self.targets else {}
         return rewards.State(
+            **more,
             q=d.qpos[:, 7:], dq=d.qvel[:, 6:], ddq=(d.qvel[:, 6:] - e["prev_dq"]) / self.step_dt, tau=tau, q_target=target,
             root_pos=links.pos[:, p], root_quat=quat, root_vel_w=links.vel[:, p], root_omega_w=links.omega[:, p], root_vel_b=rel(links.vel[:, p]),
             root_omega_b=rel(links.omega[:, p]), gravity_b=rel(jp.broadcast_to(jp.array([0.0, 0.0, -1.0]), (n, 3))),
             body_pos=links.pos, body_quat=links.quat, body_vel=links.vel, body_omega=links.omega, foot_force=feet, pair_force=pairs,
             ground=zero, time=t * self.step_dt, command=velocity["env"]["command"], lin_vel_std=self.velocity.std(velocity, "lin"),
             ang_vel_std=self.velocity.std(velocity, "ang"), pose_error=self.velocity.pose_error(velocity, links.pos[:, p], quat),
-            heading_error=self.velocity.heading_error(velocity, quat), pos_error=pos, rot_error=rot, arm_mode=g["arm_mode"], rest_goal=g["rest"],
+            heading_error=self.velocity.heading_error(velocity, quat, *([links.pos[:, p]] if self.targets else [])), pos_error=pos, rot_error=rot, arm_mode=g["arm_mode"], rest_goal=g["rest"],
             needs_legs=g["needs_legs"], just_reached=g["just_reached"], goal_age=g["age"], world_fixed=jp.zeros((n, 2), bool), action=action,
             smooth_action=smooth, smooth_prev=e["smooth"], beyond_bounds=beyond, legs_target=legs, residual=e["arm"]["residual"], accel_scale=accel)
 
@@ -391,13 +447,14 @@ class Env:
         s = {**s, "env": {**e, "imu": imu, "dq_filter": dq_filter}, "rate": s.get("rate", jp.zeros(n))}
         ramp, _ = self._ramps(s["warm"])
         zero, none = jp.zeros((n, 27)), jp.zeros((n, 1, 2, 3))
-        state = self._state(d, e, s["velocity"], s["goals"], zero, zero, none, jp.zeros((n, len(L.pairs))), e["t"], 0.0, zero, zero, zero[:, :12], zero[:, :12])
+        state = self._state(d, e, s["velocity"], s["goals"], zero, zero, none, jp.zeros((n, len(L.pairs))), e["t"], 0.0, zero, zero, zero[:, :12], zero[:, :12], s["warm"])
         q, dq = self._reported(d, rotor)
         p, quat, g = state.root_pos, state.root_quat, s["goals"]["env"]
         o = observations.Readings(
             gyro=imu["gyro"]["y"], gravity=self.imu.gravity(imu, jax.random.normal(k[1], (n, 2))), joint_pos=q + e["encoder"],
             joint_vel=dq.at[:, self.slow].set(dq_filter["y"]), goal=g["goal"], true_goal=to_frame(p, quat, self.goals.targets_w(g, p, quat, jp.zeros(n))),
             applied={"joint_pos": self.legs.in_action_units(e["legs_target"]), "arm_pos": e["arm"]["residual"]},
-            share={a: e["share"][:, i] for i, a in enumerate(AGENTS)})
+            share={a: e["share"][:, i] for i, a in enumerate(AGENTS)},
+            odometry=self.velocity.odometry(s["velocity"]) if "odom" in s["velocity"]["env"] else None)
         obs = {a: self.groups[a](state, o, k[2 + i]).astype(jp.float32) for i, a in enumerate((*AGENTS, "critic"))}
         return s, {"obs": obs, "lambda_next": self._lambdas(e["share"], ramp)}

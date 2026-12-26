@@ -1,0 +1,292 @@
+"""Training for targets from a policy that already walks (waypoint.py): it starts as exactly that policy, the law's rules for the
+end of a move, the hidden force, the readings' faults, the costs, and who learns when."""
+import copy
+import math
+import os
+
+import jax
+import jax.numpy as jp
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+from locomanipulation_mjx import config, ppo, target, waypoint  # noqa: E402
+from locomanipulation_mjx.shared import REPO  # noqa: E402
+from locomanipulation_mjx.velocity import yaw_of  # noqa: E402
+
+BASE, CFG = config.load(100), waypoint.apply(config.load(100))
+START = REPO / "logs/skrl/locomanip_marl/PPO-2026-12-22_2023_MJX_100Hz_corrected"
+OLD, NEW = {"legs": 94, "arms": 119, "critic": 140}, {"legs": 102, "arms": 119, "critic": 152}
+ACTIONS, DT = {"legs": 12, "arms": 15}, 0.01
+start = pytest.mark.skipif(not START.exists(), reason="the run it starts from is not here")
+
+
+def quat(yaw):
+    return jp.stack([jp.cos(yaw / 2), 0 * yaw, 0 * yaw, jp.sin(yaw / 2)], 1)
+
+
+def begun(n):
+    """The old learner with agent_79152 and the new one widened from it."""
+    nets = torch.load(START / "checkpoints/agent_79152.pt", map_location="cpu", weights_only=False)
+    old, new = ppo.Learner(BASE, OLD, ACTIONS, n), ppo.Learner(CFG, NEW, ACTIONS, n)
+    key = jax.random.PRNGKey(0)
+    a = ppo.from_torch(old.init(key), nets)
+    return old, a, new, waypoint.begin(ppo.widen(ppo.from_torch(new.init(key), nets), NEW, waypoint.scalers(CFG)), CFG)
+
+
+# ------------------------------------------------------------ the start
+
+def test_the_old_inputs_keep_their_places_and_the_new_ones_come_last():
+    terms = lambda c, g: [k for k, v in c["observations"][g].items() if isinstance(v, dict)]  # noqa: E731
+    assert terms(CFG, "legs") == [*terms(BASE, "legs"), "target"] and terms(CFG, "critic") == [*terms(BASE, "critic"), "target_distance"]
+    assert terms(CFG, "arms") == terms(BASE, "arms")
+
+
+def test_the_options_leave_the_others_alone():
+    assert BASE == config.load(100)
+    plain = target.apply(config.load(100))
+    assert not {"law", "carry", "faults", "costs", "kernels_fixed"} & set(plain["target"]) and "waypoint" not in plain
+    c = target.TargetCommand(plain, DT)
+    assert not c.law and not c.final and not c.carry and not c.faults and not c.fixed
+
+
+def test_the_mirror_covers_the_speed_and_the_target():
+    learner, one = ppo.Learner(CFG, NEW, ACTIONS, 64), ppo.Learner(BASE, OLD, ACTIONS, 64)
+    perm, sign = learner.mirror[:2]
+    assert sorted(perm) == list(range(102)) and perm[-8:].tolist() == list(range(94, 102)) and sign[-8:].tolist() == [1, -1, 1, -1, -1, 1, 1, 1]
+    np.testing.assert_array_equal(perm[:94], one.mirror[0])
+    np.testing.assert_array_equal(sign[:94], one.mirror[1])
+    at = 6  # after the gyro and the gravity: the speed
+    assert perm[at:at + 3].tolist() == [6, 7, 8] and sign[at:at + 3].tolist() == [1, -1, -1]
+
+
+@start
+def test_at_the_start_it_is_the_old_policy():
+    n = 32
+    old, a, new, b = begun(n)
+    rng, ma, mb, worst = np.random.default_rng(0), old.memory(), new.memory(), 0.0
+    for t in range(40):
+        obs = {g: rng.normal(np.asarray(a[k][s]["mean"]), 1.5 * np.sqrt(np.asarray(a[k][s]["var"])), (n, OLD[g])).astype(np.float32) for g, k, s in (("legs", "legs", "obs"), ("arms", "arms", "obs"), ("critic", "legs", "state"))}
+        more = {**obs, "legs": np.c_[obs["legs"], rng.normal(0, 2, (n, 8))].astype(np.float32), "critic": np.c_[obs["critic"], rng.normal(0, 2, (n, 12))].astype(np.float32)}
+        (x, ma), (y, mb) = old.act(a, obs, ma), new.act(b, more, mb)
+        pairs = [(x["mean"], y["mean"]), *((x["value"][g], y["value"][g]) for g in ppo.AGENTS), *zip(jax.tree.leaves(ma), jax.tree.leaves(mb))]
+        worst = max(worst, *(float(jp.abs(p - q).max()) for p, q in pairs))
+    print(f"largest difference of a mean, a value or a hidden state over 40 steps: {worst:.2e}")
+    assert worst < 2e-5
+    for g in ppo.AGENTS:
+        assert float(b[g]["t"]["policy"]) == 0 and all(not np.asarray(x).any() for x in jax.tree.leaves((b[g]["m"], b[g]["v"])))
+    assert float(jp.exp(new.log_std(b["legs"]["params"]["policy"])).max()) <= 0.3 + 1e-6 and float(b["legs"]["lr"]) == pytest.approx(1e-4)
+
+
+def test_the_clock_goes_on_where_the_ramps_stood():
+    c = waypoint.clock_of({"step": 79152, "enabled": True, "enabled_at": 37800, "streak": 0})
+    assert c["step"] == 0 and c["step"] - c["enabled_at"] == 79152 - 37800
+    with pytest.raises(ValueError):
+        waypoint.clock_of({"step": 100, "enabled": False, "enabled_at": 0, "streak": 0})
+
+
+# ------------------------------------------------------------ who learns
+
+@start
+def test_first_only_the_critics_learn_then_the_legs_and_never_the_arms():
+    n, T = 8, 48
+    _, _, learner, s = begun(n)
+    r, f = np.random.default_rng(1), lambda *x: jp.asarray(np.random.default_rng(2).normal(0, 1, x), jp.float32)  # noqa: E731
+    obs = {g: f(T, n, NEW[g]) for g in NEW}
+    done = jp.asarray(r.random((T, n)) < 0.02, jp.float32)
+    roll = {"obs": obs, "action": {}, "log_prob": {}, "value": {}, "streams": {g: {k: f(T, n) * 0.1 for k in ("own", "track", "cross")} for g in ppo.AGENTS},
+            "lambda": {g: jp.full((T, n), 0.5) for g in ppo.AGENTS}, "terminated": done, "truncated": 0 * done, "memory": learner.memory()}
+    for g in ppo.AGENTS:
+        p = s[g]["params"]["policy"]
+        mean = learner.actor_sequence(p, ppo.scale(s[g]["obs"], obs[g]), learner.memory()[g], 1.0 - done)
+        roll["action"][g] = mean + jp.exp(learner.log_std(p)) * f(*mean.shape)
+        roll["log_prob"][g] = learner.log_prob(mean, learner.log_std(p), roll["action"][g])
+        roll["value"][g] = learner.value(s, g, obs["critic"])
+    update = jax.jit(lambda s, hold: learner.update(s, roll, obs["critic"][-1], {g: jp.full(n, 0.5) for g in ppo.AGENTS}, False, hold))
+    same = lambda a, b: all(np.array_equal(x, y) for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b)))  # noqa: E731
+    held, _ = update(s, jp.asarray(True))
+    free, log = update(s, jp.asarray(False))
+    for out, legs_stay in ((held, True), (free, False)):
+        for g in ppo.AGENTS:
+            assert same(out[g]["params"]["policy"], s[g]["params"]["policy"]) == (legs_stay or g == "arms")
+            assert not same(out[g]["params"]["value"], s[g]["params"]["value"])
+            assert same((out[g]["obs"], out[g]["state"]), (s[g]["obs"], s[g]["state"]))  # the scalers stay
+    assert float(held["legs"]["lr"]) == float(s["legs"]["lr"]) and float(free["legs"]["lr"]) <= 5e-4 + 1e-9
+    new = np.asarray(held["legs"]["params"]["value"][0]["weight"])[:, -12:]
+    assert np.abs(new).max() > 0 and np.isfinite(new).all() and all(np.isfinite(float(v)) for v in log["legs"].values())
+
+
+# ------------------------------------------------------------ the command
+
+def walk(steps, n=256, change=None, move=None, **more):
+    """A point that does what it is asked. move(t, stand, yaw): metres it is shifted besides, (N, 3)."""
+    cfg = copy.deepcopy(CFG)
+    for k, v in (change or {}).items():
+        cfg["target"][k] = {**cfg["target"][k], **v} if isinstance(v, dict) else v
+    c = target.TargetCommand(cfg, DT)
+    s = c.reset(c.init(n), jp.ones(n, bool), jp.zeros(n, bool), None)
+
+    def one(carry, i):
+        s, pose, v = carry
+        s = c.step(s, jp.concatenate([pose[:, :2], jp.ones((n, 1))], 1), quat(pose[:, 2]), v, i, c.draw(jax.random.fold_in(jax.random.PRNGKey(3), i), n, None), jp.ones((), bool), 1.0)
+        e = s["env"]
+        out = {k: e[k] for k in ("stand", "restart", "reopened", "arrived", "raw", "command", "tried", "quiet", "age", "kind", "limits", "way", "missed", "ended", "target")}
+        out |= {"force": c.carried(s) if c.carry else jp.zeros((n, 2)), "around": e["carry"]["around"] if c.carry else jp.zeros(n), "read": e["odom"]["read"], "blind": e["odom"]["blind"], "offset": e["odom"]["offset"],
+                "pose": pose, "stage": jp.stack([s["all"]["stage"][k] for k in ("lin", "ang")])}
+        v = v + DT / 0.3 * (e["command"] - v)
+        if move is not None:
+            pose = pose + move(i, e)
+        cos, sin = jp.cos(pose[:, 2]), jp.sin(pose[:, 2])
+        return (s, pose + DT * jp.stack([cos * v[:, 0] - sin * v[:, 1], sin * v[:, 0] + cos * v[:, 1], v[:, 2]], 1), v), out
+    s["all"]["stage"] = {"lin": jp.asarray(5, jp.int32), "ang": jp.asarray(6, jp.int32)}
+    (s, *_), out = jax.lax.scan(one, (s, jp.zeros((n, 3)), jp.zeros((n, 3))), jp.arange(steps))
+    return c, jax.tree.map(np.asarray, out)
+
+
+@pytest.fixture(scope="module")
+def run():
+    return walk(6000)
+
+
+def test_the_law_runs_at_the_picked_settings(run):
+    c, o = run
+    p = target.L.PICKED
+    assert c.law == {k: p[k] for k in ("gain", "slowest", "near")} and set(c.final) == {"tries", "final", "reopen"}
+    assert o["limits"][..., 0].min() >= 0.2 and o["limits"][..., 1].min() >= 0.3 and set(np.unique(o["kind"])) == set(range(5))
+    asked = np.linalg.norm(o["raw"][..., :2], axis=-1)
+    assert o["tried"].max() <= p["tries"]
+    ended, missed = o["ended"].sum(), o["missed"].sum()
+    print(f"{ended} ended, {missed} missed, restarts per arrival {o['restart'].sum() / o['arrived'].sum():.2f}, fastest asked {asked.max():.2f}")
+    assert missed / (ended + missed) < 0.02
+
+
+def test_the_kernels_stages_stay(run):
+    assert (run[1]["stage"] == [5, 6]).all()
+
+
+def test_the_force_comes_only_after_stops(run):
+    o = run[1]
+    on = np.abs(o["force"]).max(2) > 0
+    stop = np.zeros_like(on)
+    stop[1:] = (o["raw"][1:] == 0).all(2) & (o["raw"][:-1] != 0).any(2)
+    since = np.zeros(on.shape, int) + 10**6
+    for t in range(1, len(on)):
+        since[t] = np.where(stop[t], 0, since[t - 1] + 1)
+    c = waypoint.C.CARRY
+    begins = on[1:] & ~on[:-1]
+    assert begins.sum() > 300 and (since[1:][begins] <= c["delay"][1] / DT + 2).all() and on[(since > 200)].sum() == 0
+    size = np.linalg.norm(o["force"], axis=2)
+    top = waypoint.C.largest(c)
+    assert size.max() <= top + 1e-6 and np.abs(np.diff(size, axis=0)).max() < top * math.pi * DT / c["seconds"][0] * 1.05  # smooth
+    have = (o["around"][-1] > 0).mean()
+    forward = (o["force"][..., 0] > 0)[on].mean()
+    print(f"{begins.sum()} pushes, {100 * have:.0f} % of the robots have them, {100 * forward:.0f} % straight ahead")
+    assert not on[:, o["around"][-1] == 0].any() and abs(have - c["episodes"]) < 0.1 and abs(forward - c["forward"]) < 0.08
+
+
+def test_dropouts_and_jumps_are_as_often_and_as_big_as_asked():
+    n, steps = 256, 4000
+    o = walk(steps, n, change=dict(odometry=dict(noise=(0.0,) * 3, offset=(0.0,) * 3, offset_s=1e9, every=(1, 1), delay_steps=(0, 0)), faults=dict(start_jump=0.0)))[1]
+    minutes, f = n * steps * DT, waypoint.FAULTS
+    begin = (o["blind"][1:] > 0) & (o["blind"][:-1] <= 0)
+    by = np.linalg.norm(np.diff(o["offset"][..., :2], axis=0), axis=2)
+    jump = by > 0
+    print(f"dropouts {begin.sum() / minutes:.3f}/s, longest {o['blind'].max():.2f} s; jumps {jump.sum() / minutes:.3f}/s, {100 * by[jump].mean():.1f} cm on average, {100 * by.max():.1f} at most")
+    assert begin.sum() / minutes == pytest.approx(f["drop_rate"], rel=0.1) and 0.45 < o["blind"].max() <= 0.5
+    assert jump.sum() / minutes == pytest.approx(f["jump_rate"], rel=0.15) and by.max() <= 0.05 + 1e-5 and by[jump].mean() == pytest.approx(0.025, rel=0.1)
+    held = np.abs(np.diff(o["read"], axis=0)).max(2)[o["blind"][1:] > 0]
+    assert held.max() == 0.0  # no reading during a dropout
+
+
+def test_a_jump_in_the_step_a_target_is_given_shifts_the_reading_against_the_target():
+    calm = dict(odometry=dict(noise=(0.0,) * 3, offset=(0.0,) * 3, offset_s=1e9, every=(1, 1), delay_steps=(0, 0)))
+    see = lambda jump: walk(2, 256, change={**calm, "faults": dict(drop_rate=0.0, jump_rate=0.0, start_jump=jump), "shares": (0.0, 0.0, 1.0, 0.0, 0.0)})[1]  # noqa: E731
+    a, b = see(0.0), see(1.0)
+    by = np.linalg.norm(b["offset"][0, :, :2], axis=1)
+    assert not a["offset"].any() and by.max() > 0.04 and (by > 0).all()
+    np.testing.assert_allclose(b["read"][0, :, :2], b["offset"][0, :, :2], atol=1e-6)      # the robot stands at 0: the reading is off by the jump
+    seen = np.linalg.norm(b["way"][0, :, :2] - a["way"][0, :, :2], axis=1)
+    np.testing.assert_allclose(seen, by, atol=1e-5)                                         # and so is the way to the target, in the same step
+    np.testing.assert_allclose(b["target"][0], a["target"][0], atol=1e-6)                   # the place the rewards use is where it was
+
+
+LONG = dict(hold_s=(1e3, 1e3), shares=(0.0, 1.0, 0.0, 0.0, 0.0), cancel_share=0.0, faults=dict(drop_rate=0.0, jump_rate=0.0, start_jump=0.0),
+            odometry=dict(noise=(0.0,) * 3, offset=(0.0,) * 3))
+
+
+def shoved(metres, after):
+    """Shoved along +x, `after` s after it arrived; not those that had corrected before. One that opens again starts to count afresh,
+    so it can be shoved again, but only in the first 12 of the 30 s: all have time to walk back. Of the shoved ones: how far they are off at the end, and what they did."""
+    push = lambda i, e: jp.where((jp.abs(e["quiet"] - after) < 0.4 * DT)[:, None] & (e["tried"] == 0)[:, None] & (i < 1200), jp.array([metres, 0.0, 0.0]), 0.0)  # noqa: E731
+    o = walk(3000, 128, change=LONG, move=push)[1]
+    hits = (np.linalg.norm(np.diff(o["pose"][..., :2], axis=0), axis=2) > 0.9 * metres).sum(0)
+    assert (hits > 0).mean() > 0.6
+    o = {k: v[:, hits > 0] for k, v in o.items() if k != "stage"}
+    return np.linalg.norm(o["way"][-1, :, :2], axis=1), o
+
+
+def test_after_two_seconds_the_move_is_over_unless_it_is_pushed_far():
+    off, o = shoved(0.15, 3.0)
+    final = o["quiet"][:-1] >= 2.0
+    far = np.linalg.norm(o["way"][..., :2], axis=2).max(0, where=np.r_[[final[0]], final], initial=0.0) > 0.20  # with what it was off before
+    again = (o["restart"][1:] & final).any(0)
+    assert np.median(off) > 0.10 and final.any(0).all() and far.mean() < 0.2 and not again[~far].any()  # it stays, and sees that it is off
+    off, o = shoved(0.30, 3.0)
+    assert np.percentile(off, 95) < 0.08 and o["reopened"].any(0).all() and o["stand"][-1].all()
+    off, o = shoved(0.15, 1.0)  # before that it corrects, but for one shoved across the target to less than 8 cm on its other side
+    assert np.percentile(off, 95) < 0.08 and o["restart"].any(0).mean() > 0.95 and not o["reopened"].any()
+
+
+# ------------------------------------------------------------ stopping by itself
+
+def test_the_early_stop():
+    past = lambda rates: [{"step": 48 * (i + 1), "falls": r} for i, r in enumerate(rates)]  # noqa: E731
+    assert not waypoint.too_many_falls(past([0.8] * 104), 0, 0.3)            # the first 5,000 steps
+    assert waypoint.too_many_falls(past([1.2] * 11), 0, 0.3)
+    assert waypoint.too_many_falls(past([0.1] * 104 + [0.5] * 22), 0, 0.3)
+    assert not waypoint.too_many_falls(past([0.9] * 104 + [0.1] * 22), 0, 0.3)
+
+
+def test_the_guard_against_fading():
+    def past(reward, lin_err, falls):
+        first, then = dict(reward=1.0, lin_err=0.1, falls=0.2, cos=0.9, action_change=-1.0), dict(reward=reward, lin_err=lin_err, falls=falls, cos=0.9, action_change=-1.0)
+        return [{"step": s, **(first if s < 20000 else then)} for s in range(48, 30049, 48)]
+    assert not waypoint.fading(past(1.0, 0.1, 0.2)) and not waypoint.fading(past(0.9, 0.1, 0.2))
+    assert waypoint.fading(past(0.9, 0.12, 0.2)) and waypoint.fading(past(1.0, 0.12, 0.3)) and not waypoint.fading(past(0.9, 0.12, 0.3)[:600])
+
+
+# ------------------------------------------------------------ in the whole env
+
+def test_the_costs_and_the_force_in_the_env():
+    if not os.environ.get("LMG_GOAL_POOL"):
+        pytest.skip("LMG_GOAL_POOL: a run's arm_goal_pool.pt")
+    from locomanipulation_mjx.env import Env
+    n = 8
+    env = Env(torch.load(os.environ["LMG_GOAL_POOL"], map_location="cpu", weights_only=False), n, cfg=CFG, slots=8, inner=4, soles="points", speed_cap=True, grippers="isaac", friction="stickslip")
+    S, out = env.init(jax.random.PRNGKey(0), clock={"step": 0, "enabled": True, "enabled_at": -40000, "streak": 0})
+    assert {k: v.shape[1] for k, v in out["obs"].items()} == NEW
+    act = np.zeros((n, 27), np.float32)
+    for _ in range(3):
+        S, out = env.step(S, act, act)
+    kept = jax.device_get(S)
+
+    def pay(steps=1, **flags):
+        S = jax.tree.map(jp.asarray, copy.deepcopy(kept))
+        S["velocity"]["env"].update({k: jp.asarray(v) for k, v in flags.items() if k != "carry"})
+        if "carry" in flags:
+            S["velocity"]["env"]["carry"] = {**S["velocity"]["env"]["carry"], **flags["carry"]}
+        for _ in range(steps):
+            S, out = env.step(S, act, act)
+        return np.asarray(out["own"]["legs"]), np.asarray(S["data"].qvel[:, :2]), np.asarray(yaw_of(S["data"].qpos[:, 3:7]))
+    no, yes = np.zeros(n, bool), np.arange(n) % 2 == 0
+    base = dict(restart=no, reopened=no, missed=no)
+    zero, *_ = pay(**base)
+    costs = CFG["target"]["costs"]
+    np.testing.assert_allclose(zero - pay(**{**base, "restart": yes})[0], costs["restart"] * yes, atol=1e-5)
+    np.testing.assert_allclose(zero - pay(**{**base, "missed": yes})[0], costs["missed"] * yes, atol=1e-5)
+    np.testing.assert_allclose(zero, pay(**{**base, "restart": yes, "reopened": yes})[0], atol=1e-5)  # walking back after a push costs nothing
+    force = {"t": jp.full(n, 0.5), "seconds": jp.ones(n), "peak": jp.asarray(np.c_[0.1 * yes, 0 * yes], jp.float32)}
+    (_, v0, yaw), (_, v1, _) = pay(5, **base), pay(5, carry=force, **base)
+    along = ((v1 - v0) * np.stack([np.cos(yaw), np.sin(yaw)], 1)).sum(1)
+    print("pelvis's speed after .05 s of 10 % of the weight, m/s:", along.round(3))
+    assert (along[yes] > 0.02).all() and np.abs(along[~yes]).max() < 1e-3
