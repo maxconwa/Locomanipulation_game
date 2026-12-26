@@ -128,21 +128,44 @@ class ArmGoals:
 
     # ------------------------------------------------------------ draws for a fixed number of envs
 
+    def special(self, key, ok, k, m, r):
+        """cfg["more"], for shares of the fresh goals: "near", pairs with both wrists behind x, all bands of height alike; "postures", given
+        joint angles with some noise, no pelvis drop. r: the pairs drawn as always, which all other goals keep.
+        -> the pairs, which goals are postures, and those postures' joints (k, m, 15)."""
+        c, p, i = self.c["more"], self.pool, jax.random.split(jax.random.fold_in(key, 1), 5)
+        u, near, post = jax.random.uniform(i[0], (m,)), c["near"], c["postures"]
+        band = jp.where((u >= post["share"]) & (u < post["share"] + near["share"]), jax.random.randint(i[1], (m,), 0, len(near["heights"])), -1)
+        for b, (low, high) in enumerate(near["heights"]):
+            these = ok & (p["pos"][..., 0] < near["x"]) & (p["pos"][..., 2] >= low) & (p["pos"][..., 2] < high)
+            these = jp.where(these.any(1).all(), these, ok)
+            r = jp.where(band == b, self.draw_pairs(jax.random.fold_in(i[2], b), these, (k, m)), r)
+        which = jax.random.choice(i[3], len(post["joints"]), (m,), p=jp.asarray(post["weights"]) / sum(post["weights"]))
+        q = jp.asarray(post["joints"], p["joints"].dtype)[which] + post["noise"] * jax.random.normal(i[4], (k, m, 15), p["joints"].dtype)
+        return r, u < post["share"], jp.clip(q, jp.asarray(self.low, q.dtype), jp.asarray(self.high, q.dtype))
+
     def fresh(self, key, m, level, scale):
         """m goals from the pool: poses in the stance frame (m, 2, 7), their joint solution (m, 15), pelvis drops (m,)."""
         ok, allowed = self.eligible(level, scale)
         k = self.c["pair_retries"] + 1
         r = self.draw_pairs(key, ok, (k, m))
-        p = self.pool
+        p, more = self.pool, self.c.get("more")
+        if more:
+            r, posture, own = self.special(key, ok, k, m, r)
         ja, jb = p["joints"][0][r[0]], p["joints"][1][r[1]]
         q = jp.concatenate([0.5 * (ja[..., :1] + jb[..., :1]), ja[..., 1:], jb[..., 1:]], -1)
         ma, mb = p["mask"][0][r[0]], p["mask"][1][r[1]]
         common = ma & mb & allowed
+        if more:
+            q, common = jp.where(posture[:, None], own, q), jp.where(posture, allowed & -allowed, common)
         good = ~self.arms.collides(q.reshape(k * m, 15)).reshape(k, m) & (common != 0)
         pick, col = jp.where(good.any(0), good.argmax(0), k - 1), jp.arange(m)
         r, both = r[:, pick, col], common[pick, col]
         drop = jp.where(both > 0, self._drop(both), jp.maximum(self._drop(ma[pick, col]), self._drop(mb[pick, col])))
-        return jp.stack([p["pose"][0][r[0]], p["pose"][1][r[1]]], 1), q[pick, col], drop
+        pose, q = jp.stack([p["pose"][0][r[0]], p["pose"][1][r[1]]], 1), q[pick, col]
+        if more:
+            pose = jp.where(posture[:, None, None], self.arms.wrists(q).astype(pose.dtype), pose)
+            drop = jp.where(posture, 0.0, drop)
+        return pose, q, drop
 
     def segments(self, key, goal, drop, seed, arms, low, high):
         """The goals (m, 2, 7; stance frame) moved by a short segment on the arms in arms (m, 2): the first of

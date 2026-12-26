@@ -56,6 +56,8 @@ ap.add_argument("--max_lr", type=float, default=waypoint.LEARN["max_lr"], help="
 ap.add_argument("--no_carry", action="store_true", help="with --waypoint: without the hidden force after stops")
 ap.add_argument("--wide_kernel", type=float, default=0.0, metavar="SHARE", help="with --waypoint: this share of the pay for the asked walking speed under a kernel of "
                 f"{waypoint.WIDE_STD} m/s, so that walking away costs more than standing")
+ap.add_argument("--hand_goals", type=float, nargs=2, default=(0.0, 0.0), metavar=("POSTURES", "NEAR"), help="with --waypoint: these shares of the fresh hand goals are the "
+                "block skills' postures, and pairs with both hands near or behind the body (waypoint.HAND_GOALS)")
 ap.add_argument("--max_falls", type=float, default=None, help="falls per robot-minute: stop, with a checkpoint, if the mean of 1,000 steps is over it once the first 5,000 are past, or that of any 500 steps over 1.0")
 ap.add_argument("--fade", action="store_true", help="stop, with a checkpoint, if the policy slowly gets worse (waypoint.fading)")
 ap.add_argument("--measure", action="store_true", help="no update and no checkpoint: only what the policy does here, exploration noise included")
@@ -80,7 +82,7 @@ if a.waypoint:
         raise SystemExit("--waypoint goes with either --start_from or --resume, not with --target, --short_moves or --after_warm")
     if a.critic_only_steps % cfg["agent"]["agent"]["rollouts"]:
         raise SystemExit("--critic_only_steps: whole rollouts")
-    cfg = waypoint.apply(cfg, not a.no_carry, wide=a.wide_kernel, critic_only_steps=a.critic_only_steps, legs_lr=a.legs_lr, max_lr=a.max_lr)
+    cfg = waypoint.apply(cfg, not a.no_carry, wide=a.wide_kernel, hand_goals=a.hand_goals, critic_only_steps=a.critic_only_steps, legs_lr=a.legs_lr, max_lr=a.max_lr)
 elif a.start_from:
     raise SystemExit("--start_from is for --waypoint")
 agent, rollout = cfg["agent"]["agent"], cfg["agent"]["agent"]["rollouts"]

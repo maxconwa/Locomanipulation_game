@@ -136,6 +136,41 @@ def test_fresh_draws_match_mains_distribution(main, level, scale):
         assert ks_2samp(a, b).pvalue > 1e-4, name
 
 
+def test_the_skills_postures_and_near_goals_get_their_shares_and_the_rest_stays():
+    """With the shares off the draw is today's; with them on every other goal is still the very same one."""
+    import copy
+
+    from locomanipulation_mjx import waypoint
+    path, pool, port = FOUND
+    n, key, base = 20000, jax.random.PRNGKey(7), CFG["commands"]["arm_targets"]
+
+    def draw(shares):
+        cfg = waypoint.apply(CFG, hand_goals=shares)
+        assert ("more" in cfg["commands"]["arm_targets"]) == any(shares) and "more" not in base
+        g = G.ArmGoals(cfg, pool, soft_limits(), np.zeros(15), 0.01, slots=N)
+        return g, [np.asarray(x) for x in jax.jit(g.fresh, static_argnums=1)(key, n, 10, 1.0)]
+    today = [np.asarray(x) for x in jax.jit(port.fresh, static_argnums=1)(key, n, 10, 1.0)]
+    for a, b in zip(today, draw((0.0, 0.0))[1]):
+        np.testing.assert_array_equal(a, b)
+    g, (pose, q, drop) = draw((0.05, 0.10))
+    other = (pose != today[0]).any((1, 2))
+    assert other.mean() == pytest.approx(0.15, abs=0.01)
+    np.testing.assert_array_equal(q[~other], today[1][~other])
+    want = np.clip(np.array(waypoint.HAND_GOALS["postures"]["joints"]), g.low, g.high)
+    far = np.abs(q[:, None] - want).max(2)
+    which, close = far.argmin(1), far.min(1) < 0.25
+    assert (close & other).mean() == pytest.approx(0.05, abs=0.006) and (drop[close & other] == 0).all()
+    np.testing.assert_allclose(np.bincount(which[close & other], minlength=4) / (close & other).sum(), [0.4, 0.2, 0.2, 0.2], atol=0.05)
+    at = np.asarray(g.arms.wrists(jp.asarray(q[close & other])))
+    np.testing.assert_allclose(at[..., :3], pose[close & other][..., :3], atol=1e-5)
+    x, z = pose[other & ~close, :, 0], pose[other & ~close, :, 2]
+    assert (x < 0.10).all()
+    np.testing.assert_allclose([(z < 0).all(1).mean(), ((z >= 0) & (z < 0.3)).all(1).mean(), (z >= 0.3).all(1).mean()], [1 / 3] * 3, atol=0.04)
+    clash = lambda q: float(np.asarray(g.arms.collides(jp.asarray(q))).mean())  # noqa: E731
+    print("arms collide:", {k: round(clash(v), 4) for k, v in dict(today=today[1], postures=q[close & other], near=q[other & ~close]).items()})
+    assert clash(q[other]) < 0.02
+
+
 def test_segments_are_short_reached_and_in_the_box():
     _, _, port = FOUND
     m, c = 200, C

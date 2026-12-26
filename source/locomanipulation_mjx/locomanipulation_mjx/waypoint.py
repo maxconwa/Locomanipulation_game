@@ -34,10 +34,18 @@ COSTS = dict(restart=1.0, missed=0.0, late=2.3)
 STILL_STD = 0.06                      # m/s, pelvis_still_standing's: at 5 cm/s of sway .03 no longer pulls
 WIDE_STD = 0.5                        # m/s, of the walking pay's second kernel (--wide_kernel)
 LEARN = dict(critic_only_steps=960, legs_lr=1e-4, max_lr=5e-4, min_lr=1e-5, critic_lr=1e-3, legs_std=0.30)
+# More hand goals like those of the block skills (--hand_goals), as shares of the fresh ones; joints: torso, left arm, right arm. The postures are
+# golem_upper_ik's named ones (GOLEM bd19e194, config/h12/robot.yaml); "prep" is held on every walk to the table. Of today's draws under .2 % have
+# both wrists within 15 cm of any of them, and 4 % have both behind x = .10 m (200,000 draws, 25 Dec 2026).
+PREP, STAGE = (0.7, 0.35, 0.0, -0.7, 0.0, 0.0, 0.0), (-1.0597, 0.8747, -1.5802, -0.5551, -2.4575, -0.0036, 1.1771)
+PREP_R, STAGE_R = (0.7, -0.35, 0.0, -0.7, 0.0, 0.0, 0.0), (-1.0597, -0.8747, 1.5802, -0.5551, 2.4575, -0.0036, -1.1669)
+HAND_GOALS = dict(postures=dict(weights=(2, 1, 1, 1), noise=0.05,  # prep, staging right, staging left, home; rad
+                                joints=((0.0, *PREP, *PREP_R), (0.0, *PREP, *STAGE_R), (0.0, *STAGE, *PREP_R), (0.0,) * 15)),
+                  near=dict(x=0.10, heights=((-9.0, 0.0), (0.0, 0.3), (0.3, 9.0))))
 LEAST_STD = 0.05                      # of a new input's scaler
 
 
-def apply(cfg: dict, carry: bool = True, wide: float = 0.0, **learn) -> dict:
+def apply(cfg: dict, carry: bool = True, wide: float = 0.0, hand_goals=(0.0, 0.0), **learn) -> dict:
     old_inputs = copy.deepcopy(cfg["observations"]["legs"])
     cfg = target.apply(cfg)
     cfg["observations"]["legs"] = {**old_inputs, "target": cfg["observations"]["legs"]["target"]}  # the old ones in their old places, the new one last
@@ -47,6 +55,8 @@ def apply(cfg: dict, carry: bool = True, wide: float = 0.0, **learn) -> dict:
     cfg["rewards"]["legs"]["pelvis_still_standing"]["params"]["std"] = STILL_STD
     if wide:
         cfg["rewards"]["legs"]["track_lin_vel_xy"]["params"]["wide"] = dict(share=wide, std=WIDE_STD)
+    if any(hand_goals):
+        cfg["commands"]["arm_targets"]["more"] = {k: {**copy.deepcopy(HAND_GOALS[k]), "share": x} for k, x in zip(("postures", "near"), hand_goals)}
     cfg["waypoint"] = w = {**LEARN, **learn}
     agent = cfg["agent"]["agent"]
     agent["learning_rate_scheduler_kwargs"]["legs"].update(min_lr=min(w["min_lr"], w["legs_lr"]), max_lr=w["max_lr"])
