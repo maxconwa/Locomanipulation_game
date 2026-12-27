@@ -63,6 +63,11 @@ def test_each_mark_fails_its_own_check():
     assert failed(finished=False)[0] == failed(wanted=2)[0] == ["every move run"]
 
 
+def test_a_controller_without_an_arm_guard_gets_no_pass_for_it():
+    checks, _ = S.judge([], True, 0, None, MARKS)
+    assert "no stop by the arm guard" not in [c["check"] for c in checks]
+
+
 def test_a_second_candidate_of_the_same_goal_is_no_second_try():
     """Before GOLEM #227 the policy's node asks for paths to up to three joint solutions of one goal."""
     assert failed(plans=2, refusals=["no path"]) == ([], [])

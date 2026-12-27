@@ -18,9 +18,9 @@ import sys
 import yaml
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
+from evals.deploy.golem import controllers  # noqa: E402
 from evals.deploy.golem import score as S  # noqa: E402
 
-GUARD = "ARM GUARD: "   # marl_deploy_node's log line at each stop
 DIRECT = "direct path"  # golem_ompl's message for a path that is a straight joint line
 SCOPE = ("Covers the arm moves golem_skills plans, standing: to prep and staging, aimed looks, the carry before placing. NOT covered: the "
          "last approach to an object, the descent and the lift (golem_skills does not plan them), moves while walking, and contact.")
@@ -58,7 +58,8 @@ def judge(moves: list, finished: bool, wanted: int, guard_stops: int, m: dict) -
             invalid.append(f"{n}: {why}")
     check("no arm in the cube", [f"{n}: {1e3 * v['room_m']:.0f} mm" for n, v in cubes if v.get("room_m") is not None and v["room_m"] < m["min_cube_room_m"]]
           + [f"{n}: not measured" for n, v in cubes if v.get("room_m") is None], ", ".join(f"{1e3 * v['room_m']:.0f} mm" for _, v in cubes if v.get("room_m") is not None))
-    check("no stop by the arm guard", [f"{guard_stops} stops"] if guard_stops > m["max_guard_stops"] else [], "none")
+    if guard_stops is not None:   # None: the controller has no arm guard, which score() names
+        check("no stop by the arm guard", [f"{guard_stops} stops"] if guard_stops > m["max_guard_stops"] else [], "none")
     return checks, invalid
 
 
@@ -79,9 +80,12 @@ def score(out_dir: str, gate: dict) -> dict:
         from evals.deploy.golem.planned import MOVES
         wanted = 2 * len(json.load(open(MOVES))["moves"])
         with open(os.path.join(out_dir, "launch.log"), errors="replace") as log:
-            stops = sum(GUARD in line for line in log)
+            guard = controllers.chosen()["guard"]
+            stops = None if guard is None else sum(guard in line for line in log)
         more, result["invalid"] = judge(seen["moves"], seen["finished"], wanted, stops, gate["planned"])
         checks += more
+        if stops is None:
+            result["not_checked"] = ["stops by the arm guard: this controller has none"]
         result["planned_moves"] = seen["moves"]
     result["valid"] = not result["invalid"]
     result["passed"] = result["valid"] and all(c["pass"] for c in checks)
@@ -90,7 +94,7 @@ def score(out_dir: str, gate: dict) -> dict:
 
 def markdown(result: dict, out_dir: str) -> str:
     """score.py's page, and a row per move."""
-    lines = [S.markdown(result, out_dir), f"**{SCOPE}**", "", "Distances from the checked path: held fixed in the world (judged) / in the moving pelvis frame.", "",
+    lines = [S.markdown(result, out_dir), f"**{SCOPE}**", *(f"**Not checked: {n}.**" for n in result.get("not_checked", [])), "", "Distances from the checked path: held fixed in the world (judged) / in the moving pelvis frame.", "",
              "| Planned move | arms off (mm) | hand off (mm) | joints off (rad) | torso turned (rad) | pelvis moved (mm, rad) | cube room: path, arms (mm) | plans | reached |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
 

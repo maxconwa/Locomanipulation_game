@@ -18,6 +18,8 @@
 #   IMU_CALIBRATION_FILE: mounted over lmg_deploy's config/imu_calibration.yaml (default: GOLEM's own, as checked out),
 #   PART: program (default: the above), or planned: planned arm moves through golem_skills and golem_ompl instead of the
 #   program and the direct goals (planned.py, scored by planned_score.py),
+#   CONTROLLER: lmg_deploy (default: marl_deploy_node, as lmg_sim starts it) or golem_control (its whole_body_control_node in
+#   that node's place: control_sim.launch.py, controllers.py),
 #   SCORE_PYTHON: the python that draws the arm goals and scores (mujoco, torch, numpy, scipy, yaml; default python3).
 # Exit: 0 when the drive and the scoring pass; 1 when a check fails or a step does; 2 bad arguments; 3 build failure.
 set -eo pipefail
@@ -34,6 +36,14 @@ case "$PART" in
              LAUNCH_ENV='GATE_PLANS=/out/plans.jsonl PYTHONPATH=/home/code/lmg_evals/evals/deploy/golem/record_plans:$PYTHONPATH' ;;
     *) echo "[lmg_evals] PART is program or planned, not '$PART'" >&2; exit 2 ;;
 esac
+CONTROLLER=${CONTROLLER:-lmg_deploy}
+case "$CONTROLLER" in
+    lmg_deploy) POLICY=lmg_deploy/policies/h12 LAUNCH="golem_bringup lmg_sim.launch.py" ;;
+    golem_control) POLICY=golem_control/policies/lmg_h12 LAUNCH=/home/code/lmg_evals/evals/deploy/golem/control_sim.launch.py ;;
+    *) echo "[lmg_evals] CONTROLLER is lmg_deploy or golem_control, not '$CONTROLLER'" >&2; exit 2 ;;
+esac
+[ -f "$GOLEM/core_ws/src/$POLICY/export.yaml" ] || { echo "[lmg_evals] this GOLEM has no $POLICY" >&2; exit 2; }
+export CONTROLLER   # planned_score.py reads it
 [ -f "$EXPORT/export.yaml" ] || { echo "[lmg_evals] $EXPORT has no export.yaml" >&2; exit 2; }
 [ -f "$GOLEM/tests/sim/common.sh" ] || { echo "[lmg_evals] no GOLEM checkout at $GOLEM" >&2; exit 2; }
 if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
@@ -67,13 +77,13 @@ cat > "$OUT/lmg_evals_compose.yml" <<EOF
 services:
   ros:
     volumes:
-      - {type: bind, source: "$OUT/policy", target: /home/code/core_ws/src/lmg_deploy/policies/h12, read_only: true}
+      - {type: bind, source: "$OUT/policy", target: /home/code/core_ws/src/$POLICY, read_only: true}
       - {type: bind, source: "$REPO/evals", target: /home/code/lmg_evals/evals, read_only: true}
 EOF
 if [ -n "${IMU_CALIBRATION_FILE:-}" ]; then
     cal=$(cd "$(dirname "$IMU_CALIBRATION_FILE")" && pwd)/$(basename "$IMU_CALIBRATION_FILE")
-    printf '      - {type: bind, source: "%s", target: /home/code/core_ws/src/lmg_deploy/config/imu_calibration.yaml, read_only: true}\n' \
-        "$cal" >> "$OUT/lmg_evals_compose.yml"
+    printf '      - {type: bind, source: "%s", target: /home/code/core_ws/src/%s/config/imu_calibration.yaml, read_only: true}\n' \
+        "$cal" "${POLICY%%/*}" >> "$OUT/lmg_evals_compose.yml"
 fi
 COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
 {
@@ -82,6 +92,7 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
     echo "lmg_deploy_commit: $(git -C "$GOLEM/core_ws/src/lmg_deploy" log -1 --format=%H -- . 2>/dev/null)"
     echo "export: $EXPORT"
     echo "part: $PART"
+    echo "controller: $CONTROLLER"
     echo "imu_calibration_file: ${IMU_CALIBRATION_FILE:-the one in GOLEM}"
     echo "sim_args: $LMG_SIM_ARGS"
 } > "$OUT/lmg_evals.yaml"
@@ -92,10 +103,10 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
 echo "[lmg_evals] DDS domain $ROS_DOMAIN_ID, output in $OUT"
 sim_test_build_ros
 sim_test_start_sim test_lmg_explore.py "${SIM_ENV[@]}"
-echo "[lmg_evals] sim up; starting lmg_sim"
-sim_test_run_ros 1500 "$LAUNCH_ENV ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true use_rviz:=false $LAUNCH_ARGS > /out/launch.log 2>&1 &
+echo "[lmg_evals] sim up; starting $LAUNCH"
+sim_test_run_ros 1500 "$LAUNCH_ENV ros2 launch $LAUNCH start_position_verified:=true use_rviz:=false $LAUNCH_ARGS > /out/launch.log 2>&1 &
     LAUNCH=\$!
-    PYTHONPATH=/home/code/lmg_evals:\$PYTHONPATH python3 -u /home/code/lmg_evals/evals/deploy/golem/$DRIVE --out /out
+    PYTHONPATH=/home/code/lmg_evals:\$PYTHONPATH CONTROLLER=$CONTROLLER python3 -u /home/code/lmg_evals/evals/deploy/golem/$DRIVE --out /out
     rc=\$?
     touch /out/stop
     for _ in \$(seq 1 60); do [ -e /out/contacts.json ] && break; sleep 1; done

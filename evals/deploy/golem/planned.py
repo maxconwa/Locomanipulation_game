@@ -201,6 +201,8 @@ def drive(out) -> int:
     import test_sim_stack as stack_test
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
     from std_msgs.msg import String
+    from evals.deploy.golem import controllers
+    names = controllers.chosen()
     d = stack_test.Driver(out)
     d.name = "lmg_evals"
     states = []
@@ -209,12 +211,12 @@ def drive(out) -> int:
         if not states or states[-1] != m.data:
             states.append(m.data)
             d.mark("node_state", state=m.data)
-    d.node.create_subscription(String, "/marl_deploy_node/state", on_state, QoSProfile(
+    d.node.create_subscription(String, names["state"], on_state, QoSProfile(
         depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
     try:
         d.mark("drive_start")
         if not d.wait_band_released(timeout=300.0, refusals=bringup_test.LAUNCH_REFUSALS, confirm=True,
-                                    confirm_service="/marl_deploy_node/confirm_engage"):
+                                    confirm_service=names["confirm"]):
             d.mark("not_engaged")
             return 1
         d.spin_for(STAND_S)

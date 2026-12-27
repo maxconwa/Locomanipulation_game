@@ -28,8 +28,8 @@ import test_sim_bringup as bringup_test  # noqa: E402  (GOLEM's test helpers, mo
 import test_sim_stack as stack_test  # noqa: E402
 
 from evals.common import program  # noqa: E402
+from evals.deploy.golem import controllers  # noqa: E402
 
-POLICY = "/home/code/core_ws/src/lmg_deploy/policies/h12"
 GRASP_ACTION = "/grasp_frame_target"   # lmg_deploy's grasp_server.py (marl_deploy_node), GraspFrameTarget.action
 GOAL_FRAME = "pelvis"                  # the skills' goals' frame (skill_goals.npz pos_pelvis)
 RESULT_SLACK_S = 30.0                  # s of wall time past a goal's timeout to wait for its result
@@ -45,7 +45,8 @@ def main() -> int:
     from geometry_msgs.msg import PoseStamped, Twist
     from rclpy.action import ActionClient
     from std_msgs.msg import String
-    settings = yaml.safe_load(open(os.path.join(POLICY, "export.yaml")))
+    names = controllers.chosen()
+    settings = yaml.safe_load(open(os.path.join(names["policy"], "export.yaml")))
     # the run's velocity command range's edge per axis
     full = tuple(float(max(abs(v) for v in settings["command_ranges"][axis]))
                  for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_z"))
@@ -63,12 +64,12 @@ def main() -> int:
             states.append((d._sim(), m.data))
             d.mark("node_state", state=m.data)
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-    d.node.create_subscription(String, "/marl_deploy_node/state", on_state, QoSProfile(
+    d.node.create_subscription(String, names["state"], on_state, QoSProfile(
         depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
     try:
         d.mark("drive_start")
         if not d.wait_band_released(timeout=300.0, refusals=bringup_test.LAUNCH_REFUSALS, confirm=True,
-                                    confirm_service="/marl_deploy_node/confirm_engage"):
+                                    confirm_service=names["confirm"]):
             d.mark("not_engaged")
             return 1
         segs = [s for s in program.segments(True, full) if s.kind in ("stand", "move", "stop")]

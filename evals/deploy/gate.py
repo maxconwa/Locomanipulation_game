@@ -190,7 +190,7 @@ def check_planned(a, g, d: Path, export: Path):
 def check_golem(a, g, d: Path, export: Path, part: str = "program", name: str = "golem"):
     out = empty_place(d / name)
     log = d / f"{name}.log"
-    env = {"GOLEM": a.golem, "SCORE_PYTHON": sys.executable, "PART": part}
+    env = {"GOLEM": a.golem, "SCORE_PYTHON": sys.executable, "PART": part, "CONTROLLER": a.controller}
     if a.imu_calibration_file:
         env["IMU_CALIBRATION_FILE"] = str(Path(a.imu_calibration_file).resolve())
     code = run(["bash", HERE / "golem" / "run.sh", export, out], log, env=env)
@@ -204,9 +204,9 @@ def check_golem(a, g, d: Path, export: Path, part: str = "program", name: str = 
     failed = [c for c in s["checks"] if not c["pass"]]
     if s["passed"] and code != 0:   # the driver or a container failed, whatever was scored (run.sh exits 0 only when both went well)
         return NOT_RUN, f"the GOLEM run ended with exit {code} although its scoring passed: {tail(log)}", {"checks": s["checks"]}
-    return (PASS if s["passed"] else FAIL), ("; ".join(f"{c['check']}: {c['detail']}" for c in failed)[:600]
-                                            if failed else "every check passed"), {"checks": s["checks"],
-                                                                                   "moves": s.get("moves")}
+    detail = "; ".join(f"{c['check']}: {c['detail']}" for c in failed)[:600] if failed else "every check passed"
+    detail += "".join(f"; NOT CHECKED: {n}" for n in s.get("not_checked", []))
+    return (PASS if s["passed"] else FAIL), detail, {"checks": s["checks"], "moves": s.get("moves")}
 
 
 def main():
@@ -226,6 +226,8 @@ def main():
     ap.add_argument("--imu_calibration_file", default=None,
                     help="The robot's torso-IMU calibration for the GOLEM run (default: GOLEM's"
                          " lmg_deploy/config/imu_calibration.yaml, as the node reads it).")
+    ap.add_argument("--controller", default="lmg_deploy", choices=["lmg_deploy", "golem_control"],
+                    help="The whole-body controller the GOLEM runs start (golem and planned; parity compares lmg_deploy's).")
     ap.add_argument("--planned_rounds", type=int, default=0, help="Rounds of the planned moves (default: gate.yaml's).")
     COL.add_argument(ap)
     a = ap.parse_args()
