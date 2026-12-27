@@ -52,6 +52,7 @@ def physics(engine: str):
         cfg.enable_external_forces_every_iteration, cfg.bounce_threshold_velocity = False, 0.5
     if engine == "steel":  # Isaac's 192 were too few for our robot once in the first 100 steps of 4,096 robots (201 asked for)
         cfg.solver_cfg.articulation_constraint_max = 320
+        cfg.solver_cfg.enable_joint_velocity_limits = True  # off in Isaac's preset; PhysX has our joints' limits always
         cfg.default_shape_cfg.margin = 0.0  # Isaac's 0.01 m makes every shape thicker; the soles stand on spheres of 5 mm
     name = type(getattr(cfg, "solver_cfg", None) or cfg).__name__
     if name != {"physx": "OvPhysxCfg", "mjwarp": "MJWarpSolverCfg", "steel": "SteelSolverCfg"}[engine]:

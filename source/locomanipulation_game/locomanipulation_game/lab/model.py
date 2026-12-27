@@ -2,7 +2,8 @@
 
 Newton (MJWarp, Steel) knows one friction per shape and per joint, PhysX two (static, dynamic). For a joint our recipe writes
 the same value twice, so nothing is lost; for a shape Newton gets the static one, as our MuJoCo version (locomanipulation_mjx/randomize.py): it holds a planted foot as
-PhysX does and a sliding one more. shape_friction gives it back twice."""
+PhysX does and a sliding one more. With cfg.newton_static_share below 1 it gets a mix of the two (newton.one_friction). shape_friction gives
+back what the engine holds, twice."""
 import torch
 
 from .view import is_new

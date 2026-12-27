@@ -941,6 +941,10 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     measured stops either way (golem_safety.py)."""
     firm_joints: bool = True
     """Isaac Lab 3.x with MJWarp only (lab/newton.py): MuJoCo's own joint stops, joint speeds cut to their limits after each step."""
+    speed_cut: str = "all"
+    """firm_joints' cut: "all" joints, or "arms" (with the wrists and grippers; the legs' and torso's speeds aren't cut)."""
+    newton_static_share: float = 1.0
+    """Isaac Lab 3.x with MJWarp or Steel, which know one friction (lab/newton.py): how much of it is the static draw, the rest PhysX's dynamic one."""
     action_delay_range: tuple[int, int] | None = (1, 3)
     """ACTION_DELAY_RANGE_MS in physics steps (sync_physics_rate writes it for sim.dt): the steps each env's joint targets reach the robot late, drawn at each reset; None: on time."""
     action_delay_warm_start_range: tuple[int, int] | None = (0, 0)
