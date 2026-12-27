@@ -268,7 +268,9 @@ def measure(out):
     body = Body()
     record = json.load(open(os.path.join(out, "planned.json")))
     places = json.load(open(os.path.join(out, "joint_qpos.json")))
-    columns = [next(v for k, v in places.items() if k.endswith(n)) for n in body.joints]
+    # the sim's names: robot0_ before the robot's own, and left_leg_ for a leg's left_
+    places = {k.removeprefix("robot0_").replace("_leg_", "_"): v for k, v in places.items()}
+    columns = [places[n] for n in body.joints]
     sim = np.load(os.path.join(out, "sim.npz"))
     t, q = sim["t"], sim["qpos"][:, columns].astype(float)
     rows = []
