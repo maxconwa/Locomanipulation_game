@@ -6,9 +6,9 @@ own motors (after a second they topple, in 2.3 too), then slide. Run it after an
 Fails (exit 1) if the feet don't stand on their soles, carry too little, sink or float, if the robot leans or weighs
 something else, if a shape of the USD is missing in Newton, or if a sliding foot doesn't have the friction it drew.
 
-The limits, from 26 Dec 2026 (2.3 | PhysX | MJWarp | Steel | MJWarp and Steel without lab/usd.py's soles):
-points of a sole 3.2 | 2.9 | 5.7 | 5.7 | 1.9, 1.7; lowest point, mm -1.6 | -1.8 | -0.4 | 0.0 | -10.9, +9.9;
-friction at a drawn 0.5: 0.50 | 0.54 | 0.54 | 0.56 | 0.66, 0.65. Steel brakes a fast-sliding foot too hard on
+The limits are from 26 Dec 2026's feet (2.3's and PhysX's mesh, six points under it in MJWarp and Steel):
+points of a sole 3.2 | 2.9 | 5.7 | 5.7; lowest point, mm -1.6 | -1.8 | -0.4 | 0.0;
+friction at a drawn 0.5: 0.50 | 0.54 | 0.54 | 0.56. Steel brakes a fast-sliding foot too hard on
 a height field, not on a plane: a known fault (0.56 to 0.60), which isn't a pass and fails if it gets worse.
 How the hands touch things isn't checked, only that no shape is missing."""
 import argparse

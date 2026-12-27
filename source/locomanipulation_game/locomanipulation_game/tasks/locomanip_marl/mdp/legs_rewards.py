@@ -14,6 +14,7 @@ from locomanipulation_game.lab.math import quat_apply_inverse, yaw_quat
 from ..hip_roll_drive import motor_effort_limits
 from ..smoothness import term_actions
 from .warm_start_ramp import ramped_threshold
+from locomanipulation_game.lab.motion import joint_vel as joint_speed
 from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
@@ -169,7 +170,7 @@ def standing_joint_vel_l2(
     command_name: str = "base_velocity",
 ) -> torch.Tensor:
     """Sum of squared joint velocities (rad^2/s^2) for asset_cfg's joints while standing is commanded, 0 while moving."""
-    dq = lab_data(env.scene[asset_cfg.name]).joint_vel[:, asset_cfg.joint_ids]
+    dq = joint_speed(env.scene[asset_cfg.name])[:, asset_cfg.joint_ids]
     standing = standing_command(env, env.command_manager.get_command(command_name)).float()
     return torch.sum(torch.square(dq), dim=1) * standing
 

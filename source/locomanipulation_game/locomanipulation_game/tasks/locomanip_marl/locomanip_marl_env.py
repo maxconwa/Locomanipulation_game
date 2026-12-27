@@ -53,7 +53,8 @@ from .symmetry import LegsMirrorSpec
 from .locomanip_marl_env_cfg import ARM_COMMAND, LocoManipMarlEnvCfg
 from locomanipulation_game.lab.model import shape_friction
 from locomanipulation_game.lab.robot import body_props, imu_reading, refresh_after_reset
-from locomanipulation_game.lab.newton import check_choices, firm_joints, solver_name
+from locomanipulation_game.lab.engines import ready
+from locomanipulation_game.lab.motion import JointMotion, attach
 from locomanipulation_game.lab.view import data as lab_data
 
 
@@ -65,10 +66,14 @@ class LocoManipMarlEnv(DirectMARLEnv):
         cfg.sync_derived()
         super().__init__(cfg, render_mode, **kwargs)
         self._set_measured_joint_limits()
-        check_choices(solver_name(), self.cfg.speed_cut, self.cfg.newton_static_share, self.cfg.firm_joints)
-        firm = self.cfg.firm_joints and firm_joints(self.scene["robot"], self.cfg.speed_cut)
-        print("[INFO] Joint stops and speeds:", f"firm stops, speeds cut to their limits after each step: {self.cfg.speed_cut}{' (not the legs and the torso)' if self.cfg.speed_cut == 'arms' else ''} (lab/newton.py)"
-              if firm else "the engine's own")
+        ready(self)
+        # how the joints move (lab/motion.py): what the encoders read (hip_roll_drive.reported_joint_state) and, with
+        # cfg.one_joint_speed, everybody else; None: always the engine's own speed
+        self.joint_motion = JointMotion(self.scene["robot"], self.physics_dt) if cfg.joint_vel_from_motion else None
+        if cfg.one_joint_speed:
+            attach(self.scene["robot"], self.joint_motion)
+        print(f"[INFO] joint speeds: the encoders read {'the movement' if self.joint_motion else 'the engine'}, motors, critic,"
+              f" rewards and safety check {'the movement' if cfg.one_joint_speed else 'the engine'}")
         self._set_soft_joint_limits()
         # each episode's own length in policy steps (cfg.episode_length_range_s; mdp.episode_limit_reached), drawn at
         # its reset; None: every episode max_episode_length (episode_length_range_s None)
@@ -104,13 +109,6 @@ class LocoManipMarlEnv(DirectMARLEnv):
         # the hip rolls' series drive (cfg.hip_roll_drive; hip_roll_drive.py), whose rotors the encoders read; None:
         # rigid hip rolls
         self.hip_roll_drive = self._robot.actuators[HIP_ROLL_GROUP] if self.cfg.hip_roll_drive.enabled else None
-        # the joint velocities the encoders read (hip_roll_drive.reported_joint_state): the movement since the last
-        # sample, one per physics step (_sample_imu), PhysX's velocity at an episode's start; None: always PhysX's
-        self.encoder_joint_vel, self._encoder_last_pos = None, None
-        if self.cfg.joint_vel_from_motion:
-            self.encoder_joint_vel = lab_data(self._robot).joint_vel.clone()
-            self._encoder_last_pos = torch.full_like(self.encoder_joint_vel, torch.nan)
-        print(f"[INFO] encoder joint velocities: {'the movement' if self.cfg.joint_vel_from_motion else 'PhysX'}")
         # the joint velocities as /lowstate reports them: the drivers' low-pass on cfg.joint_vel_lowpass_joints, one
         # sample per physics substep with the IMU's (mdp.joint_vel_rel_reported reads it; None: unfiltered)
         self.joint_vel_lowpass, self.joint_vel_lowpass_ids = None, []
@@ -381,9 +379,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
                                       lab_data(self._robot).joint_vel[env_ids][:, ids])
         self._refresh_sensors_after_reset(env_ids)
         self.lowstate_imu.reset(env_ids)
-        if self.encoder_joint_vel is not None:  # the reset moved the joints: no movement to read yet
-            self._encoder_last_pos[env_ids] = torch.nan
-            self.encoder_joint_vel[env_ids] = lab_data(self._robot).joint_vel[env_ids]
+        if self.joint_motion is not None:
+            self.joint_motion.restart(env_ids)
         if self.joint_vel_lowpass is not None:
             self.joint_vel_lowpass.reset(env_ids)
         if getattr(self, "encoder_offset", None) is not None:
@@ -516,14 +513,14 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self._physx_props = props
         return props
 
+    @property
+    def encoder_joint_vel(self) -> torch.Tensor | None:
+        """The joint speeds the encoders read, (N, joints); None: the engine's."""
+        return None if self.joint_motion is None else self.joint_motion.vel
+
     def _sample_imu(self):
         """One /lowstate IMU sample of the current physics state (lowstate_imu.LowstateImu.sample)."""
         self.lowstate_imu.sample(*imu_reading(self))
-        if self.encoder_joint_vel is not None:
-            joint_pos = lab_data(self._robot).joint_pos
-            moved = (joint_pos - self._encoder_last_pos) / self.physics_dt
-            self.encoder_joint_vel = torch.where(torch.isnan(self._encoder_last_pos), lab_data(self._robot).joint_vel, moved)
-            self._encoder_last_pos = joint_pos.clone()
         if self.joint_vel_lowpass is not None:  # the drivers' velocity low-pass, sampled with the IMU
             joint_vel = reported_joint_state(self, lab_data(self._robot).joint_pos, lab_data(self._robot).joint_vel)[1]
             self.joint_vel_lowpass(joint_vel[:, self.joint_vel_lowpass_ids])

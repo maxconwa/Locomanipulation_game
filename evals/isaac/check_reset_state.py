@@ -47,11 +47,7 @@ cfg.events.arm_link_mass.params["mass_distribution_params"] = (SCALE, SCALE)
 cfg.events.prepose.params["prob"] = 1.0  # every reset a pre-pose one: the rope carrying (hung, partial) or not
 cfg.events.prepose.params["hung_prob"] = 1.0
 if launch.is_3x():
-    from locomanipulation_game.lab import newton
-
-    cfg.sim.physics = launch.physics(args.engine)
-    if args.engine != "physx":
-        newton.settings(cfg)
+    launch.use(cfg, args.engine)
 else:
     cfg.sim.use_fabric = not args.no_fabric
 cfg.commands.arm_targets.pool_size = 64  # the goals aren't compared, and the full pool takes minutes

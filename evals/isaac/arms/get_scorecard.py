@@ -136,6 +136,7 @@ from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # n
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
+from locomanipulation_game.lab.motion import joint_vel  # noqa: E402
 from locomanipulation_game.lab.view import data  # noqa: E402
 from locomanipulation_game.assets.h1_2 import ARM_JOINT_NAMES  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
@@ -210,7 +211,7 @@ def run_goals(base, runner, arm, robot, arm_joints, walk_cmds=None):
             pe, re_ = arm.errors()
             err[:, g, k], rot_t[:, g, k] = pe.cpu().numpy(), re_.cpu().numpy()
             pos[:, g, k] = data(robot).body_pos_w[:, arm.body_ids].cpu().numpy()
-            qd[:, g, k] = data(robot).joint_vel[:, arm_joints].cpu().numpy()
+            qd[:, g, k] = joint_vel(robot)[:, arm_joints].cpu().numpy()
             # the legs: the command the policy sees, and the pelvis velocity in the yaw frame with the yaw rate
             q = data(robot).root_quat_w
             yaw = torch.atan2(2 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1 - 2 * (q[:, 2] ** 2 + q[:, 3] ** 2))

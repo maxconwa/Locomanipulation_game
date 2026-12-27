@@ -51,26 +51,48 @@ def mass_on_frames(root) -> list:
 # The foot collider's lowest corners and its toe, ankle_roll frame (as locomanipulation_mjx/model.py's SOLE)
 SOLE = [(0.1316, 0.038, -0.045), (0.1316, -0.038, -0.045), (-0.0759, 0.038, -0.045), (-0.0759, -0.038, -0.045),
         (0.1708, 0.022, -0.0443), (0.1708, -0.022, -0.0443)]
-SOLE_RADIUS = 0.005
+BAR = 0.01  # m, the bars' radius
+FEET = ("mesh", "bars", "box", "long_box")
 
 
-def soles(root) -> int:
-    """Newton only: six small spheres under each foot, for the ground; the foot's mesh stays for the other links (newton.soles_meet_ground).
-    MJWarp and Steel carry the mesh alone on 1 to 4 points, and on a height field its edges catch on the triangles' inner edges:
-    a policy that walks in PhysX fell within seconds. Returns how many spheres were added."""
+def simple_feet(root, shape: str) -> int:
+    """In place of each foot's mesh, for the ground and for the other links. "bars": two round bars along each edge of the sole, heel to ball
+    and ball to toe, through SOLE's points. "box": one box around the sole up to the ball. MJWarp and Steel carry the mesh on 1 to 4 points,
+    and its edges catch on the ground's inner edges; PhysX doesn't stand on small balls. Returns how many shapes were added."""
     from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
-    added = 0
+    stage, added, off = root.GetStage(), 0, 0
     for p in list(Usd.PrimRange(root)):
         if not (p.GetName().endswith("ankle_roll_link") and p.HasAPI(UsdPhysics.RigidBodyAPI)):
             continue
-        for i, (x, y, z) in enumerate(SOLE):
-            ball = UsdGeom.Sphere.Define(root.GetStage(), p.GetPath().AppendChild(f"sole_{i}"))
-            ball.CreateRadiusAttr(SOLE_RADIUS)
-            ball.AddTranslateOp().Set(Gf.Vec3d(x, y, z + SOLE_RADIUS))
-            ball.CreatePurposeAttr(UsdGeom.Tokens.guide)
-            UsdPhysics.CollisionAPI.Apply(ball.GetPrim())
-            added += 1
-    if added != 2 * len(SOLE):
-        raise RuntimeError(f"{root.GetPath()}: {added} sole points, not {2 * len(SOLE)}")
+        for q in Usd.PrimRange(p):
+            if q.HasAPI(UsdPhysics.CollisionAPI):
+                UsdPhysics.CollisionAPI(q).GetCollisionEnabledAttr().Set(False)
+                off += 1
+        made = []
+        if shape in ("box", "long_box"):
+            (x1, y, z), x0 = SOLE[0], SOLE[2][0]
+            x1 = x1 if shape == "box" else SOLE[4][0]
+            box = UsdGeom.Cube.Define(stage, p.GetPath().AppendChild("sole_box"))
+            box.CreateSizeAttr(1.0)
+            box.AddTranslateOp().Set(Gf.Vec3d((x0 + x1) / 2, 0.0, z + 0.015))
+            box.AddScaleOp().Set(Gf.Vec3f(x1 - x0, 2 * y, 0.03))
+            made.append(box)
+        else:
+            up = Gf.Vec3d(0, 0, BAR)
+            for i, (a, b) in enumerate(((2, 0), (3, 1), (0, 4), (1, 5))):
+                a, b = Gf.Vec3d(*SOLE[a]) + up, Gf.Vec3d(*SOLE[b]) + up
+                bar = UsdGeom.Capsule.Define(stage, p.GetPath().AppendChild(f"sole_{i}"))
+                bar.CreateAxisAttr("X")
+                bar.CreateRadiusAttr(BAR)
+                bar.CreateHeightAttr((b - a).GetLength())
+                bar.AddTranslateOp().Set((a + b) / 2)
+                bar.AddOrientOp().Set(Gf.Quatf(Gf.Rotation(Gf.Vec3d(1, 0, 0), b - a).GetQuat()))
+                made.append(bar)
+        for x in made:
+            x.CreatePurposeAttr(UsdGeom.Tokens.guide)
+            UsdPhysics.CollisionAPI.Apply(x.GetPrim())
+        added += len(made)
+    if off != 2 or not added:
+        raise RuntimeError(f"{root.GetPath()}: {off} foot meshes, {added} new shapes")
     return added

@@ -45,6 +45,7 @@ from ..terrain import ground_height
 from .legs_rewards import standing_command
 from .rewards import _action_term_slice
 from ..smoothness import rate_l2
+from locomanipulation_game.lab.motion import joint_vel as joint_speed
 from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
@@ -747,7 +748,7 @@ def arm_near_goal_action_rate_l2(env: ManagerBasedRLEnv, command_name: str, acti
 def torso_near_goal_velocity_l2(env: ManagerBasedRLEnv, command_name: str, asset_cfg: SceneEntityCfg, pos_tol: float,
                                 rot_tol: float) -> torch.Tensor:
     """asset_cfg's joints' squared velocity, summed, while any wrist is within pos_tol / rot_tol of its goal."""
-    dq = lab_data(env.scene[asset_cfg.name]).joint_vel[:, asset_cfg.joint_ids]
+    dq = joint_speed(env.scene[asset_cfg.name])[:, asset_cfg.joint_ids]
     return dq.square().sum(dim=1) * _near_goal(env, command_name, pos_tol, rot_tol).any(dim=1).float()
 
 

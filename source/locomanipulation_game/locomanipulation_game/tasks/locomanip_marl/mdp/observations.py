@@ -12,6 +12,7 @@ from locomanipulation_game.lab.math import compute_pose_error, quat_unique, subt
 
 from ..hip_roll_drive import reported_joint_state
 from ..terrain import ground_height
+from locomanipulation_game.lab.motion import joint_vel as joint_speed
 from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
@@ -60,6 +61,12 @@ def joint_pos_rel_measured(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) ->
     rel = q[:, asset_cfg.joint_ids] - lab_data(asset).default_joint_pos[:, asset_cfg.joint_ids]
     offset = getattr(env, "encoder_offset", None)
     return rel if offset is None else rel + offset[:, asset_cfg.joint_ids]
+
+
+def joint_vel_rel(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Isaac Lab's, with the env's joint speed (lab/motion.py)."""
+    asset: Articulation = env.scene[asset_cfg.name]
+    return joint_speed(asset)[:, asset_cfg.joint_ids] - lab_data(asset).default_joint_vel[:, asset_cfg.joint_ids]
 
 
 def joint_vel_rel_reported(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:

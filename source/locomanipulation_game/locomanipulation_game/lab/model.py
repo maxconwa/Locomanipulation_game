@@ -1,9 +1,8 @@
 """The robot's drawn properties, written to and read back from the running simulation, with 2.3's meaning under both versions.
 
 Newton (MJWarp, Steel) knows one friction per shape and per joint, PhysX two (static, dynamic). For a joint our recipe writes
-the same value twice, so nothing is lost; for a shape Newton gets the static one, as our MuJoCo version (locomanipulation_mjx/randomize.py): it holds a planted foot as
-PhysX does and a sliding one more. With cfg.newton_static_share below 1 it gets a mix of the two (newton.one_friction). shape_friction gives
-back what the engine holds, twice."""
+the same value twice, so nothing is lost; for a shape Newton gets the static one, as our MuJoCo version (locomanipulation_mjx/randomize.py). one_friction (the env cfg's default)
+gives every engine the same single value. shape_friction gives back what the engine holds, twice in Newton."""
 import torch
 
 from .view import is_new
@@ -33,7 +32,7 @@ def joint_friction(asset):
 
 def _newton_friction(asset):
     """Newton's own (N, shapes) array as a tensor (writing to it changes the model), the manager, and how many times the drawn friction
-    the array holds (newton.foot_friction: 2 in Steel)."""
+    the array holds (newton.hold_friction: 2 in Steel)."""
     import warp as wp
     from isaaclab.sim import SimulationContext
 
@@ -73,3 +72,11 @@ def write_shape_friction(asset, friction, env_ids=None):
     full = asset.root_physx_view.get_material_properties()
     full[ids, :, :2] = friction[ids].to(full)
     asset.root_physx_view.set_material_properties(full, ids)
+
+
+def one_friction(env, env_ids):
+    """Startup event after physics_material's draw: a robot has ONE friction, static and dynamic, on every shape: the drawn static one of
+    its first shape."""
+    robot = env.scene["robot"]
+    drawn = shape_friction(robot)
+    write_shape_friction(robot, drawn[:, :1, :1].expand_as(drawn).clone())

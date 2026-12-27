@@ -20,6 +20,7 @@ from ..smoothness import SecondDifference, rate_l2, term_actions
 from .heading_hold import heading_hold_kernel
 from ..terrain import ground_height
 from .legs_rewards import STANCE_THRESHOLD, leg_phase, standing_command
+from locomanipulation_game.lab.motion import joint_acc, joint_vel as joint_speed
 from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
@@ -245,11 +246,21 @@ def arm_hold_still(env: ManagerBasedRLEnv, command_name: str, tolerance: float, 
     return torch.exp(-excess / scale) * (on_goal & term.arm_mode)
 
 
+def joint_vel_l2(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Isaac Lab's, with the env's joint speed (lab/motion.py)."""
+    return torch.sum(torch.square(joint_speed(env.scene[asset_cfg.name])[:, asset_cfg.joint_ids]), dim=1)
+
+
+def joint_acc_l2(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Isaac Lab's, with the env's joint speed (lab/motion.py)."""
+    return torch.sum(torch.square(joint_acc(env.scene[asset_cfg.name])[:, asset_cfg.joint_ids]), dim=1)
+
+
 def joint_power_l1(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
     """Mechanical power over asset_cfg's joints (W): sum of |applied torque x joint velocity|. Zero for a joint held
     still, whatever torque holds it: a standing crouch is the torque terms', not this one's."""
-    data = lab_data(env.scene[asset_cfg.name])
-    return torch.sum(torch.abs(data.applied_torque[:, asset_cfg.joint_ids] * data.joint_vel[:, asset_cfg.joint_ids]),
+    asset = env.scene[asset_cfg.name]
+    return torch.sum(torch.abs(lab_data(asset).applied_torque[:, asset_cfg.joint_ids] * joint_speed(asset)[:, asset_cfg.joint_ids]),
                      dim=1)
 
 
@@ -424,10 +435,10 @@ class golem_limits(ManagerTermBase):
                 return inside.sum(dim=1) * standing_command(env, env.command_manager.get_command(command_name)).float()
             return inside.sum(dim=1)
         if quantity.startswith("velocity"):
-            ratio = data.joint_vel[:, ids].abs() / self._dq_max
+            ratio = joint_speed(self._asset)[:, ids].abs() / self._dq_max
         else:
             error = data.joint_pos_target[:, ids] - data.joint_pos[:, ids]
-            torque = data.default_joint_stiffness[:, ids] * error - data.default_joint_damping[:, ids] * data.joint_vel[:, ids]
+            torque = data.default_joint_stiffness[:, ids] * error - data.default_joint_damping[:, ids] * joint_speed(self._asset)[:, ids]
             ratio = torque.abs() / self._tau_max
         if quantity.endswith("_l2"):
             return ratio.square().sum(dim=1)

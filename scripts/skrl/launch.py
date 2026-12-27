@@ -2,7 +2,7 @@
 import importlib.metadata
 import sys
 
-ENGINES = {"physx": "ovphysx", "mjwarp": "newton_mjwarp", "steel": "newton_steel"}
+ENGINES = ("physx", "mjwarp", "steel")  # lab/engines.py has their settings
 
 
 def is_3x() -> bool:
@@ -32,7 +32,7 @@ def start(parser):
         args, rest = parser.parse_known_args()
         sys.argv = [sys.argv[0]] + rest
         return args, rest, AppLauncher(args).app
-    parser.add_argument("--engine", choices=list(ENGINES), required=True, help="The physics engine (Isaac Lab 3.x).")
+    parser.add_argument("--engine", choices=ENGINES, required=True, help="The physics engine (Isaac Lab 3.x).")
     parser.add_argument("--headless", action="store_true", help="Always, under 3.x.")
     parser.add_argument("--device", default="cuda:0")
     args, rest = parser.parse_known_args()
@@ -40,24 +40,11 @@ def start(parser):
     return args, rest, None
 
 
-def physics(engine: str):
-    """Isaac's settings for walking on rough ground, one MuJoCo or Steel step per physics step (sim.dt)."""
-    from isaaclab_tasks.core.velocity.velocity_env_cfg import RoughPhysicsCfg
+def use(env_cfg, engine: str):
+    """3.x: this engine, with its block of settings (lab/engines.py)."""
+    from locomanipulation_game.lab.engines import physics
 
-    presets = RoughPhysicsCfg()
-    cfg = getattr(presets, ENGINES[engine], None) or presets.default
-    if hasattr(cfg, "num_substeps"):
-        cfg.num_substeps = 1
-    if engine == "physx":  # 2.3's settings; Isaac 3.1 has True and PhysX's default
-        cfg.enable_external_forces_every_iteration, cfg.bounce_threshold_velocity = False, 0.5
-    if engine == "steel":  # Isaac's 192 were too few for our robot once in the first 100 steps of 4,096 robots (201 asked for)
-        cfg.solver_cfg.articulation_constraint_max = 320
-        cfg.solver_cfg.enable_joint_velocity_limits = True  # off in Isaac's preset; PhysX has our joints' limits always
-        cfg.default_shape_cfg.margin = 0.0  # Isaac's 0.01 m makes every shape thicker; the soles stand on spheres of 5 mm
-    name = type(getattr(cfg, "solver_cfg", None) or cfg).__name__
-    if name != {"physx": "OvPhysxCfg", "mjwarp": "MJWarpSolverCfg", "steel": "SteelSolverCfg"}[engine]:
-        raise RuntimeError(f"--engine {engine} gave {name}")
-    return cfg
+    env_cfg.engine, env_cfg.sim.physics = engine, physics(engine)
 
 
 def task_config(task: str, agent_entry: str, args):
@@ -71,11 +58,7 @@ def task_config(task: str, agent_entry: str, args):
     def wrap(main):
         def run():
             env_cfg, agent_cfg = resolve_task_config(task, agent_entry)
-            env_cfg.sim.physics = physics(args.engine)
-            if args.engine != "physx":
-                from locomanipulation_game.lab import newton
-
-                newton.settings(env_cfg)
+            use(env_cfg, args.engine)
             print(f"[INFO] Isaac Lab {importlib.metadata.version('isaaclab')}, engine {args.engine}")
             return main(env_cfg, agent_cfg)
         return run

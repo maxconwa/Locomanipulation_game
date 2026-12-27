@@ -94,14 +94,11 @@ def replay_run(checkpoint: str, task: str | None, extra_overrides: list[str]) ->
 def evaluation_cfgs(env_cfg, agent_cfg: dict, checkpoint: str, run_dir: str):
     """The cfgs of a run rebuilt to evaluate a checkpoint: no warm start, the curriculum state saved with the
     checkpoint, nothing logged or saved."""
-    from locomanipulation_game.lab.newton import eval_choices
-
     env_cfg.log_dir = run_dir
     env_cfg.training = False
     run_goal_pool(env_cfg, run_dir)
     run_physics_rate(env_cfg, run_dir)
     run_colliders(env_cfg, run_dir)
-    eval_choices(env_cfg)
     run_imu(env_cfg, run_dir)
     run_joint_vel_lowpass(env_cfg, run_dir)
     run_leg_action_lowpass(env_cfg, run_dir)
