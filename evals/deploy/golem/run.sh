@@ -16,6 +16,8 @@
 #   LMG_SIM_ARGS (golem_sim.py's scene, default "--task Blank --seed 42": the robot alone on an empty floor),
 #   GOLEM_SPAWN_BACKOFF (m, default unset), ARM_GOALS (default 40), SKILL_GOALS (skill_goals.npz),
 #   IMU_CALIBRATION_FILE: mounted over lmg_deploy's config/imu_calibration.yaml (default: GOLEM's own, as checked out),
+#   PART: program (default: the above), or planned: planned arm moves through golem_skills and golem_ompl instead of the
+#   program and the direct goals (planned.py, scored by planned_score.py),
 #   SCORE_PYTHON: the python that draws the arm goals and scores (mujoco, torch, numpy, scipy, yaml; default python3).
 # Exit: 0 when the drive and the scoring pass; 1 when a check fails or a step does; 2 bad arguments; 3 build failure.
 set -eo pipefail
@@ -24,6 +26,12 @@ OUT_ARG=${2:?usage: run.sh <export dir> <out dir>}
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 GOLEM=${GOLEM:-$HOME/GOLEM}
 EXPORT=$(cd "$EXPORT" && pwd)
+PART=${PART:-program}
+case "$PART" in
+    program) DRIVE=drive.py SCORE=score LAUNCH_ARGS= ;;
+    planned) DRIVE=planned.py SCORE=planned_score LAUNCH_ARGS="obstacles:=/gate/obstacles=0.0" ;;
+    *) echo "[lmg_evals] PART is program or planned, not '$PART'" >&2; exit 2 ;;
+esac
 [ -f "$EXPORT/export.yaml" ] || { echo "[lmg_evals] $EXPORT has no export.yaml" >&2; exit 2; }
 [ -f "$GOLEM/tests/sim/common.sh" ] || { echo "[lmg_evals] no GOLEM checkout at $GOLEM" >&2; exit 2; }
 if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
@@ -71,20 +79,21 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
     echo "golem_branch: $(git -C "$GOLEM" rev-parse --abbrev-ref HEAD)"
     echo "lmg_deploy_commit: $(git -C "$GOLEM/core_ws/src/lmg_deploy" log -1 --format=%H -- . 2>/dev/null)"
     echo "export: $EXPORT"
+    echo "part: $PART"
     echo "imu_calibration_file: ${IMU_CALIBRATION_FILE:-the one in GOLEM}"
     echo "sim_args: $LMG_SIM_ARGS"
 } > "$OUT/lmg_evals.yaml"
 
 # the arm goals the driver sends (an export that takes them), and the unsafe ones that must be stopped: goals.py
-(cd "$REPO" && ${SCORE_PYTHON:-python3} -m evals.deploy.golem.goals "$EXPORT" "$OUT/arm_goals.npz")
+[ "$PART" = planned ] || (cd "$REPO" && ${SCORE_PYTHON:-python3} -m evals.deploy.golem.goals "$EXPORT" "$OUT/arm_goals.npz")
 
 echo "[lmg_evals] DDS domain $ROS_DOMAIN_ID, output in $OUT"
 sim_test_build_ros
 sim_test_start_sim test_lmg_explore.py "${SIM_ENV[@]}"
 echo "[lmg_evals] sim up; starting lmg_sim"
-sim_test_run_ros 1500 "ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true use_rviz:=false > /out/launch.log 2>&1 &
+sim_test_run_ros 1500 "ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true use_rviz:=false $LAUNCH_ARGS > /out/launch.log 2>&1 &
     LAUNCH=\$!
-    PYTHONPATH=/home/code/lmg_evals:\$PYTHONPATH python3 -u /home/code/lmg_evals/evals/deploy/golem/drive.py --out /out
+    PYTHONPATH=/home/code/lmg_evals:\$PYTHONPATH python3 -u /home/code/lmg_evals/evals/deploy/golem/$DRIVE --out /out
     rc=\$?
     touch /out/stop
     for _ in \$(seq 1 60); do [ -e /out/contacts.json ] && break; sleep 1; done
@@ -99,10 +108,16 @@ m = mujoco.MjModel.from_binary_path('/out/model.mjb')
 names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) or '' for j in range(m.njnt)]
 json.dump({n: int(m.jnt_qposadr[j]) for j, n in enumerate(names) if n}, open('/out/joint_qpos.json', 'w'))
 " > "$OUT/joint_qpos.log" 2>&1 || echo "[lmg_evals] could not read the joints' places (see joint_qpos.log)" >&2
+# what the arms did against the paths the planner had checked: with golem_ompl's own model of the robot, in the ros image
+if [ "$PART" = planned ]; then
+    "${COMPOSE[@]}" run --rm -T --no-deps ros bash -c "source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash &&
+        PYTHONPATH=/home/code/lmg_evals:\$PYTHONPATH python3 -u /home/code/lmg_evals/evals/deploy/golem/planned.py --measure --out /out" \
+        > "$OUT/measure.log" 2>&1 || echo "[lmg_evals] could not measure the moves (see measure.log)" >&2
+fi
 # the containers wrote as root
 "${COMPOSE[@]}" run --rm -T --no-deps --entrypoint chown robocasa -R "$(id -u):$(id -g)" /out >/dev/null 2>&1 || true
 set +e
-(cd "$REPO" && ${SCORE_PYTHON:-python3} -m evals.deploy.golem.score --out "$OUT") | tee "$OUT/score.log"
+(cd "$REPO" && ${SCORE_PYTHON:-python3} -m evals.deploy.golem.$SCORE --out "$OUT") | tee "$OUT/score.log"
 REPORT_RC=${PIPESTATUS[0]}
 set -e
 [ "$DRIVE_RC" = 0 ] && [ "$REPORT_RC" = 0 ]

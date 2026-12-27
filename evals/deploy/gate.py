@@ -17,7 +17,10 @@ Checks (gate.yaml has their thresholds):
                inside its measured stop, the ankles 1 deg + 0.02, or a |dq| or motor |tau| past the config's limits)
                from its first foot contact on, falls included: what the safety layer would not stop passes; --drive on: every job with the
                robot's hip-roll drive (the hang_contact_hw_drive cells, the real engage, always have it) (CPU)
-  golem        golem/run.sh: the export under lmg_deploy in GOLEM's RoboCasa sim, THE command program (docker, GPU)
+  golem        golem/run.sh: the export under lmg_deploy in GOLEM's RoboCasa sim, THE command program and arm goals sent
+               straight to the policy (docker, GPU)
+  planned      golem/run.sh with PART=planned: arm moves golem_skills plans through golem_ompl, some round a cube; the arms must
+               stay by the path that was checked (docker, GPU). Not for an export that takes no arm goals
 
 A check is judged only by what its own program wrote in this run and only if that ended well: an earlier run's folder of a
 check is moved beside it first (<check>.before_<time>), and PASS needs exit 0.
@@ -46,7 +49,7 @@ from evals.mujoco.version import MUJOCO  # noqa: E402  (refuses another MuJoCo t
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-CHECKS = ("metric_code", "parity", "stress", "golem")
+CHECKS = ("metric_code", "parity", "stress", "golem", "planned")
 PASS, FAIL, NOT_RUN = "PASS", "FAIL", "NOT RUN"
 
 
@@ -171,10 +174,18 @@ def check_stress(a, g, d: Path, export: Path):
                                           if problems else "no falls in the gated cells; every engage cell passed"), details
 
 
-def check_golem(a, g, d: Path, export: Path):
-    out = empty_place(d / "golem")
-    log = d / "golem.log"
-    env = {"GOLEM": a.golem, "SCORE_PYTHON": sys.executable}
+def check_planned(a, g, d: Path, export: Path):
+    from evals.mujoco import common
+    if not common.load_deploy_cfg(str(export))["arm_goals"]:
+        return "skipped", "the export takes no arm goals", {}
+    return check_golem(a, g, d, export, part="planned")
+
+
+def check_golem(a, g, d: Path, export: Path, part: str = "program"):
+    name = "golem" if part == "program" else part
+    out = empty_place(d / name)
+    log = d / f"{name}.log"
+    env = {"GOLEM": a.golem, "SCORE_PYTHON": sys.executable, "PART": part}
     if a.imu_calibration_file:
         env["IMU_CALIBRATION_FILE"] = str(Path(a.imu_calibration_file).resolve())
     code = run(["bash", HERE / "golem" / "run.sh", export, out], log, env=env)
@@ -182,7 +193,7 @@ def check_golem(a, g, d: Path, export: Path):
     if not sj.is_file():
         return NOT_RUN, f"the GOLEM run did not reach its scoring (exit {code}): {tail(log)}", {}
     s = json.load(open(sj))
-    if s.get("invalid"):   # the harness, not the policy (score.py): no room, or the robot touched the scene in a move
+    if s.get("invalid"):   # the harness, not the policy (score.py, planned_score.py)
         return NOT_RUN, "the GOLEM run is INVALID (harness): " + "; ".join(s["invalid"])[:600], {
             "invalid": s["invalid"], "checks": s["checks"], "moves": s.get("moves")}
     failed = [c for c in s["checks"] if not c["pass"]]
@@ -231,7 +242,7 @@ def main():
     for old in ("report.json", "report.md"):   # a gate stopped half-way leaves no verdict, not the one before
         empty_place(d / old)
     selected = [c for c in CHECKS if (not a.only or c in a.only.split(",")) and c not in a.skip.split(",")]
-    fns = {"parity": check_parity, "stress": check_stress, "golem": check_golem}
+    fns = {"parity": check_parity, "stress": check_stress, "golem": check_golem, "planned": check_planned}
     results = {}
     for name in CHECKS:
         if name not in selected:

@@ -17,9 +17,9 @@ def test_the_looks_are_replaced_and_the_rest_stays():
     gate = out["kind"] == "gate"
     assert gate.sum() == 40 and gate[:40].all() and len(LOOKS["goals"]) == 16 and LOOKS["first"] == 3
     kept = [i for i in range(40) if not 3 <= i <= 18]
-    assert all((out["poses"][i] == i).all() and out["timeout"][i] == 10 + i and not out["plan"][i] for i in kept)
+    assert all((out["poses"][i] == i).all() and out["timeout"][i] == 10 + i for i in kept)
     for i, g in enumerate(LOOKS["goals"], 3):
-        assert np.allclose(out["poses"][i], [g["left"], g["right"]]) and out["plan"][i] == g["plan"] and out["timeout"][i] == g["timeout"]
+        assert np.allclose(out["poses"][i], [g["left"], g["right"]]) and out["timeout"][i] == g["timeout"]
 
 
 def test_the_unsafe_looks_follow_on_their_old_way():

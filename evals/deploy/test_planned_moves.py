@@ -1,0 +1,86 @@
+"""The gate's planned arm moves: which are taken (planned_moves.py), how far an arm is from a path (planned.py) and what fails
+(planned_score.py). python -m evals.deploy.test_planned_moves"""
+import json
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+from evals.deploy.golem import planned as P
+from evals.deploy.golem import planned_moves as M
+from evals.deploy.golem import planned_score as S
+
+MARKS = yaml.safe_load(Path(__file__).with_name("gate.yaml").read_text())["planned"]
+MOVES = json.loads(Path(P.MOVES).read_text())["moves"]
+GOOD = {"name": "a", "role": "goal", "ok": True, "halt": None, "cube": None, "wants_cube": False, "plans": 1, "refusals": [], "how": "success",
+        "arm_off_m": 0.01, "hand_off_m": 0.01, "joint_off_rad": 0.1, "torso_turn_rad": 0.0, "path_room_m": None, "room_m": None}
+
+
+def failed(stops=0, finished=True, wanted=1, **change):
+    checks, invalid = S.judge([{**GOOD, **change}], finished, wanted, stops, MARKS)
+    return [c["check"] for c in checks if not c["pass"]], invalid
+
+
+def test_the_moves_are_planned_ones_of_every_kind():
+    names = [m["name"] for m in MOVES]
+    assert len(set(names)) == len(names) and {n.rsplit(" (", 1)[0] for n in names} == set(M.GROUPS)
+    for m in MOVES:
+        for pose in [*m["start"].values(), *m["goal"].values()]:
+            assert abs(np.linalg.norm(pose[3:]) - 1) < 1e-3
+        assert m["way_m"] >= (M.OBSTACLE_WAY_M if m["cube"] else M.SAME_M)
+        if m["cube"]:   # the same move without the cube comes first: its path says where the cube goes
+            assert names.index(m["name"].removesuffix(", cube in the way")) < names.index(m["name"])
+    assert sum(m["cube"] for m in MOVES) >= 3 and M.CUBE_M == P.CUBE_M
+
+
+def test_off_path_is_the_worst_part_at_the_nearest_place():
+    path = np.array([[[x, 0.0, 0.0], [x, 1.0, 0.0]] for x in np.linspace(0, 1, 11)])
+    on = path[3] + [0.0, 0.0, 0.0]
+    one_part_off = path[3] + np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.05]])
+    parts_at_different_places = np.stack([path[0][0], path[10][1]])   # each on the path, never together
+    got = P.off_path(np.stack([on, one_part_off, parts_at_different_places]), path)
+    assert np.allclose(got, [0.0, 0.05, 0.5])
+
+
+def test_room_is_negative_inside_the_cube():
+    points = P.cube([0.0, 0.0, 0.0])
+    assert np.isclose(np.abs(points).max(), P.CUBE_M / 2) and np.isclose(np.abs(points).max(1), P.CUBE_M / 2).all()
+    assert np.isclose(P.room(np.array([[[0.13, 0.0, 0.0]]]), np.array([0.05]), points), 0.05)
+    assert P.room(np.array([[[0.06, 0.0, 0.0]]]), np.array([0.05]), points) < 0
+
+
+def test_a_good_move_passes():
+    assert failed() == ([], [])
+
+
+def test_each_mark_fails_its_own_check():
+    assert failed(arm_off_m=0.031)[0] == ["arms by the checked path"]
+    assert failed(hand_off_m=0.031)[0] == ["hands by the checked path"]
+    assert failed(joint_off_rad=0.36)[0] == ["joints by the checked path"]
+    assert failed(stops=1)[0] == ["no stop by the arm guard"]
+    for change in ({"ok": False}, {"plans": 2, "refusals": ["no path"]}, {"plans": 0}):
+        assert failed(**change)[0] == ["every goal planned at once and reached"]
+    assert failed(finished=False)[0] == failed(wanted=2)[0] == ["every move run"]
+
+
+def test_a_refused_start_is_only_reported():
+    assert failed(role="start", ok=False, refusals=["no path"])[0] == []
+
+
+def test_nothing_measured_is_no_pass():
+    assert failed(arm_off_m=None, hand_off_m=None, joint_off_rad=None)[0] == [
+        "arms by the checked path", "hands by the checked path", "joints by the checked path"]
+
+
+def test_the_cube_must_have_been_in_the_way():
+    cube = {"wants_cube": True, "cube": [0.3, 0.0, 0.1], "path_room_m": 0.03, "room_m": 0.01}
+    assert failed(**cube) == ([], [])
+    assert failed(**{**cube, "room_m": -0.001})[0] == ["no arm in the cube"]
+    assert failed(**{**cube, "how": "direct path"})[1] and failed(**{**cube, "path_room_m": 0.0})[1] and failed(**{**cube, "cube": None})[1]
+
+
+if __name__ == "__main__":
+    for name, f in list(globals().items()):
+        if name.startswith("test_"):
+            f()
+            print(f"[PASS] {name}")

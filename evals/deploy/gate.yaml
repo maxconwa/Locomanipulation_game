@@ -18,6 +18,28 @@ golem:                       # evals/deploy/golem: the export under lmg_deploy i
   # sends (look_goals.json has their source); the old looks 13 and 14 put a wrist against the body and are now a check of
   # their own: both must be stopped by the arm guard or refused by the planner; the old looks 5 and 18 are only reported (Max)
 
+planned:                     # evals/deploy/golem/planned.py: arm moves golem_skills plans (planned_moves.json), run by the policy.
+                             # Every mark holds for every move, over its whole length. Set on 2026-12-27 before the first run
+  # m: how far any part of either arm (the centres of the planner's collision spheres) may be from the nearest place of the
+  # path golem_ompl checked. 0.03: the room the planner keeps between those spheres and an obstacle (ObstacleSettings.padding).
+  # Within it an arm touches nothing the planner kept clear of; past it the check says nothing about the way the arm took
+  max_arm_off_m: 0.03
+  # m: the same for the hands' grasp frames, which lie 0.23 m past the wrist, ahead of the last spheres
+  max_hand_off_m: 0.03
+  # rad: how far any upper-body joint, the torso included, may be from the nearest place of the path. 0.35: the most one of the
+  # skills' steps turns a hand (DIRECT_GOAL_MAX_RAD); a joint further off is on another way to the same hand pose
+  max_joint_off_rad: 0.35
+  # m: with a cube in the way, the least room between the arms' spheres and its surface: they may not enter it. Follows from
+  # max_arm_off_m, and is judged on its own because it is what the planning is for
+  min_cube_room_m: 0.0
+  # m: the planner's own path must keep this from the cube and must not be its direct path, or the move is INVALID (the cube was
+  # not in the way, or was taken for a part of the robot)
+  min_path_cube_room_m: 0.025
+  # the arm guard's stops, and plans or goals refused on the way to a recorded goal: each was reached in GOLEM's sim, on a path
+  # clear of the robot's own body, so there is nothing to stop or to refuse. On the way to a move's start a refused plan is
+  # only reported: the skills went there straight, not planned
+  max_guard_stops: 0
+
 parity:                      # evals/deploy/parity.py (Isaac): lmg_deploy against the training env
   tolerance: 2.0e-3          # every comparison's worst difference (its own default)
   # kin/arm_solve fails when more than this share of its compared steps are over tolerance. The training env solves
