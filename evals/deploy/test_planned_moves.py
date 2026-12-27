@@ -12,7 +12,7 @@ from evals.deploy.golem import planned_score as S
 
 MARKS = yaml.safe_load(Path(__file__).with_name("gate.yaml").read_text())["planned"]
 MOVES = json.loads(Path(P.MOVES).read_text())["moves"]
-GOOD = {"name": "a", "role": "goal", "ok": True, "halt": None, "cube": None, "wants_cube": False, "plans": 1, "refusals": [], "how": "success",
+GOOD = {"name": "a", "role": "goal", "ok": True, "halt": None, "cube": None, "wants_cube": False, "plans": 1, "again": 0, "refusals": [], "how": "success",
         "arm_off_m": 0.01, "hand_off_m": 0.01, "joint_off_rad": 0.1, "torso_turn_rad": 0.0, "path_room_m": None, "room_m": None}
 
 
@@ -58,9 +58,45 @@ def test_each_mark_fails_its_own_check():
     assert failed(hand_off_m=0.031)[0] == ["hands by the checked path"]
     assert failed(joint_off_rad=0.36)[0] == ["joints by the checked path"]
     assert failed(stops=1)[0] == ["no stop by the arm guard"]
-    for change in ({"ok": False}, {"plans": 2, "refusals": ["no path"]}, {"plans": 0}):
+    for change in ({"ok": False}, {"plans": 2, "again": 1, "refusals": ["no path"]}, {"plans": 0}):
         assert failed(**change)[0] == ["every goal planned at once and reached"]
     assert failed(finished=False)[0] == failed(wanted=2)[0] == ["every move run"]
+
+
+def test_a_second_candidate_of_the_same_goal_is_no_second_try():
+    """Before GOLEM #227 the policy's node asks for paths to up to three joint solutions of one goal."""
+    assert failed(plans=2, refusals=["no path"]) == ([], [])
+
+
+def test_a_path_stands_in_the_world():
+    """A pelvis that turns by 0.1 rad about z takes a point 0.5 m ahead of it 0.05 m aside."""
+    R = P.turned(np.array([np.cos(0.05), 0.0, 0.0, np.sin(0.05)]))
+    assert np.allclose(R @ [0.5, 0.0, 0.0], [0.5 * np.cos(0.1), 0.5 * np.sin(0.1), 0.0])
+
+
+def test_the_plans_are_kept_by_the_server():
+    """record_plans wraps the planner's callback, returns its answer and writes a line per plan."""
+    import os
+    import subprocess
+    import sys
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        package = Path(tmp, "golem_ompl")
+        package.mkdir()
+        (package / "__init__.py").write_text("")
+        (package / "planner_server.py").write_text("class PlannerServer:\n    def plan_callback(self, request, response):\n        response.message = 'ok'\n        return response\n")
+        code = """if True:
+            from types import SimpleNamespace as N
+            from golem_ompl.planner_server import PlannerServer
+            class Response: PLANNED = 1
+            r = Response(); r.outcome = 1; r.trajectory = N(joint_names=['a'], points=[N(positions=[0.5])])
+            s = PlannerServer(); s.get_clock = lambda: N(now=lambda: N(nanoseconds=2e9))
+            assert s.plan_callback(N(measured=N(name=['a'], position=[0.1])), r).message == 'ok'"""
+        env = {**os.environ, "PYTHONPATH": f"{Path(P.HERE, 'record_plans')}:{tmp}", "GATE_PLANS": f"{tmp}/plans.jsonl"}
+        subprocess.run([sys.executable, "-c", code], env=env, check=True)
+        got = P.plans(tmp, 0.0, 9.0)
+        assert len(got) == 1 and got[0]["planned"] and got[0]["path"] == [[0.5]] and got[0]["measured"] == {"a": 0.1} and got[0]["asked"] == 2.0
+        assert P.plans(tmp, 3.0, 9.0) == []
 
 
 def test_a_refused_start_is_only_reported():

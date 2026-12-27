@@ -20,7 +20,8 @@ Checks (gate.yaml has their thresholds):
   golem        golem/run.sh: the export under lmg_deploy in GOLEM's RoboCasa sim, THE command program and arm goals sent
                straight to the policy (docker, GPU)
   planned      golem/run.sh with PART=planned: arm moves golem_skills plans through golem_ompl, some round a cube; the arms must
-               stay by the path that was checked (docker, GPU). Not for an export that takes no arm goals
+               stay by the path that was checked, in every round (docker, GPU). Not the last approach to an object, the descent
+               or the lift, which golem_skills does not plan. Skipped for an export that takes no arm goals
 
 A check is judged only by what its own program wrote in this run and only if that ended well: an earlier run's folder of a
 check is moved beside it first (<check>.before_<time>), and PASS needs exit 0.
@@ -178,11 +179,15 @@ def check_planned(a, g, d: Path, export: Path):
     from evals.mujoco import common
     if not common.load_deploy_cfg(str(export))["arm_goals"]:
         return "skipped", "the export takes no arm goals", {}
-    return check_golem(a, g, d, export, part="planned")
+    from evals.deploy.golem.planned_score import SCOPE
+    rounds = a.planned_rounds or g["planned"]["rounds"]
+    results = [check_golem(a, g, d, export, "planned", f"planned_{n}") for n in range(1, rounds + 1)]
+    worst = next((status for status in (FAIL, NOT_RUN) if status in [r[0] for r in results]), PASS)
+    return worst, f"{SCOPE} " + " ".join(f"Round {n}: {r[0]}, {r[1]}." for n, r in enumerate(results, 1)), {
+        f"round_{n}": {"status": r[0], **r[2]} for n, r in enumerate(results, 1)}
 
 
-def check_golem(a, g, d: Path, export: Path, part: str = "program"):
-    name = "golem" if part == "program" else part
+def check_golem(a, g, d: Path, export: Path, part: str = "program", name: str = "golem"):
     out = empty_place(d / name)
     log = d / f"{name}.log"
     env = {"GOLEM": a.golem, "SCORE_PYTHON": sys.executable, "PART": part}
@@ -221,6 +226,7 @@ def main():
     ap.add_argument("--imu_calibration_file", default=None,
                     help="The robot's torso-IMU calibration for the GOLEM run (default: GOLEM's"
                          " lmg_deploy/config/imu_calibration.yaml, as the node reads it).")
+    ap.add_argument("--planned_rounds", type=int, default=0, help="Rounds of the planned moves (default: gate.yaml's).")
     COL.add_argument(ap)
     a = ap.parse_args()
     if not (a.checkpoint or a.export):

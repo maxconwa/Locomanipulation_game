@@ -20,8 +20,11 @@ golem:                       # evals/deploy/golem: the export under lmg_deploy i
 
 planned:                     # evals/deploy/golem/planned.py: arm moves golem_skills plans (planned_moves.json), run by the policy.
                              # Every mark holds for every move, over its whole length. Set on 2026-12-27 before the first run
+  # runs of all moves; every move must pass in each (--planned_rounds 1 for a comparison of old versions)
+  rounds: 2
   # m: how far any part of either arm (the centres of the planner's collision spheres) may be from the nearest place of the
-  # path golem_ompl checked. 0.03: the room the planner keeps between those spheres and an obstacle (ObstacleSettings.padding).
+  # path golem_ompl checked, that path held fixed in the world where the robot stood when it was planned: an obstacle does not
+  # sway with the pelvis. 0.03: the room the planner keeps between those spheres and an obstacle (ObstacleSettings.padding).
   # Within it an arm touches nothing the planner kept clear of; past it the check says nothing about the way the arm took
   max_arm_off_m: 0.03
   # m: the same for the hands' grasp frames, which lie 0.23 m past the wrist, ahead of the last spheres

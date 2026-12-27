@@ -28,8 +28,10 @@ GOLEM=${GOLEM:-$HOME/GOLEM}
 EXPORT=$(cd "$EXPORT" && pwd)
 PART=${PART:-program}
 case "$PART" in
-    program) DRIVE=drive.py SCORE=score LAUNCH_ARGS= ;;
-    planned) DRIVE=planned.py SCORE=planned_score LAUNCH_ARGS="obstacles:=/gate/obstacles=0.0" ;;
+    program) DRIVE=drive.py SCORE=score LAUNCH_ARGS= LAUNCH_ENV= ;;
+    # the planner hears one cloud, planned.py's (planner_obstacles: a GOLEM from before #227), and its answers are kept
+    planned) DRIVE=planned.py SCORE=planned_score LAUNCH_ARGS="obstacles:=/gate/obstacles=0.0 planner_obstacles:=/gate/obstacles=0.0"
+             LAUNCH_ENV='GATE_PLANS=/out/plans.jsonl PYTHONPATH=/home/code/lmg_evals/evals/deploy/golem/record_plans:$PYTHONPATH' ;;
     *) echo "[lmg_evals] PART is program or planned, not '$PART'" >&2; exit 2 ;;
 esac
 [ -f "$EXPORT/export.yaml" ] || { echo "[lmg_evals] $EXPORT has no export.yaml" >&2; exit 2; }
@@ -91,7 +93,7 @@ echo "[lmg_evals] DDS domain $ROS_DOMAIN_ID, output in $OUT"
 sim_test_build_ros
 sim_test_start_sim test_lmg_explore.py "${SIM_ENV[@]}"
 echo "[lmg_evals] sim up; starting lmg_sim"
-sim_test_run_ros 1500 "ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true use_rviz:=false $LAUNCH_ARGS > /out/launch.log 2>&1 &
+sim_test_run_ros 1500 "$LAUNCH_ENV ros2 launch golem_bringup lmg_sim.launch.py start_position_verified:=true use_rviz:=false $LAUNCH_ARGS > /out/launch.log 2>&1 &
     LAUNCH=\$!
     PYTHONPATH=/home/code/lmg_evals:\$PYTHONPATH python3 -u /home/code/lmg_evals/evals/deploy/golem/$DRIVE --out /out
     rc=\$?

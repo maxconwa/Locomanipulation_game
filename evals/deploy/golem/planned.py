@@ -1,20 +1,23 @@
 """The gate's planned arm moves (run.sh with PART=planned): golem_skills plans them through golem_ompl and sends them to the
-policy, as its skills do, and what the arms did is measured against the path golem_ompl had checked. Three roles, all in
-GOLEM's ros container:
+policy, as its skills do, and what the arms did is measured against the path golem_ompl had checked. The path is held fixed in
+the world where the robot stood when it was asked for, as a table stands: a pelvis that sways or leans counts. How far the arms
+are from it in the moving pelvis frame is measured as well (*_pelvis_*), to tell the arms' share. Three roles, all in GOLEM's
+ros container:
 
     planned.py --out /out             confirm the engage as the operator does, wait for the band's release, start --skills
     planned.py --skills --out /out    one SkillsNode of golem_skills in this process: per move of planned_moves.json its
-                                      goto_posture() to where the move started, then to its goal; every request to and
-                                      answer of /plan_arm_trajectory is kept -> planned.json
+                                      goto_posture() to where the move started, then to its goal -> planned.json;
+                                      record_plans/ keeps the planner's answers -> plans.jsonl
     planned.py --measure --out /out   after the sim: its own joint angles (sim.npz, 50 Hz) against each checked path
                                       -> measured.json, which planned_score.py judges
 
-The planner listens to one obstacle cloud, CLOUD (run.sh launches with obstacles:=CLOUD=0.0), which is published here: a point
-far away, or for a move with a cube the cube's surface, fixed in the pelvis frame as the paths are, half way along the path
+The planner listens to one obstacle cloud, CLOUD (run.sh launches it so), which is published here: a point
+far away, or for a move with a cube the cube's surface, in the pelvis frame as the paths are, half way along the path
 the planner gave for the same move without it. Nothing of it is in the sim: an arm that goes through it is measured, not
 stopped.
 
-Only golem_skills' goto_posture(name, posture, plan) and the service are used, not how the skills turn a path into goals."""
+Only golem_skills' goto_posture(name, posture, plan) and the planner's server are used, not how a path becomes goals, so a GOLEM
+from before #227 (lmg_deploy follows the path itself) is measured alike."""
 
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOVES = os.path.join(HERE, "planned_moves.json")
 SERVICE = "/plan_arm_trajectory"
+PLANS = "plans.jsonl"
 CLOUD = "/gate/obstacles"
 CUBE_M, CUBE_STEP_M = 0.06, 0.01
 STAND_S = 3.0          # s of sim time to stand before the first move
@@ -89,12 +93,22 @@ def half_way(body, plan, arms):
     return ways[far][int(np.searchsorted(gone[far], 0.5 * gone[far][-1]))]
 
 
+def plans(out, t0, t1):
+    """The plans asked for from t0 to t1 (s of sim time), in order."""
+    path = os.path.join(out, PLANS)
+    if not os.path.isfile(path):
+        return []
+    with open(path) as lines:
+        return [p for p in map(json.loads, lines) if t0 <= p["asked"] <= t1]
+
+
 # -- the skills' process -----------------------------------------------------------
 
 
 def skills(out, ros_args):
     """Run the moves; write planned.json after each."""
     import rclpy
+    from custom_ros_messages.srv import PlanArmTrajectory
     from golem_skills.node import SkillsNode
     from rclpy.executors import MultiThreadedExecutor
     from sensor_msgs.msg import PointCloud2
@@ -112,7 +126,8 @@ def skills(out, ros_args):
     executor = MultiThreadedExecutor(num_threads=8)
     executor.add_node(node)
     threading.Thread(target=executor.spin, daemon=True).start()
-    body, record = Body(), {"plans": [], "moves": []}
+    body, record = Body(), {"moves": []}
+    planner = node.create_client(PlanArmTrajectory, SERVICE)   # only asked whether the server is there
 
     def rest(seconds):
         end = node.robot_now() + seconds
@@ -121,11 +136,9 @@ def skills(out, ros_args):
 
     until = time.time() + READY_S
     while True:
-        client = next((c for c in node.clients if c.srv_name == SERVICE), None)
         state = node.latest_joint_state()
         missing = [text for text, there in (
-            (f"no client for {SERVICE} in golem_skills", client is not None),
-            ("golem_ompl's planner", client is not None and client.service_is_ready()),
+            ("golem_ompl's planner", planner.service_is_ready()),
             ("/joint_states of every joint", state is not None and set(body.joints) <= set(state.name)),
             ("a heartbeat", node.arm_halt_reason() is None)) if not there]
         if not missing:
@@ -133,37 +146,29 @@ def skills(out, ros_args):
         if time.time() > until:
             raise RuntimeError(f"golem_skills is not ready after {READY_S:.0f} s: {'; '.join(missing)}")
         time.sleep(0.2)
-    send = client.call_async
+    again = []
+    fallback = node._posture_fallback
 
-    def call(request):
-        """The service's call_async, with the request and its answer kept."""
-        plan = {"sent": node.robot_now(), "answered": None, "measured": dict(zip(request.measured.name, map(float, request.measured.position)))}
-        record["plans"].append(plan)
-        future = send(request)
-
-        def answered(f):
-            r = f.result()
-            plan.update(answered=node.robot_now(), outcome=int(r.outcome), message=str(r.message),
-                        planned=int(r.outcome) == type(r).PLANNED, names=list(r.trajectory.joint_names),
-                        path=[[float(v) for v in p.positions] for p in r.trajectory.points])
-        future.add_done_callback(answered)
-        return future
-    client.call_async = call
+    def climb_and_plan_again(*args, **kwargs):
+        """goto_posture's second try, after a refused plan: counted, then made."""
+        again.append(1)
+        return fallback(*args, **kwargs)
+    node._posture_fallback = climb_and_plan_again
 
     def go(move, role):
         """One planned move by golem_skills' goto_posture; its record."""
         node._arm_halt_reason = None   # as at the start of a skill: a halt lasts for the skill it happened in
         posture = {a: (*p[:3], p[4], p[5], p[6], p[3]) for a, p in move[role].items()}   # its order is x y z qx qy qz qw
-        first, t0 = len(record["plans"]), node.robot_now()
+        again.clear()
+        t0 = node.robot_now()
         ok = node.goto_posture(f"{move['name']} ({role})", posture, plan=True)
         halt = node._arm_halt_reason
         rest(REST_S)
         record["moves"].append({"name": move["name"], "role": role, "arms": sorted(move[role]), "cube": None, "t0": t0,
-                                "t1": node.robot_now(), "ok": bool(ok), "halt": halt,
-                                "plans": list(range(first, len(record["plans"])))})
+                                "t1": node.robot_now(), "ok": bool(ok), "halt": halt, "again": len(again)})
         return record["moves"][-1]
 
-    paths = {}   # move name -> its first plan that has a path
+    paths = {}   # move name -> the plan it ran
     for move in json.load(open(MOVES))["moves"]:
         go(move, "start")
         centre = None
@@ -177,9 +182,9 @@ def skills(out, ros_args):
         shown["points"] = np.array([[5.0, 5.0, 5.0]])
         done["cube"] = None if centre is None else [float(v) for v in centre]
         done["wants_cube"] = bool(move["cube"])
-        found = [record["plans"][i] for i in done["plans"] if record["plans"][i].get("path")]
+        found = [p for p in plans(out, done["t0"], done["t1"]) if p["path"]]
         if found:
-            paths.setdefault(move["name"], found[0])
+            paths[move["name"]] = found[-1]
         json.dump(record, open(os.path.join(out, "planned.json"), "w"))
     record["finished"] = True
     json.dump(record, open(os.path.join(out, "planned.json"), "w"))
@@ -250,8 +255,16 @@ def room(centres, radii, points):
     return min(float((np.linalg.norm(c[:, None] - points[None], axis=2).min(1) - radii).min()) for c in centres)
 
 
+def turned(quat):
+    """A quaternion (w x y z) as a 3x3."""
+    w, x, y, z = quat / np.linalg.norm(quat)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
 def measure(out):
-    """Compare the sim's joint angles with each move's checked path; write measured.json."""
+    """Compare the sim's joint angles and pelvis with each move's checked path; write measured.json."""
     body = Body()
     record = json.load(open(os.path.join(out, "planned.json")))
     places = json.load(open(os.path.join(out, "joint_qpos.json")))
@@ -260,37 +273,43 @@ def measure(out):
     t, q = sim["t"], sim["qpos"][:, columns].astype(float)
     rows = []
     for move in record["moves"]:
-        plans = [record["plans"][i] for i in move["plans"]]
-        row = {k: move.get(k) for k in ("name", "role", "ok", "halt", "cube", "wants_cube")}
-        row.update(plans=len(plans), refusals=[p.get("message", "no answer") for p in plans if not p.get("planned")],
-                   how=plans[-1].get("message") if plans else None)
-        parts = []
-        for n, plan in enumerate(plans):
-            if not plan.get("path"):
-                continue
-            until = plans[n + 1]["sent"] if n + 1 < len(plans) else move["t1"]
-            seen = np.flatnonzero((t >= plan["answered"]) & (t <= until))
-            if not len(seen):
-                continue
-            path = body.path(plan)
+        asked = plans(out, move["t0"], move["t1"])
+        row = {k: move.get(k) for k in ("name", "role", "ok", "halt", "again", "cube", "wants_cube")}
+        row.update(plans=len(asked), refusals=[p["message"] for p in asked if not p["planned"]], how=asked[-1]["message"] if asked else None)
+        # the plan the arms ran: the last one with a path (before #227 the policy's node asks for up to three and runs the first
+        # it finds clear; a second try of golem_skills' is counted in again, and fails the move)
+        ran = [p for p in asked if p["path"]]
+        seen = np.flatnonzero((t >= ran[-1]["answered"]) & (t <= move["t1"])) if ran else []
+        if len(seen):
+            plan, path = ran[-1], body.path(ran[-1])
             fine = np.concatenate([path[:1]] + [a + (b - a) * np.arange(1, FINER + 1)[:, None] / FINER for a, b in zip(path, path[1:])])
+            then = int(np.argmin(np.abs(t - plan["asked"])))   # where the robot stood when the plan was asked for
+            R0, p0 = turned(sim["quat"][then]), sim["pelvis"][then]
+            now = [(turned(sim["quat"][i]), sim["pelvis"][i]) for i in seen]
+
+            def stood(x):
+                """Points of the pelvis frame, in the world as the robot stood then."""
+                return x @ R0.T + p0
+
+            def world(xs):
+                """Each sample's points of the pelvis frame (T, K, 3), in the world."""
+                return np.array([x @ R.T + p for x, (R, p) in zip(xs, now)])
             arms_p, arms_m = (np.array([body.arms(x) for x in xs]) for xs in (fine, q[seen]))
             hands_p, hands_m = (np.array([[body.hand(a, x) for a in move["arms"]] for x in xs]) for xs in (fine, q[seen]))
-            arm, hand = off_path(arms_m, arms_p), off_path(hands_m, hands_p)
+            arm, hand = off_path(world(arms_m), stood(arms_p)), off_path(world(hands_m), stood(hands_p))
             joint = off_path(q[seen][:, body.upper][..., None], fine[:, body.upper][..., None])
-            part = {"arm_off_m": float(arm.max()), "hand_off_m": float(hand.max()), "joint_off_rad": float(joint.max()),
-                    "arm_off_at_s": float(t[seen][arm.argmax()] - plan["answered"]), "seconds": float(t[seen][-1] - plan["answered"]),
-                    "torso_turn_rad": float(np.ptp(q[seen, body.upper[0]])), "samples": len(seen),
-                    "path_hand_way_m": float(max(np.linalg.norm(np.diff(hands_p[:, i], axis=0), axis=1).sum() for i in range(hands_p.shape[1])))}
+            row.update(
+                arm_off_m=float(arm.max()), hand_off_m=float(hand.max()), joint_off_rad=float(joint.max()),
+                arm_off_pelvis_m=float(off_path(arms_m, arms_p).max()), hand_off_pelvis_m=float(off_path(hands_m, hands_p).max()),
+                arm_off_at_s=float(t[seen][arm.argmax()] - plan["answered"]), seconds=float(t[seen][-1] - plan["answered"]),
+                pelvis_moved_m=float(max(np.linalg.norm(p - p0) for _, p in now)),
+                pelvis_turned_rad=float(max(np.arccos(np.clip((np.trace(R0.T @ R) - 1) / 2, -1, 1)) for R, _ in now)),
+                torso_turn_rad=float(np.ptp(q[seen, body.upper[0]])), samples=len(seen),
+                hand_way_m=float(max(np.linalg.norm(np.diff(hands_p[:, i], axis=0), axis=1).sum() for i in range(hands_p.shape[1]))))
             if move.get("cube"):
                 points = cube(move["cube"])
-                part.update(path_room_m=room(arms_p, body.radii, points), room_m=room(arms_m, body.radii, points))
-            parts.append(part)
-        for key in ("arm_off_m", "hand_off_m", "joint_off_rad", "torso_turn_rad"):
-            row[key] = max((p[key] for p in parts), default=None)
-        for key in ("path_room_m", "room_m"):
-            row[key] = min((p[key] for p in parts if key in p), default=None)
-        row["parts"] = parts
+                row.update(path_room_m=room(arms_p, body.radii, points), room_m=room(world(arms_m), body.radii, stood(points)),
+                           room_pelvis_m=room(arms_m, body.radii, points))
         rows.append(row)
     json.dump({"moves": rows, "finished": bool(record.get("finished"))}, open(os.path.join(out, "measured.json"), "w"), indent=1)
     print(f"{len(rows)} moves measured")
