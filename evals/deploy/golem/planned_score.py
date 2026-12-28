@@ -87,9 +87,10 @@ def score(out_dir: str, gate: dict) -> dict:
             stops = None if guard is None else sum(guard in line for line in log)
         more, result["invalid"] = judge(seen["moves"], seen["finished"], wanted, stops, gate["planned"])
         checks += more
-        if stops is None:
+        if stops is None and not controllers.left_out():
             result["not_checked"] = ["stops by the arm guard: this controller has none"]
         result["planned_moves"] = seen["moves"]
+    result["left_out"], result["steps"] = controllers.left_out(), S.step_times(out_dir)
     result["valid"] = not result["invalid"]
     result["passed"] = result["valid"] and all(c["pass"] for c in checks)
     return result

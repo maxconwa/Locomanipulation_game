@@ -14,7 +14,17 @@ CONTROLLERS = {
                    "policy": f"{SRC}/lmg_deploy/policies/h12", "guard": "ARM GUARD: "},
     "golem_control": {"state": "/control/state", "confirm": "/control/confirm_engage",
                       "policy": f"{SRC}/golem_control/policies/lmg_h12", "guard": None},
+    # not an LMG policy: GOLEM's leg policy (almi) with its arm IK, golem_bringup's h12_sim, driven through the same moves and goals for
+    # a comparison. Not in the gate (gate.py does not offer it). policy: the export whose command ranges the program takes
+    "split": {"state": "/control/state", "confirm": "/control/confirm_engage", "policy": "/out/policy", "guard": None},
 }
+# what these tests ask of an LMG policy that says nothing about the split stack: left out there, by name
+LEFT_OUT = {"split": [
+    "parity and stress: they are about the whole-body policy and its controller",
+    "the tick mark (10 ms): the legs' policy runs at 50 Hz and the arms' IK at 30 Hz; their own rates are reported instead",
+    "stops by the arm guard, and the unsafe goals it must stop: this stack has no arm guard; its IK keeps clear with a collision barrier. How "
+    "those goals end is reported",
+    "the moves' marks (direction 0.85, turn sense 0.95) were set for LMG policies: shown, no verdict"]}
 
 
 GUARD = "ARM GUARD: "
@@ -25,6 +35,11 @@ def guard_of(out_dir) -> str | None:
     about = Path(out_dir, "lmg_evals.yaml")
     said = re.search(r"^arm_guard: (yes|no)$", about.read_text(), re.M) if about.is_file() else None
     return chosen()["guard"] if said is None else GUARD if said.group(1) == "yes" else None
+
+
+def left_out() -> list:
+    """What the scoring leaves out for the controller $CONTROLLER says, by name."""
+    return LEFT_OUT.get(os.environ.get("CONTROLLER"), [])
 
 
 def chosen() -> dict:

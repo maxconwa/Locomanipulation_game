@@ -19,6 +19,33 @@ NODES = {"golem_control.ros.whole_body_node": ("WholeBodyControlNode", "_on_tick
          "lmg_deploy.marl_deploy_node": ("MarlDeployNode", "_tick", "controller", "steps", "cmd_vel")}
 
 
+# the split stack's steps, for $GATE_TICKS too, as <it>.<name>: module: [(class, method, name)]. Rows: start (s, wall), time (s), 0
+STEPS = {"golem_control.controllers.lower_policy": [("PolicyRunner", "step", "legs")],
+         "golem_control.controllers.upper_ik": [("UpperController", "control_step_reduced", "arms"), ("UpperController", "steady_state_step", "arms_hold")]}
+
+
+def _time_steps(module):
+    """Wrap the split stack's steps in module."""
+    import numpy as np
+    for owner, method, name in STEPS[module.__name__]:
+        def wrap(run, path, state=None):
+            state = {"n": 0, "rows": None}
+
+            def timed(self, *args, **kwargs):
+                if state["rows"] is None:   # made at the first step: the whole-body node loads some of these modules too
+                    state["rows"] = np.lib.format.open_memmap(path, mode="w+", dtype=np.float64, shape=(TICK_ROWS, 3))
+                wall, start = time.time(), time.perf_counter()
+                try:
+                    return run(self, *args, **kwargs)
+                finally:
+                    if state["n"] < TICK_ROWS:
+                        state["rows"][state["n"]] = wall, time.perf_counter() - start, 0
+                        state["n"] += 1
+            return timed
+        owner = getattr(module, owner)
+        setattr(owner, method, wrap(getattr(owner, method), os.environ["GATE_TICKS"].removesuffix(".npy") + f".{name}.npy"))
+
+
 def _time_ticks(module):
     """Wrap the node's tick in module. numpy is loaded by now, with the thread settings the node gave it."""
     import numpy as np
@@ -85,3 +112,5 @@ if os.environ.get("GATE_PLANS"):
 if os.environ.get("GATE_TICKS"):
     for name in NODES:
         sys.meta_path.insert(0, _Finder(name, _time_ticks))
+    for name in STEPS:
+        sys.meta_path.insert(0, _Finder(name, _time_steps))

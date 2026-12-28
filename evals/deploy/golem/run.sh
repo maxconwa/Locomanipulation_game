@@ -20,7 +20,7 @@
 #   PART: program (default: the above), or planned: planned arm moves through golem_skills and golem_ompl instead of the
 #   program and the direct goals (planned.py, scored by planned_score.py),
 #   CONTROLLER: golem_control (default) or lmg_deploy (marl_deploy_node, for a GOLEM whose lmg_sim starts it, such as
-#   46a8ce6d): controllers.py,
+#   46a8ce6d): controllers.py; split: GOLEM's leg policy and arm IK, a comparison, not the gate's (its LEFT_OUT),
 #   SCORE_PYTHON: the python that draws the arm goals and scores (mujoco, torch, numpy, scipy, yaml; default python3).
 # Exit: 0 when the drive and the scoring pass; 1 when a check fails or a step does; 2 bad arguments; 3 build failure.
 set -eo pipefail
@@ -42,19 +42,21 @@ CONTROLLER=${CONTROLLER:-golem_control}
 case "$CONTROLLER" in
     lmg_deploy) POLICY=lmg_deploy/policies/h12 LAUNCH="golem_bringup lmg_sim.launch.py" ;;
     golem_control) POLICY=golem_control/policies/lmg_h12 LAUNCH=/home/code/lmg_evals/evals/deploy/golem/control_sim.launch.py ;;
-    *) echo "[lmg_evals] CONTROLLER is lmg_deploy or golem_control, not '$CONTROLLER'" >&2; exit 2 ;;
+    split) POLICY= LAUNCH="golem_bringup h12_sim.launch.py" LAUNCH_ARGS="use_vision:=false use_skills:=false $LAUNCH_ARGS" ;;
+    *) echo "[lmg_evals] CONTROLLER is lmg_deploy, golem_control or split, not '$CONTROLLER'" >&2; exit 2 ;;
 esac
 # which controller this GOLEM's own lmg_sim starts: the launch file keeps its name when the node in it changes
 GAME=$GOLEM/core_ws/src/golem_bringup/launch/h12/h12_locomanipulationgame.launch.py
 STARTS=$(grep -oE "executable='(marl_deploy_node|whole_body_control_node)'" "$GAME" | cut -d"'" -f2 | sort -u | tr '\n' ' ' || true)
 case "$CONTROLLER $STARTS" in
+    "split "*) [ -f "$GOLEM/core_ws/src/golem_control/launch/lower_control.launch.py" ] || { echo "[lmg_evals] this GOLEM has no golem_control" >&2; exit 2; } ;;
     "lmg_deploy marl_deploy_node " | "golem_control marl_deploy_node ") ;;
     "golem_control whole_body_control_node ") LAUNCH="golem_bringup lmg_sim.launch.py" ;;   # nothing to replace
     *) echo "[lmg_evals] CONTROLLER=$CONTROLLER, but this GOLEM's lmg_sim starts: ${STARTS:-neither controller}" >&2; exit 2 ;;
 esac
-[ -f "$GOLEM/core_ws/src/$POLICY/export.yaml" ] || { echo "[lmg_evals] this GOLEM has no $POLICY" >&2; exit 2; }
+[ "$CONTROLLER" = split ] || [ -f "$GOLEM/core_ws/src/$POLICY/export.yaml" ] || { echo "[lmg_evals] this GOLEM has no $POLICY" >&2; exit 2; }
 export CONTROLLER   # planned_score.py reads it
-grep -rqs "ARM GUARD: " "$GOLEM/core_ws/src/${POLICY%%/*}/${POLICY%%/*}" && ARM_GUARD=yes || ARM_GUARD=no   # controllers.guard_of
+[ "$CONTROLLER" != split ] && grep -rqs "ARM GUARD: " "$GOLEM/core_ws/src/${POLICY%%/*}/${POLICY%%/*}" && ARM_GUARD=yes || ARM_GUARD=no   # controllers.guard_of
 [ -f "$EXPORT/export.yaml" ] || { echo "[lmg_evals] $EXPORT has no export.yaml" >&2; exit 2; }
 [ -f "$GOLEM/tests/sim/common.sh" ] || { echo "[lmg_evals] no GOLEM checkout at $GOLEM" >&2; exit 2; }
 if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
@@ -91,10 +93,10 @@ cat > "$OUT/lmg_evals_compose.yml" <<EOF
 services:
   ros:
     volumes:
-      - {type: bind, source: "$OUT/policy", target: /home/code/core_ws/src/$POLICY, read_only: true}
       - {type: bind, source: "$REPO/evals", target: /home/code/lmg_evals/evals, read_only: true}
 EOF
-if [ -n "${IMU_CALIBRATION_FILE:-}" ]; then
+[ "$CONTROLLER" = split ] || printf '      - {type: bind, source: "%s", target: /home/code/core_ws/src/%s, read_only: true}\n' "$OUT/policy" "$POLICY" >> "$OUT/lmg_evals_compose.yml"
+if [ -n "${IMU_CALIBRATION_FILE:-}" ] && [ "$CONTROLLER" != split ]; then
     cal=$(cd "$(dirname "$IMU_CALIBRATION_FILE")" && pwd)/$(basename "$IMU_CALIBRATION_FILE")
     printf '      - {type: bind, source: "%s", target: /home/code/core_ws/src/%s/config/imu_calibration.yaml, read_only: true}\n' \
         "$cal" "${POLICY%%/*}" >> "$OUT/lmg_evals_compose.yml"
@@ -108,7 +110,7 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
     echo "part: $PART"
     echo "controller: $CONTROLLER"
     echo "arm_guard: $ARM_GUARD"
-    echo "ticks: recorded"
+    [ "$CONTROLLER" = split ] && echo "ticks: of both nodes, reported" || echo "ticks: recorded"
     echo "imu_calibration_file: ${IMU_CALIBRATION_FILE:-the one in GOLEM}"
     echo "sim_args: $LMG_SIM_ARGS"
 } > "$OUT/lmg_evals.yaml"

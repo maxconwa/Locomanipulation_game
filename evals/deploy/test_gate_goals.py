@@ -94,6 +94,23 @@ n._ctrl.goal_arm[0] = True; n._on_tick(); n._ctrl.searching = True; n._on_tick()
         assert rows[:, 2].tolist() == [0, 1, 2, 3] and (rows[:, 1] > 0.0019).all()
 
 
+def test_the_split_stacks_steps_are_timed_and_told():
+    with tempfile.TemporaryDirectory() as t:
+        pkg = Path(t, "golem_control", "controllers")
+        pkg.mkdir(parents=True)
+        for d in (pkg.parent, pkg):
+            (d / "__init__.py").write_text("")
+        (pkg / "lower_policy.py").write_text("import time\nimport numpy\nclass PolicyRunner:\n    def step(self, x): time.sleep(0.002); return x + 1\n")
+        code = "from golem_control.controllers.lower_policy import PolicyRunner as P\np = P()\nassert [p.step(k) for k in range(20)] == list(range(1, 21))"
+        env = {**os.environ, "PYTHONPATH": f"{Path(score.__file__).parent / 'record_plans'}:{t}", "GATE_TICKS": f"{t}/ticks.npy"}
+        subprocess.run([sys.executable, "-c", code], env=env, check=True)
+        Path(t, "events.json").write_text(json.dumps({"events": [{"name": "band_released", "wall": 1.0}]}))
+        got = score.step_times(t)
+        assert set(got) == {"legs"} and got["legs"]["steps"] == 20 and got["legs"]["median_ms"] > 1.9 and got["legs"]["gap_median_ms"] >= got["legs"]["median_ms"]
+        told = "\n".join(score.extras({"left_out": ["stops by the arm guard"], "steps": got}))
+        assert "Left out: stops by the arm guard" in told and "Steps, legs: 20" in told
+
+
 def test_looks_are_poses_main_would_send():
     """Unit quaternions, and no direct look further than GOLEM's split (0.10 m, 0.35 rad) from the goal before it."""
     p = np.array([[g["left"], g["right"]] for g in LOOKS["goals"]])
