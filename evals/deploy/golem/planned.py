@@ -43,6 +43,10 @@ READY_S = 90.0         # s of wall time for golem_skills to hear the robot and t
 WALL_LIMIT = 1200.0    # s of wall time for all moves
 FINER = 4              # points a path's step is cut into, so that the nearest one is within about 2 mm along it
 ARMS = ("left", "right")
+DIRECT = "direct path"   # how golem_ompl's message starts when it went straight
+# goes at a move with a cube, while the planner goes straight past it: its paths differ from one time to the next, and the cube
+# stands on an earlier one. The next go has it on the path just taken. Every go is judged as a move; only the last for its cube
+CUBE_GOES = 4
 
 
 class Body:
@@ -173,22 +177,27 @@ def skills(out, ros_args):
         return record["moves"][-1]
 
     paths = {}   # move name -> the plan it ran
-    for move in json.load(open(MOVES))["moves"]:
-        go(move, "start")
+    for move, n in ((move, n) for move in json.load(open(MOVES))["moves"] for n in range(CUBE_GOES if move["cube"] else 1)):
+        without = move["name"].removesuffix(", cube in the way")
+        if n and not done["past_cube"]:
+            continue   # the cube was in the way, or the move failed
+        first = go(move, "start")
         centre = None
         if move["cube"]:
-            plan = paths.get(move["name"].removesuffix(", cube in the way"))
+            plan = paths.get(without)
             if plan is not None:
                 centre = half_way(body, plan, move["goal"])
                 shown["points"] = cube(centre)
                 rest(REST_S)
         done = go(move, "goal")
         shown["points"] = np.array([[5.0, 5.0, 5.0]])
-        done["cube"] = None if centre is None else [float(v) for v in centre]
-        done["wants_cube"] = bool(move["cube"])
         found = [p for p in plans(out, done["t0"], done["t1"]) if p["path"]]
+        past = centre is not None and bool(found) and found[-1]["message"].startswith(DIRECT) and n + 1 < CUBE_GOES
+        first["past_cube"] = done["past_cube"] = past
+        done["cube"] = None if centre is None or past else [float(v) for v in centre]
+        done["wants_cube"] = bool(move["cube"]) and not past
         if found:
-            paths[move["name"]] = found[-1]
+            paths[without if past else move["name"]] = found[-1]
         json.dump(record, open(os.path.join(out, "planned.json"), "w"))
     record["finished"] = True
     json.dump(record, open(os.path.join(out, "planned.json"), "w"))
@@ -282,7 +291,7 @@ def measure(out):
     rows = []
     for move in record["moves"]:
         asked = plans(out, move["t0"], move["t1"])
-        row = {k: move.get(k) for k in ("name", "role", "ok", "halt", "again", "cube", "wants_cube")}
+        row = {k: move.get(k) for k in ("name", "role", "ok", "halt", "again", "cube", "wants_cube", "past_cube")}
         row.update(plans=len(asked), refusals=[p["message"] for p in asked if not p["planned"]], how=asked[-1]["message"] if asked else None)
         # the plan the arms ran: the last one with a path (before #227 the policy's node asks for up to three and runs the first
         # it finds clear; a second try of golem_skills' is counted in again, and fails the move)

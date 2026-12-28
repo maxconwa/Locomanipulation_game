@@ -21,8 +21,8 @@ import yaml
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
 from evals.deploy.golem import controllers  # noqa: E402
 from evals.deploy.golem import score as S  # noqa: E402
+from evals.deploy.golem.planned import DIRECT, MOVES  # noqa: E402
 
-DIRECT = "direct path"  # golem_ompl's message for a path that is a straight joint line
 TOPPLE_S = 2.0   # s: a falling robot is not wandering
 SCOPE = ("Covers the arm moves golem_skills plans, standing: to prep and staging, aimed looks, the carry before placing. NOT covered: the "
          "last approach to an object, the descent and the lift (golem_skills does not plan them), moves while walking, and contact.")
@@ -35,8 +35,10 @@ def judge(moves: list, finished: bool, wanted: int, guard_stops: int, m: dict) -
     def check(name, bad, good):
         checks.append({"check": name, "pass": not bad, "detail": "; ".join(bad) or good})
 
-    label = [f"{v['name']}, to its {v['role']}" for v in moves]
-    check("every move run", [] if finished and len(moves) == wanted else [f"{len(moves)} of {wanted} parts, finished: {finished}"], f"{wanted} parts")
+    label = [f"{v['name']}, to its {v['role']}" + (" (the planner went straight past the cube)" if v.get("past_cube") else "") for v in moves]
+    parts = sum(not v.get("past_cube") for v in moves)   # a go past the cube is one more, and judged, but for its cube
+    check("every move run", [] if finished and parts == wanted else [f"{parts} of {wanted} parts, finished: {finished}"],
+          f"{wanted} parts" + (f", and {len(moves) - parts} more past a cube" if len(moves) > parts else ""))
     goals = [(n, v) for n, v in zip(label, moves) if v["role"] == "goal"]
     check("every goal planned at once and reached", [
         f"{n}: " + ("no plan was asked for" if not v["plans"] else v["halt"] or (
@@ -79,7 +81,6 @@ def score(out_dir: str, gate: dict) -> dict:
         check("every move run", False, "nothing was measured (see skills.log and measure.log)")
     else:
         seen = json.load(open(path))
-        from evals.deploy.golem.planned import MOVES
         wanted = 2 * len(json.load(open(MOVES))["moves"])
         with open(os.path.join(out_dir, "launch.log"), errors="replace") as log:
             guard = controllers.chosen()["guard"]

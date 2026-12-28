@@ -113,6 +113,15 @@ def test_nothing_measured_is_no_pass():
         "arms by the checked path", "hands by the checked path", "joints by the checked path"]
 
 
+def test_a_go_past_the_cube_is_one_more_and_judged_as_a_move():
+    past = {**GOOD, "past_cube": True, "how": "direct path"}
+    last = {**GOOD, "wants_cube": True, "cube": [0.3, 0.0, 0.1], "path_room_m": 0.03, "room_m": 0.01}
+    judged = lambda *moves: (lambda c, i: ([x["check"] for x in c if not x["pass"]], i))(*S.judge(list(moves), True, 1, 0, MARKS))  # noqa: E731
+    assert judged(past, last) == ([], [])
+    assert judged({**past, "hand_off_m": 0.5}, last) == (["hands by the checked path"], [])
+    assert judged(past) == (["every move run"], [])   # the last go is missing
+
+
 def test_the_cube_must_have_been_in_the_way():
     cube = {"wants_cube": True, "cube": [0.3, 0.0, 0.1], "path_room_m": 0.03, "room_m": 0.01}
     assert failed(**cube) == ([], [])
