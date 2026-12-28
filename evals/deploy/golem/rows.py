@@ -7,7 +7,7 @@ test of the interface golem_skills' denser planned moves use, not a part of the 
 A row (ROWS): both hands to its start ('prep'), then ROW_S of goals for one hand or both, standing or walking (whole-body controllers only),
 then the last goal is given LAST_S to be reached. In the row "cancel" the newest goal is canceled after CANCEL_AFTER_S and nothing more is
 sent. Before the first row the robot stands STAND_S (golem_control's IMU tilt check needs 5 s). $ROWS: some of the rows by name, ";"
-between them, or none: only the standing. rows.json: per row its goals (index, sent, answered: s of sim time; accepted, outcome, message, target x of the moving hand), the
+between them, or none: only the standing. $ROWS_TIMES (default 1): all of it so many times, for what grows with the number of goals. rows.json: per row its goals (index, sent, answered: s of sim time; accepted, outcome, message, target x of the moving hand), the
 hands' measured grasp frames (t, left x y z, right x y z; pelvis frame), and the arm node's threads and memory every second."""
 import argparse
 import json
@@ -145,10 +145,11 @@ def main() -> int:
         pid = arm_node()
         d.mark("rows_start", node_pid=pid)
         wanted = os.environ.get("ROWS")
-        for name, arms, walking, canceled in ROWS:
+        times = int(os.environ.get("ROWS_TIMES") or 1)
+        for turn, (name, arms, walking, canceled) in ((n, row) for n in range(times) for row in ROWS):
             if walking and split or wanted and name not in wanted.split(";"):
                 continue
-            row = {"name": name, "arms": list(arms), "walking": walking, "canceled": canceled, "goals": [], "usage": []}
+            row = {"name": name + (f" ({turn + 1})" if turn else ""), "arms": list(arms), "walking": walking, "canceled": canceled, "goals": [], "usage": []}
             rows.append(row)
             start = {"goals": []}
             first = send(start, -1, ("left", "right"), 0.0, START_S)
