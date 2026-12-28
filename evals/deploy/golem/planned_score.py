@@ -15,6 +15,7 @@ import json
 import os
 import sys
 
+import numpy as np
 import yaml
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
@@ -70,9 +71,9 @@ def score(out_dir: str, gate: dict) -> dict:
     def check(name, ok, detail):
         checks.append({"check": name, "pass": bool(ok), "detail": detail})
 
-    S.stack_checks(out_dir, gate["golem"], ev["events"], ev.get("info", {}), check)
+    _, t, pelvis, _, fell_t = S.stack_checks(out_dir, gate["golem"], ev["events"], ev.get("info", {}), check)
     path = os.path.join(out_dir, "measured.json")
-    result = {"checks": checks, "moves": [], "invalid": [], "scope": SCOPE}
+    result = {"checks": checks, "moves": [], "invalid": [], "scope": SCOPE, "wandered": wandered(ev["events"], t, pelvis, fell_t)}
     if not os.path.isfile(path):
         check("every move run", False, "nothing was measured (see skills.log and measure.log)")
     else:
@@ -92,9 +93,22 @@ def score(out_dir: str, gate: dict) -> dict:
     return result
 
 
+def wandered(events: list, t, pelvis, fell_t) -> dict | None:
+    """How far the pelvis got from where it stood at the first move, on the floor, until the last move or the fall: nothing asks
+    the robot to walk. {"m": the furthest, "s": over how long}; None without the moves' marks. Reported, not judged."""
+    at = {e["name"]: e.get("sim") for e in events}
+    if at.get("moves_start") is None:
+        return None
+    end = min(v for v in (at.get("moves_end"), fell_t, float(t[-1])) if v is not None)
+    seen = pelvis[(t >= at["moves_start"]) & (t < end), :2]
+    return {"m": float(np.linalg.norm(seen - seen[0], axis=1).max()), "s": end - at["moves_start"]} if len(seen) else None
+
+
 def markdown(result: dict, out_dir: str) -> str:
     """score.py's page, and a row per move."""
-    lines = [S.markdown(result, out_dir), f"**{SCOPE}**", *(f"**Not checked: {n}.**" for n in result.get("not_checked", [])), "", "Distances from the checked path: held fixed in the world (judged) / in the moving pelvis frame.", "",
+    lines = [S.markdown(result, out_dir), f"**{SCOPE}**", *(f"**Not checked: {n}.**" for n in result.get("not_checked", [])), "",
+             *([f"Standing, the robot wandered at most {result['wandered']['m']:.2f} m in {result['wandered']['s']:.0f} s (reported, not judged).", ""] if result.get("wandered") else []),
+             "Distances from the checked path: held fixed in the world (judged) / in the moving pelvis frame.", "",
              "| Planned move | arms off (mm) | hand off (mm) | joints off (rad) | torso turned (rad) | pelvis moved (mm, rad) | cube room: path, arms (mm) | plans | reached |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
 
