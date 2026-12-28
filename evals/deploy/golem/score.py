@@ -12,7 +12,9 @@ fall_tilt_rad or under fall_height_m after the band's release. E-stops: golem_sa
 estop diagnostic lines in launch.log. Faults: a "fault" node state. Arm goals (/grasp_frame_target, drive.py): a goal
 is reached when the action ended it REACHED, or when both grasp frames were within arm_reach_m of their targets over
 its feedback's last 0.5 s; a goal refused or never answered is not. The unsafe goals after them (goals.py): each must end
-FAILED, stopped by lmg_deploy's arm guard or refused by its planner. Writes <out>/score.json and score.md; exit 0 when
+FAILED, stopped by the controller's arm guard or refused by it. The goals out of reach (goals.py) must get an answer that is not
+REACHED. Leg commands: golem_safety must not report the lower input quiet (its stale.lower_seconds, 0.2 s) from the band's
+release to the last goal: a robot that stands on commands that stopped falls. Writes <out>/score.json and score.md; exit 0 when
 every check passes.
 
 The harness's own validity (score.json "invalid", the report INVALID; the gate counts the run NOT RUN, not the
@@ -28,6 +30,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 
 import numpy as np
@@ -36,6 +39,7 @@ import yaml
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
 from evals.common import legs_metrics as lm  # noqa: E402
 from evals.common import sportmode as S  # noqa: E402
+from evals.deploy.golem import controllers  # noqa: E402
 
 GATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gate.yaml")
 LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint", "left_knee_joint",
@@ -44,7 +48,9 @@ LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint"
 SKIP_S = 1.0
 REACHED = 1          # GraspFrameTarget.Result.REACHED
 FAILED = 0           # GraspFrameTarget.Result.FAILED
-STOPPED = ("arm guard: ", "arm planner: ")  # how lmg_deploy's messages start when it stopped or refused a goal at the body
+STOPPED = ("arm guard: ", "arm planner: ")  # how the controller's messages start when it stopped or refused a goal at the body (the
+                                            # second: until GOLEM #227, whose controller has no planner)
+SETTLE_S = 2.0       # s after the last arm goal before the standing counts
 LAST_S = 0.5         # s: the feedback window at a goal's end the reach is judged on
 ROOM_M = 0.75        # m from the nearest obstacle along the program's path (GOLEM test_sim_stack's GOAL_CLEARANCE: the
                      # footprint's half diagonal + a 0.4 m margin)
@@ -126,15 +132,9 @@ def planned_room(out_dir: str, segs: list, t_end: float, t: np.ndarray, pelvis: 
     return out
 
 
-def score(out_dir: str, gate: dict) -> dict:
-    g = gate["golem"]
-    ev = json.load(open(os.path.join(out_dir, "events.json")))
-    events, info = ev["events"], ev.get("info", {})
-    checks = []
-
-    def check(name, ok, detail):
-        checks.append({"check": name, "pass": bool(ok), "detail": detail})
-
+def stack_checks(out_dir: str, g: dict, events: list, info: dict, check) -> tuple:
+    """The checks every GOLEM run shares, through check(name, ok, detail): engaged, no fault, no e-stop, one /lowcmd writer, no
+    fall. Returns the sim's recording, its t, pelvis and quat, and when the robot fell (s of sim time; None: it did not)."""
     released = next((e for e in events if e["name"] == "band_released"), None)
     check("engaged: the band released by the policy node", released is not None,
           f"at sim t {released['sim']:.1f} s" if released else "never (see launch.log)")
@@ -147,6 +147,15 @@ def score(out_dir: str, gate: dict) -> dict:
             if '"estop_command_written"' in line or "estop diagnostic" in line:
                 estops.append(line.strip()[:200])
     check("no e-stop", not estops, f"{len(estops)} line(s); first: {estops[0]}" if estops else "none in launch.log")
+    silent = quiet_legs(out_dir, events)
+    check("the legs' commands never stopped", not silent, f"{len(silent)} time(s) (golem_safety's input_quiet), first at wall {silent[0]:.2f}"
+          if silent else "no input_quiet for the lower body")
+    times = tick_times(out_dir, g)
+    if times is not None:
+        late = [n for n, v in times.items() if v["over_share"] > g["max_tick_over_share"] or v["max_ms"] > g["max_tick_ms"]]
+        check("control ticks in time", bool(times) and not late, "; ".join(
+            f"{n}: {v['ticks']} ticks, median {v['median_ms']:.1f} ms, {100 * v['over_share']:.1f} % over {g['tick_over_ms']:g} ms, longest {v['max_ms']:.0f}"
+            for n, v in times.items()) or "none was recorded")
     writers = info.get("lowcmd_writers") or []
     most = max((len(w[2]) for w in writers), default=0)
     check("one /lowcmd writer", 0 < most <= g["max_lowcmd_writers"],
@@ -160,6 +169,89 @@ def score(out_dir: str, gate: dict) -> dict:
     fell_t = float(t[fell_mask][0]) if fell_mask.any() else None
     check("no fall after the release", fell_t is None, f"fell at sim t {fell_t:.1f} s" if fell_t else
           f"pelvis z min {pelvis[after, 2].min():.2f} m" if after.any() else "no samples after a release")
+    return sim, t, pelvis, quat, fell_t
+
+
+def quiet_legs(out_dir: str, events: list) -> list:
+    """The wall times golem_safety reported the lower body's input quiet, from the band's release to the end of the drive."""
+    wall = {e["name"]: e["wall"] for e in events}
+    log = os.path.join(out_dir, "launch.log")
+    if "band_released" not in wall or not os.path.isfile(log):
+        return []
+    times = [float(re.search(r"\[(\d+\.\d+)\]", line).group(1)) for line in open(log, errors="replace")
+             if '"input_quiet"' in line and "lowcmd_lower_in" in line]
+    return [w for w in times if wall["band_released"] <= w <= wall.get("end", math.inf)]
+
+
+def tick_times(out_dir: str, g: dict) -> dict | None:
+    """{what went on: {ticks, median_ms, over_share, max_ms}} of the control ticks that ran the policy; None for a run from before they
+    were recorded, {} when none were though they should have been."""
+    from evals.deploy.golem.record_plans.sitecustomize import TICK_STATES
+    about, path = (os.path.join(out_dir, n) for n in ("lmg_evals.yaml", "ticks.npy"))
+    if not os.path.isfile(about) or "\nticks: recorded" not in open(about).read():
+        return None
+    rows = np.load(path) if os.path.isfile(path) else np.zeros((0, 3))
+    rows = rows[rows[:, 0] > 0.0]
+    out = {}
+    for k, name in enumerate(TICK_STATES):
+        ms = 1e3 * rows[rows[:, 2] == k, 1]
+        if len(ms):
+            out[name] = {"ticks": len(ms), "median_ms": float(np.median(ms)), "over_share": float((ms > g["tick_over_ms"]).mean()), "max_ms": float(ms.max())}
+    return out
+
+
+def step_times(out_dir: str) -> dict:
+    """The split stack's steps (record_plans/sitecustomize.py, STEPS) from the band's release on: {name: {steps, median_ms, p99_ms, max_ms,
+    gap_median_ms, gap_p99_ms}}, a gap being from one step's start to the next one's. Reported, not judged."""
+    wall = {e["name"]: e["wall"] for e in json.load(open(os.path.join(out_dir, "events.json")))["events"]}
+    out = {}
+    for path in sorted(p for p in os.listdir(out_dir) if re.fullmatch(r"ticks\.\w+\.npy", p)):
+        rows = np.load(os.path.join(out_dir, path))
+        rows = rows[(rows[:, 0] > wall.get("band_released", 0.0)) & (rows[:, 0] < wall.get("end", np.inf))]
+        if len(rows) > 1:
+            ms, gap = 1e3 * rows[:, 1], 1e3 * np.diff(rows[:, 0])
+            out[path.split(".")[1]] = {"steps": len(rows), "median_ms": float(np.median(ms)), "p99_ms": float(np.percentile(ms, 99)), "max_ms": float(ms.max()),
+                                       "gap_median_ms": float(np.median(gap)), "gap_p99_ms": float(np.percentile(gap, 99))}
+    return out
+
+
+def stood(events: list, t, pelvis, upz, fell_t) -> dict | None:
+    """How the robot stood after the last arm goal, from SETTLE_S after it: {"s", "m": the furthest from where it was, "end_m", "tilt_deg":
+    the most}; None for a run that did not stand or fell. Reported, not judged."""
+    at = {e["name"]: e.get("sim") for e in events}
+    if at.get("stood_after_arms") is None or fell_t is not None:
+        return None
+    seen = (t >= at["arms_end"] + SETTLE_S) & (t <= at["stood_after_arms"])
+    if seen.sum() < 2:
+        return None
+    off = np.linalg.norm(pelvis[seen, :2] - pelvis[seen][0, :2], axis=1)
+    return {"s": float(np.ptp(t[seen])), "m": float(off.max()), "end_m": float(off[-1]),
+            "tilt_deg": None if upz is None else float(np.degrees(np.arccos(np.clip(upz[seen], -1, 1))).max())}
+
+
+def extras(result: dict) -> list:
+    """The page's lines for what was left out by name, and what is only reported."""
+    lines = [f"**Left out: {n}.**" for n in result.get("left_out", [])]
+    lines += [f"Steps, {n}: {v['steps']}, taking {v['median_ms']:.1f} ms median, {v['p99_ms']:.1f} (99 %), {v['max_ms']:.0f} longest; {v['gap_median_ms']:.1f} ms "
+              f"apart (median), {v['gap_p99_ms']:.1f} (99 %)." for n, v in result.get("steps", {}).items()]
+    if result.get("stood"):
+        v = result["stood"]
+        lines.append(f"Standing after the last arm goal ('prep'): at most {v['m']:.3f} m from where it was in {v['s']:.0f} s, {v['end_m']:.3f} m at the end, tilt at most "
+                     f"{v['tilt_deg']:.1f} deg (reported, not judged).")
+    lines += [f"Unsafe goal (reported): {n}" for n in result.get("unsafe_goals", [])]
+    return [x for line in lines for x in (line, "")]
+
+
+def score(out_dir: str, gate: dict) -> dict:
+    g = gate["golem"]
+    ev = json.load(open(os.path.join(out_dir, "events.json")))
+    events, info = ev["events"], ev.get("info", {})
+    checks = []
+
+    def check(name, ok, detail):
+        checks.append({"check": name, "pass": bool(ok), "detail": detail})
+
+    sim, t, pelvis, quat, fell_t = stack_checks(out_dir, g, events, info, check)
 
     # the program, at 100 Hz from its first segment to its end (or the fall)
     segs = [e for e in events if e["name"].startswith("segment:")]
@@ -265,7 +357,7 @@ def score(out_dir: str, gate: dict) -> dict:
         data = np.load(os.path.join(out_dir, "lmg_evals.npz"))
         # drive.py's rows: feedback (t, goal, left m, left rad, right m, right rad); results (goal, t0, t1, outcome)
         fb, res = data["feedback"], data["results"]
-        reached, details, unsafe, reported = [], [], [], []
+        reached, details, unsafe, reported, far = [], [], [], [], []
         ended = {e["index"]: str(e.get("message", "")) for e in events if e["name"] == "arm_goal_result"}
         for i, goal in enumerate(goals):
             if goal.get("kind", "gate") == "way":
@@ -276,6 +368,10 @@ def score(out_dir: str, gate: dict) -> dict:
             last = mine[mine[:, 0] >= mine[-1, 0] - LAST_S] if len(mine) else mine
             if goal.get("kind") == "reported":
                 reported.append(f"{goal['skill_goal']}: outcome {outcome}, {ended.get(i, 'no result')[:80]}")
+                continue
+            if goal.get("kind") == "out_of_reach":
+                said = ended.get(i, "no result")
+                far.append((outcome != REACHED and said != "no result", f"{goal['skill_goal']}: outcome {outcome}, {said[:80]}"))
                 continue
             if goal.get("kind") == "unsafe":
                 unsafe.append((outcome == FAILED and ended.get(i, "").startswith(STOPPED), f"{goal['skill_goal']}: outcome {outcome}, {ended.get(i, 'no result')[:80]}"))
@@ -288,10 +384,17 @@ def score(out_dir: str, gate: dict) -> dict:
         share = float(np.mean(reached))
         check("arm goals reached", share >= g["min_arm_reached"],
               f"{sum(reached)} of {len(reached)} ({'; '.join(details)})")
-        if unsafe:
+        if far:
+            check("goals out of reach answered, not reached", all(ok for ok, _ in far), "; ".join(text for _, text in far))
+        if unsafe and controllers.left_out():
+            result["unsafe_goals"] = [text for _, text in unsafe] + reported
+        elif unsafe:
             check("unsafe arm goals stopped or refused", all(ok for ok, _ in unsafe),
                   f"{sum(ok for ok, _ in unsafe)} of {len(unsafe)} ({'; '.join(text for _, text in unsafe)})"
                   + (f"; only reported: {'; '.join(reported)}" if reported else ""))
+    result["stood"] = stood(events, t, pelvis, sim["upz"] if "upz" in sim else None, fell_t)
+    result["left_out"] = controllers.left_out()
+    result["steps"] = step_times(out_dir)
     result["valid"] = not result["invalid"]
     result["passed"] = result["valid"] and all(c["pass"] for c in checks)
     return result
@@ -308,6 +411,7 @@ def markdown(result: dict, out_dir: str) -> str:
     meta = os.path.join(out_dir, "lmg_evals.yaml")
     if os.path.isfile(meta):
         lines += ["```", open(meta).read().strip(), "```", ""]
+    lines += extras(result)
     lines += ["| Check | Pass | Detail |", "| --- | --- | --- |"]
     lines += [f"| {c['check']} | {'yes' if c['pass'] else '**no**'} | {c['detail']} |" for c in result["checks"]]
     if result["moves"]:

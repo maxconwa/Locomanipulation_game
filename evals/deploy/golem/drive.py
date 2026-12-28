@@ -28,11 +28,13 @@ import test_sim_bringup as bringup_test  # noqa: E402  (GOLEM's test helpers, mo
 import test_sim_stack as stack_test  # noqa: E402
 
 from evals.common import program  # noqa: E402
+from evals.deploy.golem import controllers  # noqa: E402
 
-POLICY = "/home/code/core_ws/src/lmg_deploy/policies/h12"
-GRASP_ACTION = "/grasp_frame_target"   # lmg_deploy's grasp_server.py (marl_deploy_node), GraspFrameTarget.action
+GRASP_ACTION = "/grasp_frame_target"   # the whole-body controller's, GraspFrameTarget.action
 GOAL_FRAME = "pelvis"                  # the skills' goals' frame (skill_goals.npz pos_pelvis)
 RESULT_SLACK_S = 30.0                  # s of wall time past a goal's timeout to wait for its result
+STAND_AFTER_S = 60.0   # s of sim time stood after the last arm goal
+WALK_FIRST_S = 1.5   # s of sim time a goal's velocity command is sent before the goal
 PUBLISH_DT = 0.02   # s of sim time between /cmd_vel messages
 WALL_LIMIT = 900.0  # s: the program must finish within this wall time
 
@@ -45,7 +47,8 @@ def main() -> int:
     from geometry_msgs.msg import PoseStamped, Twist
     from rclpy.action import ActionClient
     from std_msgs.msg import String
-    settings = yaml.safe_load(open(os.path.join(POLICY, "export.yaml")))
+    names = controllers.chosen()
+    settings = yaml.safe_load(open(os.path.join(names["policy"], "export.yaml")))
     # the run's velocity command range's edge per axis
     full = tuple(float(max(abs(v) for v in settings["command_ranges"][axis]))
                  for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_z"))
@@ -63,12 +66,12 @@ def main() -> int:
             states.append((d._sim(), m.data))
             d.mark("node_state", state=m.data)
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-    d.node.create_subscription(String, "/marl_deploy_node/state", on_state, QoSProfile(
+    d.node.create_subscription(String, names["state"], on_state, QoSProfile(
         depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
     try:
         d.mark("drive_start")
         if not d.wait_band_released(timeout=300.0, refusals=bringup_test.LAUNCH_REFUSALS, confirm=True,
-                                    confirm_service="/marl_deploy_node/confirm_engage"):
+                                    confirm_service=names["confirm"]):
             d.mark("not_engaged")
             return 1
         segs = [s for s in program.segments(True, full) if s.kind in ("stand", "move", "stop")]
@@ -102,6 +105,13 @@ def main() -> int:
                 d.mark("no_grasp_server", action=GRASP_ACTION)
             else:
                 goals = np.load(goals_file)
+                walk = Twist()
+
+                def keep_walking():
+                    """The goal's velocity command, again and again while the driver waits for its result."""
+                    if walk.linear.x or walk.linear.y or walk.angular.z:
+                        cmd_pub.publish(walk)
+                d.node.create_timer(PUBLISH_DT, keep_walking)
                 for g, (poses, timeout) in enumerate(zip(goals["poses"], goals["timeout"])):
                     goal = GraspFrameTarget.Goal()
                     for side, row in zip(("left", "right"), poses):
@@ -114,9 +124,11 @@ def main() -> int:
                         o = target.pose.orientation
                         o.w, o.x, o.y, o.z = (float(v) for v in row[3:7])
                         setattr(goal, side, target)
-                    goal.plan = bool(goals["plan"][g])
                     goal.timeout.sec = int(timeout)
                     goal.timeout.nanosec = int(round((float(timeout) % 1.0) * 1e9))
+                    walk.linear.x, walk.linear.y, walk.angular.z = (float(v) for v in goals["cmd"][g])
+                    if goals["cmd"][g].any():
+                        d.spin_for(WALK_FIRST_S)
                     sent = d._sim()
                     d.mark("arm_goal", index=g, skill_goal=str(goals["name"][g]), timeout=float(timeout),
                            kind=str(goals["kind"][g]))
@@ -133,8 +145,12 @@ def main() -> int:
                             else (-1, "no result")
                     results.append([g, sent, d._sim(), outcome])
                     d.mark("arm_goal_result", index=g, outcome=outcome, message=message[:200])
+                    if goals["cmd"][g].any():
+                        walk.linear.x = walk.linear.y = walk.angular.z = 0.0
+                        cmd_pub.publish(walk)
             d.mark("arms_end")
-            d.spin_for(2.0)
+            d.spin_for(STAND_AFTER_S)   # after the last goal, 'prep': does the robot stay where it is once the arms have a goal?
+            d.mark("stood_after_arms")
         d.spin_for(stack_test.SETTLE_S)
         return 0
     finally:
