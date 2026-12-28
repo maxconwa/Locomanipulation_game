@@ -10,6 +10,12 @@ golem:                       # evals/deploy/golem: the export under GOLEM's whol
   fall_tilt_rad: 1.0         # a fall: the pelvis tilted past this, or below fall_height_m, after the band's release
   fall_height_m: 0.55
   max_lowcmd_writers: 1      # only golem_safety writes /lowcmd
+  # the whole-body controller's control ticks, in both simulator parts, judged apart for: no arm goal yet, a goal held, a goal
+  # searched, walking (record_plans/sitecustomize.py). The policy was trained at 100 Hz: a tick over 10 ms is a late command.
+  # Set on 2026-12-27 by the Orchestrator, after 8e0f7467 fell with ticks of 25 ms and before its successor existed
+  tick_over_ms: 10.0
+  max_tick_over_share: 0.01  # of each state's ticks
+  max_tick_ms: 50.0          # no single tick longer
   arm_reach_m: 0.05          # arm goals (an export that takes them: GOLEM's real skill goals through
                              # /grasp_frame_target, golem/run.sh): REACHED, or both grasp frames within this over
                              # the goal's last 0.5 s of feedback

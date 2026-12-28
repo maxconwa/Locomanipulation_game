@@ -148,6 +148,12 @@ def stack_checks(out_dir: str, g: dict, events: list, info: dict, check) -> tupl
     silent = quiet_legs(out_dir, events)
     check("the legs' commands never stopped", not silent, f"{len(silent)} time(s) (golem_safety's input_quiet), first at wall {silent[0]:.2f}"
           if silent else "no input_quiet for the lower body")
+    times = tick_times(out_dir, g)
+    if times is not None:
+        late = [n for n, v in times.items() if v["over_share"] > g["max_tick_over_share"] or v["max_ms"] > g["max_tick_ms"]]
+        check("control ticks in time", bool(times) and not late, "; ".join(
+            f"{n}: {v['ticks']} ticks, median {v['median_ms']:.1f} ms, {100 * v['over_share']:.1f} % over {g['tick_over_ms']:g} ms, longest {v['max_ms']:.0f}"
+            for n, v in times.items()) or "none was recorded")
     writers = info.get("lowcmd_writers") or []
     most = max((len(w[2]) for w in writers), default=0)
     check("one /lowcmd writer", 0 < most <= g["max_lowcmd_writers"],
@@ -173,6 +179,23 @@ def quiet_legs(out_dir: str, events: list) -> list:
     times = [float(re.search(r"\[(\d+\.\d+)\]", line).group(1)) for line in open(log, errors="replace")
              if '"input_quiet"' in line and "lowcmd_lower_in" in line]
     return [w for w in times if wall["band_released"] <= w <= wall.get("end", math.inf)]
+
+
+def tick_times(out_dir: str, g: dict) -> dict | None:
+    """{what went on: {ticks, median_ms, over_share, max_ms}} of the control ticks that ran the policy; None for a run from before they
+    were recorded, {} when none were though they should have been."""
+    from evals.deploy.golem.record_plans.sitecustomize import TICK_STATES
+    about, path = (os.path.join(out_dir, n) for n in ("lmg_evals.yaml", "ticks.npy"))
+    if not os.path.isfile(about) or "\nticks: recorded" not in open(about).read():
+        return None
+    rows = np.load(path) if os.path.isfile(path) else np.zeros((0, 3))
+    rows = rows[rows[:, 0] > 0.0]
+    out = {}
+    for k, name in enumerate(TICK_STATES):
+        ms = 1e3 * rows[rows[:, 2] == k, 1]
+        if len(ms):
+            out[name] = {"ticks": len(ms), "median_ms": float(np.median(ms)), "over_share": float((ms > g["tick_over_ms"]).mean()), "max_ms": float(ms.max())}
+    return out
 
 
 def score(out_dir: str, gate: dict) -> dict:

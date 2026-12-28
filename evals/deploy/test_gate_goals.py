@@ -1,5 +1,8 @@
 """The gate's arm goals (evals/deploy/golem/goals.py) and how score.py judges the unsafe ones. python -m evals.deploy.test_gate_goals"""
 import json
+import os
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -47,6 +50,48 @@ def test_silent_legs_are_found_between_release_and_end():
     with tempfile.TemporaryDirectory() as t:
         Path(t, "launch.log").write_text("".join(line.format(w, b) for w, b in (("99.0", "lower"), ("150.5", "lower"), ("151.0", "upper"), ("201.0", "lower"))))
         assert score.quiet_legs(t, events) == [150.5]
+
+
+def test_late_ticks_fail_in_their_own_state():
+    g = {"tick_over_ms": 10.0, "max_tick_over_share": 0.01, "max_tick_ms": 50.0}
+    with tempfile.TemporaryDirectory() as t:
+        assert score.tick_times(t, g) is None   # a run from before
+        Path(t, "lmg_evals.yaml").write_text("part: program\nticks: recorded\n")
+        assert score.tick_times(t, g) == {}
+        rows = np.zeros((1000, 3))
+        rows[:500] = [[1.0, 0.005, 0]] * 498 + [[1.0, 0.012, 0]] * 2
+        rows[500:600] = [1.0, 0.025, 1]
+        np.save(Path(t, "ticks.npy"), rows)
+        got = score.tick_times(t, g)
+        assert set(got) == {"fresh", "goal held"} and got["fresh"]["ticks"] == 500 and got["fresh"]["over_share"] == 0.004
+        assert got["goal held"]["over_share"] == 1.0 and abs(got["goal held"]["max_ms"] - 25.0) < 1e-9
+
+
+def test_the_nodes_ticks_are_timed():
+    """A stand-in for golem_control's node module: only the ticks that ran a step are kept, with what went on."""
+    with tempfile.TemporaryDirectory() as t:
+        pkg = Path(t, "golem_control", "ros")
+        pkg.mkdir(parents=True)
+        Path(t, "golem_control", "__init__.py").write_text("")
+        (pkg / "__init__.py").write_text("")
+        (pkg / "whole_body_node.py").write_text("""import time
+import numpy as np
+class C:
+    _step_count, _cmd_raw, goal_arm, searching = 0, np.zeros(3), np.zeros(2, bool), False
+class WholeBodyControlNode:
+    def __init__(self): self._ctrl, self.engaged = C(), False
+    def _on_tick(self):
+        time.sleep(0.002)
+        if self.engaged: self._ctrl._step_count += 1
+""")
+        code = """from golem_control.ros.whole_body_node import WholeBodyControlNode
+n = WholeBodyControlNode(); n._on_tick(); n.engaged = True; n._on_tick()
+n._ctrl.goal_arm[0] = True; n._on_tick(); n._ctrl.searching = True; n._on_tick(); n._ctrl._cmd_raw[0] = 0.3; n._on_tick()"""
+        env = {**os.environ, "PYTHONPATH": f"{Path(score.__file__).parent / 'record_plans'}:{t}", "GATE_TICKS": f"{t}/ticks.npy"}
+        subprocess.run([sys.executable, "-c", code], env=env, check=True)
+        rows = np.load(f"{t}/ticks.npy")
+        rows = rows[rows[:, 0] > 0]
+        assert rows[:, 2].tolist() == [0, 1, 2, 3] and (rows[:, 1] > 0.0019).all()
 
 
 def test_looks_are_poses_main_would_send():

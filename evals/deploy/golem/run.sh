@@ -34,9 +34,10 @@ case "$PART" in
     program) DRIVE=drive.py SCORE=score LAUNCH_ARGS= LAUNCH_ENV= ;;
     # the planner hears one cloud, planned.py's (planner_obstacles: a GOLEM from before #227), and its answers are kept
     planned) DRIVE=planned.py SCORE=planned_score LAUNCH_ARGS="obstacles:=/gate/obstacles=0.0 planner_obstacles:=/gate/obstacles=0.0"
-             LAUNCH_ENV='GATE_PLANS=/out/plans.jsonl PYTHONPATH=/home/code/lmg_evals/evals/deploy/golem/record_plans:$PYTHONPATH' ;;
+             LAUNCH_ENV='GATE_PLANS=/out/plans.jsonl' ;;
     *) echo "[lmg_evals] PART is program or planned, not '$PART'" >&2; exit 2 ;;
 esac
+LAUNCH_ENV="GATE_TICKS=/out/ticks.npy $LAUNCH_ENV PYTHONPATH=/home/code/lmg_evals/evals/deploy/golem/record_plans:\$PYTHONPATH"
 CONTROLLER=${CONTROLLER:-golem_control}
 case "$CONTROLLER" in
     lmg_deploy) POLICY=lmg_deploy/policies/h12 LAUNCH="golem_bringup lmg_sim.launch.py" ;;
@@ -107,6 +108,7 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
     echo "part: $PART"
     echo "controller: $CONTROLLER"
     echo "arm_guard: $ARM_GUARD"
+    echo "ticks: recorded"
     echo "imu_calibration_file: ${IMU_CALIBRATION_FILE:-the one in GOLEM}"
     echo "sim_args: $LMG_SIM_ARGS"
 } > "$OUT/lmg_evals.yaml"
