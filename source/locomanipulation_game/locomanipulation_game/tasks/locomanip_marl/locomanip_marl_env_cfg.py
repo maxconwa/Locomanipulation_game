@@ -947,8 +947,8 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     engine: str = "physx"
     """The physics engine, for the record and lab/engines.py's block: scripts/skrl/launch.py writes it from --engine. 2.3: always PhysX."""
     one_friction: bool = True
-    """Each robot has one friction, static = dynamic, on all its shapes, drawn from events.physics_material's static range; False: two draws per
-    shape, as until 2026-12-27 (MJWarp and Steel then hold the static one alone)."""
+    """Each shape, so each foot, has one friction, static = dynamic: its draw from events.physics_material's static range; False: PhysX also takes
+    the dynamic draw, as until 2026-12-27 (MJWarp and Steel hold the static one alone either way)."""
     action_delay_range: tuple[int, int] | None = (1, 3)
     """ACTION_DELAY_RANGE_MS in physics steps (sync_physics_rate writes it for sim.dt): the steps each env's joint targets reach the robot late, drawn at each reset; None: on time."""
     action_delay_warm_start_range: tuple[int, int] | None = (0, 0)
@@ -982,8 +982,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     # "full": every link collides (assets/h1_2_colliders.py), for all training (Max, 2026-12-22). "old": the USD's own
     # colliders; a run from before then is rebuilt with them (run_files.run_colliders)
     colliders: str = "full"
-    feet: str = "bars"
-    """The feet's collision shape, the same in every engine (lab/usd.py): "bars", "box", or "mesh", the USD's, as until 2026-12-27."""
+    feet: str = "block"
+    """The feet's collision shape, the same in every engine (lab/usd.py): "block", a flat one of the sole's outline, or "mesh", the USD's, as
+    until 2026-12-27."""
     zero_cmd_eps: float = 0.03
     """The stand/walk gate: a command whose norm over (vx, vy, wz) is under this counts as standing (gait phase 0,
     both feet down)."""
@@ -1005,8 +1006,6 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
         robot = self.scene.robot
         robot.spawn.colliders, robot.spawn.feet = self.colliders, self.feet
         self.events.one_friction = EventTerm(func=one_friction, mode="startup") if self.one_friction else None
-        if self.feet != "mesh" and not self.one_friction:
-            raise ValueError(f"feet {self.feet!r} have several shapes: without one_friction each would draw its own")
         if self.one_joint_speed and not self.joint_vel_from_motion:
             raise ValueError("one_joint_speed is the encoders' speed: it needs joint_vel_from_motion")
         if self.hip_roll_drive.enabled:

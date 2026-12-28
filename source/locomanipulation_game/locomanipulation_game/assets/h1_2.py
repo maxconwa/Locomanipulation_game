@@ -15,7 +15,7 @@ from isaaclab.assets import ArticulationCfg
 from isaaclab.utils import configclass
 
 from locomanipulation_game.lab import motors
-from locomanipulation_game.lab.usd import FEET, marks_on_meshes, mass_on_frames, simple_feet
+from locomanipulation_game.lab.usd import FEET, block_feet, marks_on_meshes, mass_on_frames
 
 from .h1_2_colliders import COLLIDER_SETS, add_colliders
 from .h1_2_dynamics import load_armatures
@@ -94,8 +94,8 @@ def spawn_h1_2(prim_path, cfg, translation=None, orientation=None, **kwargs):
         marks_on_meshes(prim)
     if motors.NEW:
         mass_on_frames(prim)
-    if cfg.feet != "mesh":
-        simple_feet(prim, cfg.feet)
+    if cfg.feet == "block":
+        block_feet(prim)
     return prim
 
 
@@ -104,7 +104,7 @@ class H12UsdFileCfg(sim_utils.UsdFileCfg):
     func: Callable = spawn_h1_2
     # set by the env cfg's colliders (LocoManipMarlEnvCfg.sync_derived)
     colliders: str = "full"
-    # the feet's shape (usd.simple_feet), set by the env cfg's feet; "mesh": the USD's
+    # the feet's shape (usd.FEET), set by the env cfg's feet; "mesh": the USD's
     feet: str = "mesh"
 
 

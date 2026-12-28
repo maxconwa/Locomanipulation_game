@@ -51,48 +51,33 @@ def mass_on_frames(root) -> list:
 # The foot collider's lowest corners and its toe, ankle_roll frame (as locomanipulation_mjx/model.py's SOLE)
 SOLE = [(0.1316, 0.038, -0.045), (0.1316, -0.038, -0.045), (-0.0759, 0.038, -0.045), (-0.0759, -0.038, -0.045),
         (0.1708, 0.022, -0.0443), (0.1708, -0.022, -0.0443)]
-BAR = 0.01  # m, the bars' radius
-FEET = ("mesh", "bars", "box", "long_box")
+# The mesh's outline 1 mm above its lowest point: heel to ball at the full width, then the toe narrows
+OUTLINE = [(-0.0835, 0.0405), (0.1316, 0.0405), (0.1715, 0.022), (0.1715, -0.022), (0.1316, -0.0405), (-0.0835, -0.0405)]
+FEET = ("mesh", "block")
 
 
-def simple_feet(root, shape: str) -> int:
-    """In place of each foot's mesh, for the ground and for the other links. "bars": two round bars along each edge of the sole, heel to ball
-    and ball to toe, through SOLE's points. "box": one box around the sole up to the ball. MJWarp and Steel carry the mesh on 1 to 4 points,
-    and its edges catch on the ground's inner edges; PhysX doesn't stand on small balls. Returns how many shapes were added."""
+def block_feet(root):
+    """A flat block of the sole's outline, 3 cm high, in place of each foot's mesh, for the ground and for the other links. One shape per foot,
+    so that each foot has one friction. On the mesh PhysX stands on 3 of SOLE's 6 points and 1.6 mm deep, MJWarp and Steel on 1 to 4 points;
+    on the block all three stand on nearly all six."""
     from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
-    stage, added, off = root.GetStage(), 0, 0
-    for p in list(Usd.PrimRange(root)):
-        if not (p.GetName().endswith("ankle_roll_link") and p.HasAPI(UsdPhysics.RigidBodyAPI)):
-            continue
-        for q in Usd.PrimRange(p):
-            if q.HasAPI(UsdPhysics.CollisionAPI):
-                UsdPhysics.CollisionAPI(q).GetCollisionEnabledAttr().Set(False)
-                off += 1
-        made = []
-        if shape in ("box", "long_box"):
-            (x1, y, z), x0 = SOLE[0], SOLE[2][0]
-            x1 = x1 if shape == "box" else SOLE[4][0]
-            box = UsdGeom.Cube.Define(stage, p.GetPath().AppendChild("sole_box"))
-            box.CreateSizeAttr(1.0)
-            box.AddTranslateOp().Set(Gf.Vec3d((x0 + x1) / 2, 0.0, z + 0.015))
-            box.AddScaleOp().Set(Gf.Vec3f(x1 - x0, 2 * y, 0.03))
-            made.append(box)
-        else:
-            up = Gf.Vec3d(0, 0, BAR)
-            for i, (a, b) in enumerate(((2, 0), (3, 1), (0, 4), (1, 5))):
-                a, b = Gf.Vec3d(*SOLE[a]) + up, Gf.Vec3d(*SOLE[b]) + up
-                bar = UsdGeom.Capsule.Define(stage, p.GetPath().AppendChild(f"sole_{i}"))
-                bar.CreateAxisAttr("X")
-                bar.CreateRadiusAttr(BAR)
-                bar.CreateHeightAttr((b - a).GetLength())
-                bar.AddTranslateOp().Set((a + b) / 2)
-                bar.AddOrientOp().Set(Gf.Quatf(Gf.Rotation(Gf.Vec3d(1, 0, 0), b - a).GetQuat()))
-                made.append(bar)
-        for x in made:
-            x.CreatePurposeAttr(UsdGeom.Tokens.guide)
-            UsdPhysics.CollisionAPI.Apply(x.GetPrim())
-        added += len(made)
-    if off != 2 or not added:
-        raise RuntimeError(f"{root.GetPath()}: {off} foot meshes, {added} new shapes")
-    return added
+    stage, n, z = root.GetStage(), len(OUTLINE), SOLE[0][2]
+    points = [Gf.Vec3f(x, y, h) for h in (z, z + 0.03) for x, y in OUTLINE]
+    sides = [i for k in range(n) for i in (k, n + k, n + (k + 1) % n, (k + 1) % n)]
+    feet = [p for p in Usd.PrimRange(root) if p.GetName().endswith("ankle_roll_link") and p.HasAPI(UsdPhysics.RigidBodyAPI)]
+    for p in feet:
+        meshes = [q for q in Usd.PrimRange(p) if q.HasAPI(UsdPhysics.CollisionAPI)]
+        if len(meshes) != 1:
+            raise RuntimeError(f"{p.GetPath()}: {len(meshes)} collision shapes, not the foot's one mesh")
+        UsdPhysics.CollisionAPI(meshes[0]).GetCollisionEnabledAttr().Set(False)
+        block = UsdGeom.Mesh.Define(stage, p.GetPath().AppendChild("sole_block"))
+        block.CreatePointsAttr(points)
+        block.CreateFaceVertexIndicesAttr(list(range(n)) + list(range(2 * n - 1, n - 1, -1)) + sides)
+        block.CreateFaceVertexCountsAttr([n, n] + [4] * n)
+        block.CreateSubdivisionSchemeAttr("none")
+        block.CreatePurposeAttr(UsdGeom.Tokens.guide)
+        UsdPhysics.CollisionAPI.Apply(block.GetPrim())
+        UsdPhysics.MeshCollisionAPI.Apply(block.GetPrim()).CreateApproximationAttr().Set("convexHull")
+    if len(feet) != 2:
+        raise RuntimeError(f"{root.GetPath()}: {len(feet)} feet")

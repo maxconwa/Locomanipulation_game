@@ -8,7 +8,8 @@ something else, if a shape of the USD is missing in Newton, or if a sliding foot
 
 The limits are from 26 Dec 2026's feet (2.3's and PhysX's mesh, six points under it in MJWarp and Steel):
 points of a sole 3.2 | 2.9 | 5.7 | 5.7; lowest point, mm -1.6 | -1.8 | -0.4 | 0.0;
-friction at a drawn 0.5: 0.50 | 0.54 | 0.54 | 0.56. Steel brakes a fast-sliding foot too hard on
+friction at a drawn 0.5: 0.50 | 0.54 | 0.54 | 0.56. On the block feet of 27 Dec, PhysX | MJWarp | Steel: 5.7 in all three;
+0.0 | -0.4 | -0.1; 0.50 | 0.51 | 0.58. Steel brakes a fast-sliding foot too hard on
 a height field, not on a plane: a known fault (0.56 to 0.60), which isn't a pass and fails if it gets worse.
 How the hands touch things isn't checked, only that no shape is missing."""
 import argparse

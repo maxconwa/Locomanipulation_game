@@ -1,8 +1,8 @@
 """The robot's drawn properties, written to and read back from the running simulation, with 2.3's meaning under both versions.
 
 Newton (MJWarp, Steel) knows one friction per shape and per joint, PhysX two (static, dynamic). For a joint our recipe writes
-the same value twice, so nothing is lost; for a shape Newton gets the static one, as our MuJoCo version (locomanipulation_mjx/randomize.py). one_friction (the env cfg's default)
-gives every engine the same single value. shape_friction gives back what the engine holds, twice in Newton."""
+the same value twice, so nothing is lost; for a shape Newton gets the static one, as our MuJoCo version (locomanipulation_mjx/randomize.py). one_friction (the env cfg's default) gives PhysX
+that single value too. shape_friction gives back what the engine holds, twice in Newton."""
 import torch
 
 from .view import is_new
@@ -75,8 +75,8 @@ def write_shape_friction(asset, friction, env_ids=None):
 
 
 def one_friction(env, env_ids):
-    """Startup event after physics_material's draw: a robot has ONE friction, static and dynamic, on every shape: the drawn static one of
-    its first shape."""
+    """Startup event after physics_material's draw: a shape has ONE friction, static and dynamic: the drawn static one. Every shape keeps
+    its own draw, so the two feet (one shape each) differ: with one draw per robot both are slippery many times as often."""
     robot = env.scene["robot"]
     drawn = shape_friction(robot)
-    write_shape_friction(robot, drawn[:, :1, :1].expand_as(drawn).clone())
+    write_shape_friction(robot, drawn[..., :1].expand_as(drawn).clone())
