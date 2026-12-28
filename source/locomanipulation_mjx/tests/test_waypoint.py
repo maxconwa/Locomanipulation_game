@@ -340,6 +340,153 @@ def test_after_two_seconds_the_move_is_over_unless_it_is_pushed_far():
     assert np.percentile(off, 95) < 0.08 and o["restart"].any(0).mean() > 0.95 and not o["reopened"].any()
 
 
+# ------------------------------------------------------------ steps at the table: --step_targets, --long_stands, --standing_costs, --tilt, --arms_off, --ramps_over
+
+BEST = REPO / "logs/skrl/locomanip_marl/PPO-2026-12-21_0347_PaperV3_100Hz"
+TABLE = dict(wide=0.5, hand_goals=(0.2, 0.2), plain_speeds=0.3, steps=0.5, long_stands=0.5, standing_costs=(2.0, 2.0), tilt=1.25, arms_off=True)
+
+
+def test_the_new_options_are_off_by_default_and_change_only_their_own():
+    off = waypoint.apply(config.load(100), steps=0.0, long_stands=0.0, standing_costs=(0.0, 0.0), tilt=0.0, arms_off=False, late=None)
+    assert off == CFG and "stands" not in CFG["target"] and not {"pelvis_turning_standing", "foot_lifted_standing"} & set(CFG["rewards"]["legs"])
+    assert config.load(100) == BASE
+
+    def changed(a, b, at=""):
+        if isinstance(a, dict) and isinstance(b, dict):
+            return {p for k in {**a, **b} for p in changed(a.get(k), b.get(k), f"{at}/{k}")}
+        return set() if a == b else {at}
+    new = lambda **k: changed(CFG, waypoint.apply(config.load(100), **k))  # noqa: E731
+    assert new(steps=0.5) == {"/target/shares", "/target/short_m", "/target/long_m"} and new(long_stands=0.5) == {"/target/stands"}
+    assert new(standing_costs=(2.0, 0.0)) == {"/rewards/legs/pelvis_turning_standing"} and new(standing_costs=(0.0, 2.0)) == {"/rewards/legs/foot_lifted_standing"}
+    assert new(tilt=1.25) == {"/lowstate_imu/quat_bias_deg/pitch"} and new(tilt=0.5) == set() and new(late=3.0) == {"/target/costs/late"}
+    assert new(arms_off=True) == {"/actions/arm_pos/residual_integrate_gain"}
+    with pytest.raises(ValueError):
+        waypoint.apply(config.load(100), steps=0.96)
+
+
+def test_half_of_the_targets_are_steps_all_round_and_half_are_held_long():
+    cfg = waypoint.apply(config.load(100), steps=0.5, long_stands=0.5)
+    shares = cfg["target"]["shares"]
+    old = CFG["target"]["shares"]
+    assert sum(shares) == pytest.approx(1.0) and shares[1] == 0.5 and shares[0] == old[0]
+    np.testing.assert_allclose(np.array(shares[2:]) / shares[2], np.array(old[2:]) / old[2])
+    a, b = (target.TargetCommand(c, DT).draw(jax.random.PRNGKey(1), 20000, None) for c in (CFG, cfg))
+    step = np.asarray(b["rel"][:, target.SHORT])
+    size, bearing = np.linalg.norm(step[:, :2], axis=1), np.degrees(np.arctan2(step[:, 1], step[:, 0]))
+    assert 0.05 <= size.min() < 0.051 and 0.34 < size.max() <= 0.35 + 1e-6 and 0.35 <= np.linalg.norm(b["rel"][:, target.LONG, :2], axis=1).min()
+    exact = [(np.abs((bearing - d + 180) % 360 - 180) < 0.01).mean() for d in range(0, 360, 45)]
+    print("share of the steps in each of the eight directions:", np.round(exact, 3))
+    assert min(exact) > 0.05 and max(exact) < 0.075  # half of them, evenly; the rest anywhere
+    hold, before = np.asarray(b["hold"]), np.asarray(a["hold"])
+    long = hold > 6.0
+    assert long.mean() == pytest.approx(0.5, abs=0.02) and hold.max() <= 20.0 and np.median(hold[long]) == pytest.approx(13.0, abs=0.4)
+    np.testing.assert_array_equal(hold[~long], before[~long])
+    same = {k: v for k, v in b.items() if k not in ("rel", "hold")}
+    assert all(np.array_equal(x, y) for x, y in zip(jax.tree.leaves({k: a[k] for k in same}), jax.tree.leaves(same)))
+
+
+def test_with_all_of_it_the_shares_of_the_time_are_as_asked():
+    cfg = waypoint.apply(config.load(100), **TABLE)["target"]
+    c, o = walk(9000, n=384, change={k: cfg[k] for k in ("shares", "short_m", "long_m", "stands", "plain")})
+    P, S = o["plain"], o["stand"]
+    ended, missed = o["ended"].sum(), o["missed"].sum()
+    given = (o["age"][1:] < o["age"][:-1]) | (o["kind"][1:] != o["kind"][:-1])
+    run = np.zeros(S.shape[1])
+    longest = 0.0
+    for t in range(len(S)):
+        run = np.where(S[t] & ~P[t], run + DT, 0.0)
+        longest = max(longest, run.max())
+    print(f"plain {100 * P[3000:].mean():.1f} % of the time, standing at a target {100 * (S & ~P)[3000:].mean():.1f} %, longest {longest:.1f} s, {ended} ended, {missed} missed, {given.sum()} new ones")
+    assert 0.24 < P[3000:].mean() < 0.37 and 18.0 < longest < 45.0 and missed / (ended + missed) < 0.02 and (S & ~P)[3000:].mean() > 0.35
+
+
+def pay(name, params, command, rate=0.0, feet=(300.0, 300.0), steps=300):
+    """A leg term at each step. command, rate: numbers or f(step); feet: N, left and right, or f(step)."""
+    f, L = rewards.TERMS[name], NS(window=70, step_dt=DT, zero_cmd_eps=BASE["zero_cmd_eps"])
+    m = jax.tree.map(lambda v: jp.asarray(v)[None].astype(jp.float32), rewards.MEMORY[name](L, params))
+    at, out = lambda v, t: v(t) if callable(v) else v, []  # noqa: E731
+    for t in range(steps):
+        s = NS(command=jp.array([[at(command, t), 0.0, 0.0]]), root_omega_b=jp.array([[0.0, 0.0, at(rate, t)]]), foot_force=jp.array([[[[0.0, 0.0, x] for x in at(feet, t)]]]))
+        v, m = f(s, L, m, **params)
+        out.append(float(v[0]))
+    return np.array(out)
+
+
+def test_turning_costs_only_a_robot_that_stands():
+    p, name = waypoint.STANDING["turn"], "pelvis_turning_standing"
+    grace = int(round(p["after"] / DT))
+    assert p["after"] >= BASE["gait_period"]  # then the mean holds nothing from before
+    still, slow, fast, walks = pay(name, p, 0.0), pay(name, p, 0.0, 0.02), pay(name, p, 0.0, -0.2), pay(name, p, 0.2, 0.5)
+    assert not still.any() and not walks.any() and not fast[:grace - 1].any() and fast[grace + 1:].min() > 0.99 and 0.1 < slow[-1] < 0.2
+    sways = pay(name, p, 0.0, lambda t: 0.3 * math.sin(2 * math.pi * t / 35))  # to and fro twice a cycle
+    assert sways.max() < 0.02
+    again = pay(name, p, lambda t: 0.2 if 150 <= t < 160 else 0.0, 0.2)  # a correction: the grace starts afresh
+    assert again[149] > 0.99 and not again[150:160 + grace - 1].any() and again[-1] > 0.99
+
+
+def test_a_lifted_foot_costs_only_a_robot_that_stands():
+    p, name = waypoint.STANDING["lift"], "foot_lifted_standing"
+    grace = int(round(p["after"] / DT))
+    one = pay(name, p, 0.0, feet=(0.0, 600.0))
+    assert not pay(name, p, 0.0).any() and not pay(name, p, 0.2, feet=(0.0, 600.0)).any() and not one[:grace - 1].any() and (one[grace + 1:] == 1.0).all()
+    assert (pay(name, p, 0.0, feet=(600.0, 4.0))[grace + 1:] == 1.0).all() and not pay(name, p, 0.0, feet=(600.0, 6.0)).any()
+
+
+def test_arriving_still_pays_with_the_costs():
+    """The rates of agent_79152 (COSTS). --measure prints the same for the policy the run starts from."""
+    rate, late = dict(walking=9.69, standing=13.32, late=10.35), waypoint.COSTS["late"]
+    a = {(w, h): waypoint.ahead(**rate, cost=late, hold=h, way=w) for w in (2, 12) for h in (4, 13, 20)}
+    print({k: round(v, 2) for k, v in a.items()})
+    assert a[2, 4] == pytest.approx(1.0, abs=0.05) and a[12, 4] == pytest.approx(1.0, abs=0.1) and min(a.values()) > 0.3
+    assert 0.0 < waypoint.ahead(**rate, cost=0.0, hold=4, way=12) < 0.15
+    worst = rate["standing"] - sum(TABLE["standing_costs"])  # turning and stepping all the time while it stands
+    assert worst > rate["late"] - late
+
+
+def test_a_start_without_a_clock_needs_the_word_that_its_ramps_are_over():
+    c = waypoint.clock_of({"enabled": True}, ramps_over=True)
+    assert c["enabled"] and c["step"] == 0 and c["enabled_at"] <= -10**6
+    for old, over in (({"enabled": True}, False), ({"enabled": False}, True), ({"step": 9, "enabled": True, "enabled_at": 3, "streak": 0}, True)):
+        with pytest.raises(ValueError):
+            waypoint.clock_of(old, over)
+
+
+def test_measured_scalers_replace_the_built_in_ones():
+    r = np.random.default_rng(0)
+    x, y = r.normal(0.5, 2.0, (5000, 8)), r.normal(0.5, 2.0, (5000, 12))
+    new = json.loads(json.dumps(waypoint.measured({"legs": np.stack([x.mean(0), (x**2).mean(0)]), "critic": np.stack([y.mean(0), (y**2).mean(0)])}, "a test")))
+    s = waypoint.scalers(CFG, new)
+    signs = np.array(target.MIRROR)
+    assert s["legs"]["mean"].shape == (8,) and s["critic"]["mean"].shape == (12,) and new["measured_with"] == "a test"
+    assert (s["legs"]["mean"][signs < 0] == 0).all() and s["critic"]["mean"][11] == 0 and s["critic"]["mean"][8] != 0
+    np.testing.assert_allclose(s["legs"]["mean"][signs > 0], x.mean(0)[signs > 0])
+    np.testing.assert_allclose(s["legs"]["var"], np.where(signs < 0, (x**2).mean(0), x.var(0)))
+    bare = waypoint.scalers(waypoint.apply(config.load(100), carry=False), new)  # without the hidden force the critic has two inputs less
+    assert bare["critic"]["mean"].shape == (10,)
+    with pytest.raises(ValueError):
+        waypoint.scalers(CFG, {**new, "legs": {"mean": [0.0] * 7, "std": [1.0] * 7}})
+
+
+@pytest.mark.skipif(not (BEST / "checkpoints/agent_124800.pt").exists(), reason="BEST is not here")
+def test_it_starts_as_exactly_best():
+    """BEST comes from Isaac: no clock, no Adam state. Whatever the new inputs say, the widened policy and critics do what BEST does."""
+    n, cfg = 32, waypoint.apply(config.load(100), **TABLE)
+    nets = torch.load(BEST / "checkpoints/agent_124800.pt", map_location="cpu", weights_only=False)
+    state = torch.load(BEST / "curriculum/state_124800.pt", map_location="cpu", weights_only=False)["env_state"]
+    assert "clock" not in state and state["arm_goals_enabled"]
+    old, new = ppo.Learner(BASE, OLD, ACTIONS, n), ppo.Learner(cfg, NEW, ACTIONS, n)
+    a = ppo.from_torch(old.init(jax.random.PRNGKey(0)), nets)
+    b = waypoint.begin(ppo.widen(ppo.from_torch(new.init(jax.random.PRNGKey(0)), nets), NEW, waypoint.scalers(cfg)), cfg)
+    rng, ma, mb, worst = np.random.default_rng(0), old.memory(), new.memory(), 0.0
+    for t in range(40):
+        obs = {g: rng.normal(np.asarray(a[k][s]["mean"]), 1.5 * np.sqrt(np.asarray(a[k][s]["var"])), (n, OLD[g])).astype(np.float32) for g, k, s in (("legs", "legs", "obs"), ("arms", "arms", "obs"), ("critic", "legs", "state"))}
+        more = {**obs, "legs": np.c_[obs["legs"], rng.normal(0, 2, (n, 8))].astype(np.float32), "critic": np.c_[obs["critic"], rng.normal(0, 2, (n, 12))].astype(np.float32)}
+        (x, ma), (y, mb) = old.act(a, obs, ma), new.act(b, more, mb)
+        worst = max(worst, float(jp.abs(x["mean"] - y["mean"]).max()), *(float(jp.abs(x["value"][g] - y["value"][g]).max()) for g in ppo.AGENTS))
+    print(f"largest difference of a mean or a value over 40 steps: {worst:.2e}")
+    assert worst < 2e-5 and float(jp.exp(new.log_std(b["legs"]["params"]["policy"])).max()) <= 0.3 + 1e-6
+
+
 # ------------------------------------------------------------ stopping by itself
 
 def test_the_early_stop():
@@ -416,3 +563,36 @@ def test_the_costs_and_the_force_in_the_env():
     along = ((v1 - v0) * np.stack([np.cos(yaw), np.sin(yaw)], 1)).sum(1)
     print("pelvis's speed after .05 s of 10 % of the weight, m/s:", along.round(3))
     assert (along[yes] > 0.02).all() and np.abs(along[~yes]).max() < 1e-3
+
+
+def test_all_of_it_in_the_env():
+    """The arms' correction stays 0, the pitch error is as wide as asked, the two costs are charged to a robot that stands, and nothing breaks."""
+    if not os.environ.get("LMG_GOAL_POOL"):
+        pytest.skip("LMG_GOAL_POOL: a run's arm_goal_pool.pt")
+    from locomanipulation_mjx.env import Env
+    jax.clear_caches()  # the compiled env of the test before: two of them need over 6 GB
+    n, cfg = 8, waypoint.apply(config.load(100), **TABLE)
+    env = Env(torch.load(os.environ["LMG_GOAL_POOL"], map_location="cpu", weights_only=False), n, cfg=cfg, slots=8, inner=4, soles="points", speed_cap=True, grippers="isaac", friction="stickslip")
+    S, out = env.init(jax.random.PRNGKey(0), clock=waypoint.clock_of({"enabled": True}, ramps_over=True))
+    assert {k: v.shape[1] for k, v in out["obs"].items()} == NEW and float(env._ramps(S["warm"])[0]) == 1.0
+    q = env.imu.draw(jax.random.PRNGKey(5), 20000)["bias_quat"]
+    pitch = np.degrees(np.arcsin(np.clip(2 * np.asarray(q[:, 0] * q[:, 2] - q[:, 3] * q[:, 1]), -1, 1)))
+    assert 1.2 < pitch.max() < 1.27 and -1.27 < pitch.min() < -1.2
+    names = env.rewards["legs"].names
+    i = [names.index(k) for k in ("pelvis_turning_standing", "foot_lifted_standing")]
+    assert (np.array(env.rewards["legs"].weights)[i] == -2.0).all()
+    rng = np.random.default_rng(0)
+    for _ in range(4):
+        act = rng.normal(0, 0.3, (n, 27)).astype(np.float32)
+        S, out = env.step(S, act, act)
+        assert not np.asarray(S["env"]["arm"]["residual"]).any()
+        assert all(np.isfinite(np.asarray(v)).all() for v in (*out["obs"].values(), *out["reward"].values())) and not int(out["log"]["broken"])
+    stood = {**S["velocity"]["env"], **{k: jp.zeros_like(S["velocity"]["env"][k]) for k in ("command", "raw")}, "stand": jp.ones(n, bool)}
+    S["velocity"]["env"] = stood
+    for k in ("pelvis_turning_standing", "foot_lifted_standing"):
+        S["rewards"]["legs"][k]["stood"] = jp.full(n, 5.0)
+    S["data"] = S["data"].replace(qpos=S["data"].qpos.at[:, 2].add(0.3), qvel=S["data"].qvel.at[:, 5].set(3.0))  # in the air, turning
+    S, out = env.step(S, act, act)
+    terms = np.asarray(out["log"]["terms"]["legs"])[i]
+    print("turning and lifted feet, in the air:", terms.round(3))
+    assert terms[0] < 0.0 and terms[1] == pytest.approx(-2.0)

@@ -49,6 +49,9 @@ For the next one; the full account is in Git's history, `handover/HANDOVER.md` a
   targets (x, y, heading) from scratch. `--waypoint --start_from <run>/checkpoints/agent_<N>.pt`: the same, from a policy that already walks
   on velocity commands. `--short_moves 1|2|3`: short, accurate moves beside the velocity commands. `--target` and `--waypoint` drive the legs with
   main's `mdp/target_law.py`. Their first lines say what each changes; the test for them: "Walking to a target" in `evals/README.md`.
+  For steps at a table and standing while the hands work, more options beside `--waypoint`: `--step_targets`, `--long_stands`, `--standing_costs`, `--tilt`,
+  `--arms_off`. From a policy trained in Isaac: `--ramps_over --other_physics`; first a run with `--measure`, whose `params/new_inputs.json` goes into
+  `--scalers`, and whose README says whether arriving still pays more than being late (`--late_cost`).
 - `env.py`, `contacts.py`: the whole step, compiled over all envs; the contact forces. `bench/env_speed.py` times it.
   `tests/gpu_contacts.py` (run by hand, on the GPU) checks the forces against C MuJoCo's; the pelvis on the ground was
   checked once, with `handover/diagnostics/pelvis_on_floor.py` as of 966770c.

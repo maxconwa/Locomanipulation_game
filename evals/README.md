@@ -54,6 +54,8 @@ python -m evals.policy_tests.waypoints_isaac --checkpoint <run>/checkpoints/agen
 python -m evals.policy_tests.score_waypoints --out <base> BEST=best_m.npz,best_i.npz NEW=m.npz,i.npz
 ```
 
+`score_steps.py` judges a policy trained for steps at a table from that scorer's `<base>_robots.json`: steps of 5 to 35 cm, and standing while the arms move.
+
 ## Tasks
 
 The paper's three two-agent tasks, one observation layout (`source/.../tasks/locomanip_marl/`): `LocoManip-Marl-Paper-v0` (both agents, the

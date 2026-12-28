@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jp
 import numpy as np
 
-from .rewards import cycle_push, standing, term
+from .rewards import cycle_push, feet_fz, standing, term
 from .shared import task
 from .velocity import VelocityCommand, where, wrap, yaw_of
 from .velocity import ahead as moved_on
@@ -97,6 +97,27 @@ def target_closeness(s, L, command_name=None, pos_cap=0.6, yaw_cap=0.5, yaw_scal
 @term
 def pelvis_still_standing_exp(s, L, command_name, std):
     return jp.exp(-jp.square(s.root_vel_w[:, :2]).sum(1) / std**2) * standing(s, L)
+
+
+def _stood(s, L, m):
+    """s for which nothing has been asked of the robot without a break."""
+    return jp.where(standing(s, L), m["stood"] + L.step_dt, 0.0)
+
+
+@term(memory=lambda L, p: {"samples": np.zeros((L.window, 1)), "count": np.zeros(()), "stood": np.zeros(())})
+def pelvis_turning_standing(s, L, m, std, after):
+    """waypoint.py's: 0 for a robot that keeps its heading, towards 1 the faster it turns. The mean rate over a gait cycle: swaying to and fro is
+    free. Only after `after` s of standing, a cycle or more: the last correction at a target is a step and may turn."""
+    rate, ring = cycle_push(m, s.root_omega_b[:, 2:3])
+    stood = _stood(s, L, m)
+    return (1.0 - jp.exp(-jp.square(rate[:, 0] / std))) * (stood > after), {**ring, "stood": stood}
+
+
+@term(memory=lambda L, p: {"stood": np.zeros(())})
+def foot_lifted_standing(s, L, m, least, after):
+    """waypoint.py's: 1 while a foot carries less than `least` N, after `after` s of standing."""
+    stood = _stood(s, L, m)
+    return (feet_fz(s) < least).any(1) * (stood > after), {"stood": stood}
 
 
 # ---------------------------------------------------------------- the command
@@ -224,12 +245,17 @@ class TargetCommand(VelocityCommand):
             chance = jax.random.uniform(jax.random.fold_in(key, 81), (4, n))
             more["plain"] = {**super().draw(jax.random.fold_in(key, 80), n, walked), "starts": chance[0] < self.plain["share"], "leaves": chance[1] < self.plain["leaves"],
                              "comes": chance[2] < self.plain["comes"], "takes": chance[3] < self.plain["takes"], "at": new_at(key, n, self.plain["at"])}
+        hold = u(14, t["hold_s"])
+        if t.get("stands"):  # a share of the targets is held for much longer
+            pick, size = jax.random.uniform(jax.random.fold_in(key, 83), (2, n))
+            low, high = t["stands"]["hold_s"]
+            hold = jp.where(pick < t["stands"]["share"], low + size * (high - low), hold)
         delay = whole(21, o["delay_steps"])
         if self.slow:  # some episodes with readings that come much later
             low, high = self.slow["delay_steps"]
             delay = jp.where(jax.random.uniform(own[3], (n,)) < self.slow["share"], jax.random.randint(own[4], (n,), low, high + 1), delay)
         return {**more, "rel": rel, "warm_long": warm, "route": jp.cumsum(legs, 1), "route_end": wrap(heading[:, -1]), "count": count, "pick": u(10, (0, 1)),
-                "limits": jp.stack([u(11, t["speed"]), u(12, t["turn_speed"])], 1), "next": u(13, t["next_m"]), "hold": u(14, t["hold_s"]),
+                "limits": jp.stack([u(11, t["speed"]), u(12, t["turn_speed"])], 1), "next": u(13, t["next_m"]), "hold": hold,
                 "wait": u(15, self.c["resampling_time_range"]), "cancels": u(16, (0, 1)) < t["cancel_share"], "cancel": u(17, (0.1, 0.9)),
                 "odom": {"noise": jax.random.normal(k[18], (n, 3)), "offset": jax.random.normal(k[19], (n, 3)), "every": whole(20, o["every"]),
                          "delay": delay, "phase": whole(22, (0, o["every"][1]))}}

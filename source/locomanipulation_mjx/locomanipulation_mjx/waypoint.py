@@ -18,7 +18,7 @@ import numpy as np
 
 from . import target
 from .shared import task
-from .target import L
+from .target import MIRROR, TARGET, L
 
 C = task("mdp/target_carry")
 FLOOR = L.least(L.PICKED["slowest"])  # m/s, rad/s: no limit is drawn under them
@@ -37,9 +37,19 @@ LOSING, SLOW = dict(at=(0.1, 0.9), hold_s=(2.0, 20.0)), dict(delay_steps=(15, 25
 PLAIN, PLAIN_S, TARGET_S, INTERRUPTS = dict(leaves=0.25, at=(0.1, 0.9)), 6.0, 14.0, 1.0 / 3.0
 
 
-def plain(share: float) -> dict:
-    """The chances at a new command that give `share` of the time."""
-    comes = PLAIN["leaves"] * share / (1.0 - share) * TARGET_S / PLAIN_S
+# --step_targets: this share of the targets are steps of 5 to 35 cm, as the block skills ask for at the table; the others keep their proportions and
+# begin where the steps end. Without it .35 of them are 3 to 60 cm.
+STEPS = dict(short_m=(0.05, 0.35), long_m=(0.35, TARGET["long_m"][1]))
+# --long_stands: this share of the targets is held this long instead of 2 to 6 s. The hand goals go on, a new one every 4 to 8 s.
+STANDS = dict(hold_s=(6.0, 20.0))
+# --standing_costs TURN LIFT: per second of turning the pelvis (its mean rate over a gait cycle, rad/s, against std) and of a foot off the ground
+# (under `least` N, as score_waypoints.LIFTED_N), once nothing has been asked for `after` s.
+STANDING = dict(turn=dict(std=0.05, after=1.0), lift=dict(least=5.0, after=1.0))
+
+
+def plain(share: float, target_s: float = TARGET_S) -> dict:
+    """The chances at a new command that give `share` of the time, where a target lasts target_s on average."""
+    comes = PLAIN["leaves"] * share / (1.0 - share) * target_s / PLAIN_S
     return {**copy.deepcopy(PLAIN), "share": share, "comes": comes * (1.0 - INTERRUPTS), "takes": comes * INTERRUPTS}
 
 
@@ -65,7 +75,8 @@ HAND_GOALS = dict(postures=dict(weights=(2, 1, 1, 1, 1), noise=0.05,  # prep, st
 LEAST_STD = 0.05                      # of a new input's scaler
 
 
-def apply(cfg: dict, carry: bool = True, wide: float = 0.0, hand_goals=(0.0, 0.0), lost: float = 0.0, slow: float = 0.0, plain_speeds: float = 0.0, **learn) -> dict:
+def apply(cfg: dict, carry: bool = True, wide: float = 0.0, hand_goals=(0.0, 0.0), lost: float = 0.0, slow: float = 0.0, plain_speeds: float = 0.0, steps: float = 0.0,
+          long_stands: float = 0.0, standing_costs=(0.0, 0.0), tilt: float = 0.0, arms_off: bool = False, late: float | None = None, **learn) -> dict:
     old_inputs = copy.deepcopy(cfg["observations"]["legs"])
     cfg = target.apply(cfg)
     cfg["observations"]["legs"] = {**old_inputs, "target": cfg["observations"]["legs"]["target"]}  # the old ones in their old places, the new one last
@@ -79,8 +90,26 @@ def apply(cfg: dict, carry: bool = True, wide: float = 0.0, hand_goals=(0.0, 0.0
         cfg["target"]["losing"] = {**LOSING, "share": lost}
     if slow:
         cfg["target"]["odometry"]["slow"] = {**SLOW, "share": slow}
+    if steps:
+        still, short, *rest = cfg["target"]["shares"]
+        if not 0.0 < steps < 1.0 - still:
+            raise ValueError(f"steps: a share between 0 and {1.0 - still}")
+        cfg["target"].update({**copy.deepcopy(STEPS), "shares": (still, steps, *(x * (1.0 - still - steps) / sum(rest) for x in rest))})
+    if long_stands:
+        cfg["target"]["stands"] = {**STANDS, "share": long_stands}
+    for name, func, cost, params in (("pelvis_turning_standing", "pelvis_turning_standing", standing_costs[0], STANDING["turn"]), ("foot_lifted_standing", "foot_lifted_standing", standing_costs[1], STANDING["lift"])):
+        if cost:
+            cfg["rewards"]["legs"][name] = {**cfg["rewards"]["legs"]["pelvis_still_standing"], "func": f"locomanipulation_mjx.target:{func}", "weight": -cost, "params": dict(params)}
+    if tilt:  # deg; how far off the reported pitch may be, never less than before
+        low, high = cfg["lowstate_imu"]["quat_bias_deg"]["pitch"]
+        cfg["lowstate_imu"]["quat_bias_deg"]["pitch"] = [min(low, -tilt), max(high, tilt)]
+    if arms_off:  # their learned correction stays 0, as BEST is deployed; the policy still acts, and the base controller moves the arms
+        cfg["actions"]["arm_pos"]["residual_integrate_gain"] = 0.0
+    if late is not None:
+        cfg["target"]["costs"]["late"] = late
     if plain_speeds:
-        cfg["target"]["plain"] = plain(plain_speeds)
+        longer = long_stands * (sum(STANDS["hold_s"]) - sum(cfg["target"]["hold_s"])) / 2.0
+        cfg["target"]["plain"] = plain(plain_speeds, TARGET_S + longer)
         cfg["target"]["law"]["none"] = "zeros"  # goes into the export: its inputs without a target are target_law.nothing. A loader that doesn't know it refuses it there
     if any(hand_goals):
         cfg["commands"]["arm_targets"]["more"] = {k: {**copy.deepcopy(HAND_GOALS[k]), "share": x} for k, x in zip(("postures", "near"), hand_goals)}
@@ -93,8 +122,15 @@ def apply(cfg: dict, carry: bool = True, wide: float = 0.0, hand_goals=(0.0, 0.0
     return cfg
 
 
-def clock_of(old: dict) -> dict:
-    """The new run's clock: step 0, the warm start over for as long as it was in the run it starts from, so that the ramps go on where they stood."""
+def clock_of(old: dict, ramps_over: bool = False) -> dict:
+    """The new run's clock: step 0, the warm start over for as long as it was in the run it starts from, so that the ramps go on where they stood.
+    ramps_over (--ramps_over): old has no clock, a run of Isaac's, and whoever starts this run has checked in its log that every ramp had ended."""
+    if ramps_over:
+        if "enabled_at" in old:
+            raise ValueError("--ramps_over is for a checkpoint without a clock; this one has its own")
+        if not old.get("enabled"):
+            raise ValueError("--ramps_over: the warm start wasn't over in that checkpoint")
+        return {"step": 0, "enabled": True, "enabled_at": -10**6, "streak": 0}
     if not old.get("enabled") or "enabled_at" not in old:
         raise ValueError("--start_from takes a checkpoint from after the warm start, with its clock in curriculum/")
     return {"step": 0, "enabled": True, "enabled_at": old["enabled_at"] - old["step"], "streak": old["streak"]}
@@ -117,10 +153,30 @@ CRITIC = dict(mean=[0.3923, 0.0, 0.0670, 0.0, 0.0, 0.6789, 0.3499, 0.6496, 0.126
               std=[0.6258, 0.3804, 0.1279, 0.0854, 0.4957, 0.5414, 0.0860, 0.1983, 0.3328, 0.2511, 0.0181, 0.0063])
 
 
-def scalers(cfg: dict) -> dict:
+def measured(inputs: dict, with_: str) -> dict:
+    """What --measure writes for --scalers. inputs: legs and critic, each (mean, mean of the square) per new input. As above, the means of what
+    changes its sign in the mirror are 0, and the spread is then the one about 0."""
+    out, signs = {"measured_with": with_}, [*MIRROR, 1.0, 1.0, 1.0, -1.0]
+    for k, (mean, square) in inputs.items():
+        mean = np.where(np.array(signs[:len(mean)]) < 0, 0.0, mean)
+        out[k] = {"mean": mean.tolist(), "std": np.sqrt(np.maximum(square - mean**2, 0.0)).tolist()}
+    return out
+
+
+def ahead(walking: float, standing: float, late: float, cost: float, hold: float, way: float) -> float:
+    """By how much a second, averaged over a whole target, a robot that arrives after `way` s is paid more than one that arrives at the deadline, twice
+    as late: the sum COSTS rests on. walking, standing, late: the legs' terms per second as --measure prints them, before the cost."""
+    return (way * walking + hold * standing) / (way + hold) - (way * walking + way * (late - cost) + hold * standing) / (2.0 * way + hold)
+
+
+def scalers(cfg: dict, new: dict | None = None) -> dict:
+    """new: measured()'s, instead of the numbers above."""
     n = L.INPUTS + 2 + 2 * bool(cfg["target"].get("carry"))
+    legs, critic = (new["legs"], new["critic"]) if new else (LEGS, CRITIC)
+    if new and (len(legs["mean"]) != L.INPUTS or len(critic["mean"]) < n):
+        raise ValueError(f"scalers for {len(legs['mean'])} and {len(critic['mean'])} new inputs, this run has {L.INPUTS} and {n}")
     made = lambda x, n: {"mean": np.array(x["mean"][:n]), "var": np.maximum(x["std"][:n], LEAST_STD) ** 2}  # noqa: E731
-    return {"legs": made(LEGS, L.INPUTS), "critic": made(CRITIC, n)}
+    return {"legs": made(legs, L.INPUTS), "critic": made(critic, n)}
 
 
 # ---------------------------------------------------------------- when train.py stops by itself. past: a dict per rollout, step: its last
