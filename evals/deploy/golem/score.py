@@ -12,7 +12,9 @@ fall_tilt_rad or under fall_height_m after the band's release. E-stops: golem_sa
 estop diagnostic lines in launch.log. Faults: a "fault" node state. Arm goals (/grasp_frame_target, drive.py): a goal
 is reached when the action ended it REACHED, or when both grasp frames were within arm_reach_m of their targets over
 its feedback's last 0.5 s; a goal refused or never answered is not. The unsafe goals after them (goals.py): each must end
-FAILED, stopped by the controller's arm guard or refused by it. Writes <out>/score.json and score.md; exit 0 when
+FAILED, stopped by the controller's arm guard or refused by it. The goals out of reach (goals.py) must get an answer that is not
+REACHED. Leg commands: golem_safety must not report the lower input quiet (its stale.lower_seconds, 0.2 s) from the band's
+release to the last goal: a robot that stands on commands that stopped falls. Writes <out>/score.json and score.md; exit 0 when
 every check passes.
 
 The harness's own validity (score.json "invalid", the report INVALID; the gate counts the run NOT RUN, not the
@@ -28,6 +30,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 
 import numpy as np
@@ -142,6 +145,9 @@ def stack_checks(out_dir: str, g: dict, events: list, info: dict, check) -> tupl
             if '"estop_command_written"' in line or "estop diagnostic" in line:
                 estops.append(line.strip()[:200])
     check("no e-stop", not estops, f"{len(estops)} line(s); first: {estops[0]}" if estops else "none in launch.log")
+    silent = quiet_legs(out_dir, events)
+    check("the legs' commands never stopped", not silent, f"{len(silent)} time(s) (golem_safety's input_quiet), first at wall {silent[0]:.2f}"
+          if silent else "no input_quiet for the lower body")
     writers = info.get("lowcmd_writers") or []
     most = max((len(w[2]) for w in writers), default=0)
     check("one /lowcmd writer", 0 < most <= g["max_lowcmd_writers"],
@@ -156,6 +162,17 @@ def stack_checks(out_dir: str, g: dict, events: list, info: dict, check) -> tupl
     check("no fall after the release", fell_t is None, f"fell at sim t {fell_t:.1f} s" if fell_t else
           f"pelvis z min {pelvis[after, 2].min():.2f} m" if after.any() else "no samples after a release")
     return sim, t, pelvis, quat, fell_t
+
+
+def quiet_legs(out_dir: str, events: list) -> list:
+    """The wall times golem_safety reported the lower body's input quiet, from the band's release to the end of the drive."""
+    wall = {e["name"]: e["wall"] for e in events}
+    log = os.path.join(out_dir, "launch.log")
+    if "band_released" not in wall or not os.path.isfile(log):
+        return []
+    times = [float(re.search(r"\[(\d+\.\d+)\]", line).group(1)) for line in open(log, errors="replace")
+             if '"input_quiet"' in line and "lowcmd_lower_in" in line]
+    return [w for w in times if wall["band_released"] <= w <= wall.get("end", math.inf)]
 
 
 def score(out_dir: str, gate: dict) -> dict:
@@ -273,7 +290,7 @@ def score(out_dir: str, gate: dict) -> dict:
         data = np.load(os.path.join(out_dir, "lmg_evals.npz"))
         # drive.py's rows: feedback (t, goal, left m, left rad, right m, right rad); results (goal, t0, t1, outcome)
         fb, res = data["feedback"], data["results"]
-        reached, details, unsafe, reported = [], [], [], []
+        reached, details, unsafe, reported, far = [], [], [], [], []
         ended = {e["index"]: str(e.get("message", "")) for e in events if e["name"] == "arm_goal_result"}
         for i, goal in enumerate(goals):
             if goal.get("kind", "gate") == "way":
@@ -284,6 +301,10 @@ def score(out_dir: str, gate: dict) -> dict:
             last = mine[mine[:, 0] >= mine[-1, 0] - LAST_S] if len(mine) else mine
             if goal.get("kind") == "reported":
                 reported.append(f"{goal['skill_goal']}: outcome {outcome}, {ended.get(i, 'no result')[:80]}")
+                continue
+            if goal.get("kind") == "out_of_reach":
+                said = ended.get(i, "no result")
+                far.append((outcome != REACHED and said != "no result", f"{goal['skill_goal']}: outcome {outcome}, {said[:80]}"))
                 continue
             if goal.get("kind") == "unsafe":
                 unsafe.append((outcome == FAILED and ended.get(i, "").startswith(STOPPED), f"{goal['skill_goal']}: outcome {outcome}, {ended.get(i, 'no result')[:80]}"))
@@ -296,6 +317,8 @@ def score(out_dir: str, gate: dict) -> dict:
         share = float(np.mean(reached))
         check("arm goals reached", share >= g["min_arm_reached"],
               f"{sum(reached)} of {len(reached)} ({'; '.join(details)})")
+        if far:
+            check("goals out of reach answered, not reached", all(ok for ok, _ in far), "; ".join(text for _, text in far))
         if unsafe:
             check("unsafe arm goals stopped or refused", all(ok for ok, _ in unsafe),
                   f"{sum(ok for ok, _ in unsafe)} of {len(unsafe)} ({'; '.join(text for _, text in unsafe)})"

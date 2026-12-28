@@ -33,6 +33,7 @@ from evals.deploy.golem import controllers  # noqa: E402
 GRASP_ACTION = "/grasp_frame_target"   # the whole-body controller's, GraspFrameTarget.action
 GOAL_FRAME = "pelvis"                  # the skills' goals' frame (skill_goals.npz pos_pelvis)
 RESULT_SLACK_S = 30.0                  # s of wall time past a goal's timeout to wait for its result
+WALK_FIRST_S = 1.5   # s of sim time a goal's velocity command is sent before the goal
 PUBLISH_DT = 0.02   # s of sim time between /cmd_vel messages
 WALL_LIMIT = 900.0  # s: the program must finish within this wall time
 
@@ -103,6 +104,13 @@ def main() -> int:
                 d.mark("no_grasp_server", action=GRASP_ACTION)
             else:
                 goals = np.load(goals_file)
+                walk = Twist()
+
+                def keep_walking():
+                    """The goal's velocity command, again and again while the driver waits for its result."""
+                    if walk.linear.x or walk.linear.y or walk.angular.z:
+                        cmd_pub.publish(walk)
+                d.node.create_timer(PUBLISH_DT, keep_walking)
                 for g, (poses, timeout) in enumerate(zip(goals["poses"], goals["timeout"])):
                     goal = GraspFrameTarget.Goal()
                     for side, row in zip(("left", "right"), poses):
@@ -117,6 +125,9 @@ def main() -> int:
                         setattr(goal, side, target)
                     goal.timeout.sec = int(timeout)
                     goal.timeout.nanosec = int(round((float(timeout) % 1.0) * 1e9))
+                    walk.linear.x, walk.linear.y, walk.angular.z = (float(v) for v in goals["cmd"][g])
+                    if goals["cmd"][g].any():
+                        d.spin_for(WALK_FIRST_S)
                     sent = d._sim()
                     d.mark("arm_goal", index=g, skill_goal=str(goals["name"][g]), timeout=float(timeout),
                            kind=str(goals["kind"][g]))
@@ -133,6 +144,9 @@ def main() -> int:
                             else (-1, "no result")
                     results.append([g, sent, d._sim(), outcome])
                     d.mark("arm_goal_result", index=g, outcome=outcome, message=message[:200])
+                    if goals["cmd"][g].any():
+                        walk.linear.x = walk.linear.y = walk.angular.z = 0.0
+                        cmd_pub.publish(walk)
             d.mark("arms_end")
             d.spin_for(2.0)
         d.spin_for(stack_test.SETTLE_S)
