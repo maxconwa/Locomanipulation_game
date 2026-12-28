@@ -1,7 +1,7 @@
 """Export a checkpoint of the two-agent task for GOLEM's golem_control package and the MuJoCo evals.
 
-Writes into --out (golem_control's policies/lmg_<robot> directory, which holds one policy: empty it first; or a
-candidate folder under logs/):
+Writes into --out (golem_control's policies/lmg_<robot> directory, which holds one policy; one with settings
+made by hand there is not overwritten; or a candidate folder under logs/):
   legs.pt, arms.pt     TorchScript actors: skrl's observation scaler (RunningStandardScaler, eps 1e-8, clip +-5), the
                        LSTM (its cell state capped as in training, c <- s tanh(c / s)) and the MLP's mean, and the
                        env's +-clip_actions clamp, as forward(obs, h, c) -> (action, h, c) with hidden_size and
@@ -107,9 +107,27 @@ def mlp(state: dict, prefix: str) -> nn.Sequential:
     return nn.Sequential(*layers)
 
 
+def set_by_hand(out: Path, name: str) -> list[str]:
+    """What the policy already in out has that no export writes: keys of its <name>.yaml that the template lacks, and an
+    arms' residual switched off."""
+    found = []
+    if (out / f"{name}.yaml").is_file():
+        found += sorted(set(yaml.safe_load((out / f"{name}.yaml").read_text())) - set(yaml.safe_load(TEMPLATE.read_text())))
+    if (out / "export.yaml").is_file():
+        scales = yaml.safe_load((out / "export.yaml").read_text()).get("arm_residual_scales")
+        if scales is not None and not np.any(scales):
+            found.append("arm_residual_scales 0")
+    return found
+
+
 if os.path.basename(os.path.normpath(args.out)) == "export":
     raise SystemExit("--out: policies/lmg_<robot> or a folder named after the policy, not 'export': <name>.yaml is the deploy "
                      "yaml")
+name = os.path.basename(os.path.normpath(args.out)).removeprefix("lmg_")  # golem_control reads <robot>.yaml in lmg_<robot>
+by_hand = set_by_hand(Path(args.out), name)
+if by_hand:
+    raise SystemExit(f"{args.out} holds settings made by hand, which an export would drop: {', '.join(by_hand)}. Export into an "
+                     "empty folder and carry them over.")
 ckpt_path = os.path.abspath(args.checkpoint)
 run_dir = os.path.dirname(os.path.dirname(ckpt_path))
 task_file = Path(run_dir, "params", "task.txt")
@@ -227,7 +245,6 @@ if pool_out is not None:
     export["arm_goal_sampler"]["pool"] = pool_out
 with open(os.path.join(args.out, "export.yaml"), "w") as f:
     yaml.safe_dump(export, f, sort_keys=False)
-name = os.path.basename(os.path.normpath(args.out)).removeprefix("lmg_")  # golem_control reads <robot>.yaml in lmg_<robot>
 # the deploy template with each actor's sizes set to its network's
 text = open(TEMPLATE).read()
 for agent, (n_obs, n_act) in sizes.items():
