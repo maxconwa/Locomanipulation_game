@@ -4,6 +4,7 @@
 """
 
 import sys
+import unittest
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +17,7 @@ from evals.deploy import stress_ticks as T  # noqa: E402
 def _sim():
     found = sorted((Path(__file__).resolve().parents[2] / "logs/evals").glob("PPO-*/mujoco/exports/export_*/export.yaml"))
     if not found:
-        return None
+        raise unittest.SkipTest("no export of a policy under logs/evals")
     e = str(found[0].parent)
     actors = {a: M.Recurrent(M.torch.jit.load(f"{e}/{a}.pt", map_location="cpu").eval()) for a in ("legs", "arms")}
     sim = T.TickSim(actors, dict(M.NOMINAL, drive=True), M.load_deploy_cfg(e), "robocasa", np.random.default_rng(0))
@@ -27,9 +28,6 @@ def _sim():
 
 def test_no_overrun_is_the_plain_step():
     a, b = _sim(), _sim()
-    if a is None:
-        print("  [SKIP] no export")
-        return
     x, y = a.observations(), b.observations()
     with M.torch.no_grad():
         for _ in range(60):
@@ -39,8 +37,6 @@ def test_no_overrun_is_the_plain_step():
 
 def test_overrun_holds_the_command_and_the_clock():
     s = _sim()
-    if s is None:
-        return
     seen, step = [], s.physics_step
     s.physics_step = lambda: (seen.append(s.applied.copy()), step())
     with M.torch.no_grad():
@@ -55,8 +51,6 @@ def test_overrun_holds_the_command_and_the_clock():
 
 def test_every_tick_late_halves_the_policy_clock():
     s = _sim()
-    if s is None:
-        return
     with M.torch.no_grad():
         o = s.observations()
         for _ in range(50):
@@ -79,5 +73,8 @@ def test_overruns_and_program():
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):
-            test()
-            print(f"[PASS] {name}")
+            try:
+                test()
+                print(f"[PASS] {name}")
+            except unittest.SkipTest as why:
+                print(f"[SKIP] {name}: {why}")
