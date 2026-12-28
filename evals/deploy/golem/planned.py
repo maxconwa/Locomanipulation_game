@@ -236,7 +236,8 @@ def drive(out) -> int:
         d.mark("moves_start")
         with open(os.path.join(out, "skills.log"), "w") as log:
             child = subprocess.Popen([sys.executable, "-u", os.path.abspath(__file__), "--skills", "--out", out, "--ros-args",
-                                      "-p", "use_sim_time:=true", "-p", "wait_for_services:=false", "-p", "record_runs:=false"],
+                                      "-p", "use_sim_time:=true", "-p", "wait_for_services:=false", "-p", "record_runs:=false",
+                                      *os.environ.get("SKILLS_ARGS", "").split()],
                                      stdout=log, stderr=subprocess.STDOUT)
             give_up = time.time() + WALL_LIMIT
             while child.poll() is None and time.time() < give_up:

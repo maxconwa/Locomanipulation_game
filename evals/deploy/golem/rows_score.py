@@ -92,7 +92,7 @@ def score(out_dir: str, gate: dict) -> dict:
     path = os.path.join(out_dir, "rows.json")
     kept = json.load(open(path)) if os.path.isfile(path) else {"rows": [], "hands": []}
     ended = any(e["name"] == "rows_end" for e in ev["events"])
-    check("every row run", ended and kept["rows"], f"{len(kept['rows'])} rows" + ("" if ended else ", not to the end"))
+    check("every row run", ended and (kept["rows"] or os.environ.get("ROWS") == "none"), f"{len(kept['rows'])} rows" + ("" if ended else ", not to the end"))
     result = {"checks": checks, "moves": [], "invalid": [], "rows": {}, "left_out": controllers.left_out(), "steps": S.step_times(out_dir)}
     hands = np.array(kept["hands"], float).reshape(-1, 7)
     for row in kept["rows"]:

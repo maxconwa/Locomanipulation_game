@@ -21,6 +21,8 @@
 #   program and the direct goals (planned.py, scored by planned_score.py),
 #   CONTROLLER: golem_control (default) or lmg_deploy (marl_deploy_node, for a GOLEM whose lmg_sim starts it, such as
 #   46a8ce6d): controllers.py; split: GOLEM's leg policy and arm IK, a comparison, not the gate's (its LEFT_OUT),
+#   ROWS: some of PART=rows' rows (rows.py), SKILLS_ARGS: more ROS arguments for PART=planned's golem_skills node, as
+#   "-p blend_planned_moves:=true",
 #   SCORE_PYTHON: the python that draws the arm goals and scores (mujoco, torch, numpy, scipy, yaml; default python3).
 # Exit: 0 when the drive and the scoring pass; 1 when a check fails or a step does; 2 bad arguments; 3 build failure.
 set -eo pipefail
@@ -110,6 +112,7 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
     echo "controller_commit: $(git -C "$GOLEM" log -1 --format=%H -- "core_ws/src/${POLICY%%/*}" 2>/dev/null)"
     echo "export: $EXPORT"
     echo "part: $PART"
+    [ -z "${SKILLS_ARGS:-}" ] || echo "skills_args: $SKILLS_ARGS"
     echo "controller: $CONTROLLER"
     echo "arm_guard: $ARM_GUARD"
     [ "$CONTROLLER" = split ] && echo "ticks: of both nodes, reported" || echo "ticks: recorded"
@@ -126,7 +129,7 @@ sim_test_start_sim test_lmg_explore.py "${SIM_ENV[@]}"
 echo "[lmg_evals] sim up; starting $LAUNCH"
 sim_test_run_ros 1500 "$LAUNCH_ENV ros2 launch $LAUNCH start_position_verified:=true use_rviz:=false $LAUNCH_ARGS > /out/launch.log 2>&1 &
     LAUNCH=\$!
-    PYTHONPATH=/home/code/lmg_evals:\$PYTHONPATH CONTROLLER=$CONTROLLER python3 -u /home/code/lmg_evals/evals/deploy/golem/$DRIVE --out /out
+    PYTHONPATH=/home/code/lmg_evals:\$PYTHONPATH CONTROLLER=$CONTROLLER ROWS='${ROWS:-}' SKILLS_ARGS='${SKILLS_ARGS:-}' python3 -u /home/code/lmg_evals/evals/deploy/golem/$DRIVE --out /out
     rc=\$?
     touch /out/stop
     for _ in \$(seq 1 60); do [ -e /out/contacts.json ] && break; sleep 1; done

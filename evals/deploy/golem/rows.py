@@ -6,7 +6,8 @@ test of the interface golem_skills' denser planned moves use, not a part of the 
 
 A row (ROWS): both hands to its start ('prep'), then ROW_S of goals for one hand or both, standing or walking (whole-body controllers only),
 then the last goal is given LAST_S to be reached. In the row "cancel" the newest goal is canceled after CANCEL_AFTER_S and nothing more is
-sent. rows.json: per row its goals (index, sent, answered: s of sim time; accepted, outcome, message, target x of the moving hand), the
+sent. Before the first row the robot stands STAND_S (golem_control's IMU tilt check needs 5 s). $ROWS: some of the rows by name, ";"
+between them, or none: only the standing. rows.json: per row its goals (index, sent, answered: s of sim time; accepted, outcome, message, target x of the moving hand), the
 hands' measured grasp frames (t, left x y z, right x y z; pelvis frame), and the arm node's threads and memory every second."""
 import argparse
 import json
@@ -22,6 +23,7 @@ sys.path.insert(0, "/home/code/tests/g1")
 
 PERIOD_S, STEP_M, REACH_M = 0.07, 0.02, 0.28   # 14 goals a second at 0.29 m/s, out and back
 ROW_S, START_S, LAST_S, REST_S, CANCEL_AFTER_S, STOP_S = 30.0, 10.0, 5.0, 2.0, 5.0, 3.0
+STAND_S = 10.0
 WALK = 0.3
 # 'prep' (golem_skills' H12_LMG_PREP): grasp frames in the pelvis frame, x y z qx qy qz qw. A row goes ahead from here along x
 PREP = {"left": (0.25, 0.281, 0.18, 0.1644, 0.0012, -0.0275, 0.986), "right": (0.25, -0.281, 0.18, -0.1644, 0.0011, 0.0277, 0.986)}
@@ -139,11 +141,12 @@ def main() -> int:
         if not grasp.wait_for_server(timeout_sec=60.0):
             d.mark("no_grasp_server")
             return 1
-        d.spin_for(3.0)
+        d.spin_for(STAND_S)
         pid = arm_node()
         d.mark("rows_start", node_pid=pid)
+        wanted = os.environ.get("ROWS")
         for name, arms, walking, canceled in ROWS:
-            if walking and split:
+            if walking and split or wanted and name not in wanted.split(";"):
                 continue
             row = {"name": name, "arms": list(arms), "walking": walking, "canceled": canceled, "goals": [], "usage": []}
             rows.append(row)
