@@ -32,7 +32,9 @@ Then --engages episodes start as the robot is engaged (training's own pre-pose r
 default pose, a zero velocity command first; no gantry, no arm goals), and the controller runs --engage_steps of each on its own:
 reset at the measured state, then given only the measured state, the velocity command and the networks' actions
   engage/*           the same terms and targets, now with what the controller made of its own reset and memory: the first part
-                     writes both, so it cannot see a fault in them
+                     writes both, so it cannot see a fault in them. Without reward_share: training draws it per episode, the robot
+                     has one. The legs' targets and last actions only where the torque bound is not in reach: training bounds
+                     with the joint speeds unfiltered, /lowstate gives the hips' and knees' low-passed (info.engage_legs_bounded)
 A controller that refuses the export (a format it does not run) is recorded with its reason ("controller_refused")
 and its comparisons listed as not made ("not_compared"): parity fails.
 For an export on the calibrated torso IMU (export.yaml imu.orientation: calibrated) the controller gets an IMU
@@ -91,6 +93,7 @@ from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.assets.h1_2 import CL_ASSETS_DIR  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.hip_roll_drive import reported_joint_state  # noqa: E402
+from locomanipulation_game.tasks.locomanip_marl.mdp.actions import torque_bounds  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.mdp.arm_kinematics import (  # noqa: E402
     ArmKinematics as EnvArmKinematics)
 from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, replay_run  # noqa: E402
@@ -306,7 +309,15 @@ def main(env_cfg, agent_cfg: dict):
     # the engages: the controller on its own from training's pre-pose resets
     base.event_manager.get_term_cfg("prepose").params["prob"] = 1.0
     arm.cfg.arm_goal_prob = 0.0
-    engage_steps, start_off = 0, 0.0
+    engage_steps, start_off, bounded, leg_ids = 0, 0.0, 0, ids[:n_legs]
+
+    def leg_bounds():
+        """(low, high) (12,): the legs' targets the torque bound allows now, by the raw speeds and by the reported ones: the tighter."""
+        dq = reported_joint_state(base, robot.data.joint_pos, robot.data.joint_vel)[1].clone()
+        if base.joint_vel_lowpass is not None:
+            dq[:, base.joint_vel_lowpass_ids] = base.joint_vel_lowpass.output.to(dq.dtype)
+        both = [torque_bounds(robot, leg_ids, legs_term.cfg.torque_headroom, v) for v in (base.encoder_joint_vel, dq)]
+        return (torch.maximum(both[0][0], both[1][0])[0].double().cpu().numpy(), torch.minimum(both[0][1], both[1][1])[0].double().cpu().numpy())
     for _ in range(0 if refused else args.engages):
         obs, _ = base.reset()
         states = base.state()
@@ -314,6 +325,7 @@ def main(env_cfg, agent_cfg: dict):
         state = env_state()
         start_off = max(start_off, float(np.abs(state.q - default_q)[upper:].max()))
         ctrl.engage(state, None)
+        free = np.ones(n_legs, dtype=bool)   # the legs whose last target no torque bound touched
         for _ in range(args.engage_steps):
             if bool(arm.arm_mode[0]):
                 raise RuntimeError("an arm goal in the engages: the controller on its own is not given one")
@@ -321,13 +333,25 @@ def main(env_cfg, agent_cfg: dict):
             a_legs, a_arms = (actions[a][0].double().clamp(-clip, clip).cpu().numpy() for a in ("legs", "arms"))
             deploy_obs, target_legs, target_arms = ctrl.free(env_state(), vel.vel_command_b[0, :3].double().cpu().numpy(), a_legs, a_arms)
             for agent, terms in (("legs", LEGS), ("arms", ARMS)):
-                compare(f"engage/{agent}", terms, deploy_obs[agent], obs[agent][0].double().cpu().numpy())
+                k = 0
+                for name, size in terms:
+                    a, b = deploy_obs[agent][k:k + size], obs[agent][0, k:k + size].double().cpu().numpy()
+                    k += size
+                    if name == "reward_share":
+                        continue
+                    if (agent, name) == ("legs", "actions"):
+                        a, b = np.where(free, a, 0.0), np.where(free, b, 0.0)
+                    compare(f"engage/{agent}", [(name, size)], a, b)
+            low, high = leg_bounds()
             obs, _, terminated, truncated, _ = base.step(actions)
             states = base.state()
             if bool(terminated["legs"][0] | truncated["legs"][0]):
                 break   # the robot fell: the targets now belong to the next episode
             applied = robot.data.joint_pos_target[0, ids].double().cpu().numpy()
-            compare("engage/target", [("legs", n_legs), ("arms", len(names) - upper)], np.concatenate([target_legs, target_arms]), applied)
+            free = (np.minimum(target_legs, applied[:n_legs]) > low + 1e-3) & (np.maximum(target_legs, applied[:n_legs]) < high - 1e-3)
+            bounded += int((~free).sum())
+            compare("engage/target", [("legs", n_legs), ("arms", len(names) - upper)],
+                    np.concatenate([np.where(free, target_legs, 0.0), target_arms]), np.concatenate([np.where(free, applied[:n_legs], 0.0), applied[upper:]]))
             engage_steps += 1
             runner.agent.reset_rnn(terminated["legs"] | truncated["legs"])
     if not refused and args.engages and (engage_steps < args.engages * args.engage_steps // 2 or start_off < 0.02):
@@ -340,7 +364,7 @@ def main(env_cfg, agent_cfg: dict):
               "info": {"env_solve_float32": float(f"{env_solve_float32:.3g}"),
                        "arm_solve_worst": float(f"{worst['kin/arm_solve']:.3g}"), "arm_solve_steps": solve_steps,
                        "arm_solve_steps_over": int(solve_over),
-                       "engage_steps": engage_steps, "engage_start_off_rad": float(f"{start_off:.3g}")}}
+                       "engage_steps": engage_steps, "engage_legs_bounded": float(f"{bounded / max(engage_steps * n_legs, 1):.3g}"), "engage_start_off_rad": float(f"{start_off:.3g}")}}
     # the verdict: every worst_abs_diff term within --tolerance, and kin/arm_solve's share of steps over it within
     # --solve_fail_share (gate.py reads it from here)
     over = {k: v for k, v in result["worst_abs_diff"].items() if v > args.tolerance}
