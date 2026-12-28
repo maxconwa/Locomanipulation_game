@@ -76,6 +76,14 @@ def test_a_real_fail_stays_a_fail():
     assert status == G.FAIL and "arms/wrist_poses" in detail
 
 
+def test_parity_compares_what_the_export_does():
+    with tempfile.TemporaryDirectory() as t:
+        assert G.as_exported(Path(t)) == []
+        for scales, wanted in ("[0.0, 0.0]", ["env.actions.arm_pos.residual_gain=0.0"]), ("[0.0, 0.1]", []):
+            Path(t, "export.yaml").write_text(f"arm_residual_scales: {scales}\n")
+            assert G.as_exported(Path(t)) == wanted
+
+
 def test_a_mark_nobody_could_judge_is_no_pass():
     status, detail = judged_as("golem", 0, not_checked=["the arm guard's stops"])
     assert status == G.NOT_RUN and "NOT CHECKED: the arm guard's stops" in detail

@@ -103,6 +103,14 @@ def check_metric_code(d: Path):
     return (PASS if code == 0 else FAIL), tail(log, 1), {}
 
 
+def as_exported(export: Path) -> list:
+    """The training env's settings that make it do what the export does: an export with the arms' residual switched off by hand
+    (arm_residual_scales all 0; the checkpoint trained with it on) is compared with training without it."""
+    path = Path(export) / "export.yaml"
+    scales = (yaml.safe_load(path.read_text()).get("arm_residual_scales") or [1.0]) if path.is_file() else [1.0]
+    return [] if any(scales) else ["env.actions.arm_pos.residual_gain=0.0"]
+
+
 def check_parity(a, g, d: Path, export: Path):
     if a.checkpoint is None:
         return NOT_RUN, "parity needs the checkpoint (--checkpoint)", {}
@@ -110,7 +118,7 @@ def check_parity(a, g, d: Path, export: Path):
     log = d / "parity.log"
     code = run([a.isaac_python, "-m", "evals.deploy.parity", "--checkpoint", a.checkpoint, "--export", export,
                 "--controller", a.controller, "--deploy_pkg", Path(a.golem) / "core_ws/src" / a.controller, "--tolerance", g["parity"]["tolerance"],
-                "--solve_fail_share", g["parity"]["solve_fail_share"], "--out", out], log)
+                "--solve_fail_share", g["parity"]["solve_fail_share"], "--out", out, *as_exported(export)], log)
     pj = out / "parity.json"
     if not pj.is_file():
         return NOT_RUN, f"parity did not finish (exit {code}): {tail(log)}", {}
