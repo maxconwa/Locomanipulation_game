@@ -91,6 +91,7 @@ config or mirrored code changes. "The same (test)" names the test that runs main
 | D14 | A new episode's first arm goal has age 0 at its first observation, in Isaac 0.01 s | 1 step |
 | D15 | Friction between two links: the larger coefficient, in Isaac the two multiplied | self-contacts only; not measured |
 | D16 | The gripper's hinges are locked, in Isaac held by stiff drives (100 N m/rad); the head camera, IMU, lidar and logo are massless, in Isaac 0.01 kg each | 0.04 kg; not measured |
+| D17 | The port is behind main since 2026-12-28 (`config.OLDER`): the feet's shape (`feet`: here the mesh's lowest points, main a flat block), the friction (`one_friction`: main has one value per foot, static = dynamic) and the joint speed of the motors, the rewards and the critic (`one_joint_speed`: main reads the joint's movement) | not measured; `tests/test_drift.py` keeps this list and main apart |
 
 **D13, before and after.** The 400 shared cases in Isaac on flat ground, learned arm correction on; walking marks from the walking cases.
 

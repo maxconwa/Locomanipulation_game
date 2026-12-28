@@ -117,6 +117,21 @@ def colliders_override_suffix(argv: list[str]) -> str:
     return f"_colliders_{values[-1]}" if values else ""
 
 
+OLDER_PLANT = {"feet": "mesh", "one_friction": False, "one_joint_speed": False}  # run_files.py's
+
+
+def plant_condition(cfg) -> dict:
+    """The conditions entries of the feet's shape, the friction and the joint speed an Isaac eval ran with: nothing for the ones all runs from before
+    2026-12-28 had, so that their results keep their conditions."""
+    return {k: getattr(cfg, k) for k, old in OLDER_PLANT.items() if getattr(cfg, k) != old}
+
+
+def plant_override_suffix(argv: list[str]) -> str:
+    """The Isaac scorecards' file-name suffix when one of these is on the command line: _<key>_<value> each."""
+    given = dict(x.lstrip("+~").removeprefix("env.").split("=", 1) for x in argv if x.lstrip("+~").startswith(tuple(f"env.{k}=" for k in OLDER_PLANT)))
+    return "".join(f"_{k}_{given[k]}" for k in OLDER_PLANT if k in given)
+
+
 def reward_share_suffix(share: dict | None) -> str:
     """The file-name suffix of a pinned reward share: _share<v> when both are equal, else _share<L>-<A> (legs-arms)."""
     if share is None:

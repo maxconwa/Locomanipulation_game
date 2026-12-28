@@ -1,10 +1,12 @@
 """The port against main: fails when main's task changes under it. After porting the change, renew the snapshot with
 scripts/dump_config.py (its --check compares the whole config, in Isaac Lab's env)."""
+import ast
 import copy
 
 import pytest
 
 from locomanipulation_mjx import config, sources
+from locomanipulation_mjx.shared import GAME, REPO
 
 HZ = [100]
 
@@ -21,6 +23,17 @@ def test_snapshot_is_the_paper_task(hz):
     assert cfg["sim"]["dt"] == pytest.approx(1.0 / hz) and cfg["decimation"] == hz // 100
     assert config.terms(cfg["rewards"]["legs"]) and config.terms(cfg["rewards"]["arms"])
     assert "/home/" not in config._read(hz)
+
+
+def test_where_the_port_is_behind_main_is_written_down():
+    """config.OLDER: the snapshot has these values, main's defaults are others. One that main shares again has to leave the list."""
+    main = ast.parse((GAME / "tasks/locomanip_marl/locomanip_marl_env_cfg.py").read_text())
+    fields = next(n for n in main.body if isinstance(n, ast.ClassDef) and n.name == "LocoManipMarlEnvCfg").body
+    now = {n.target.id: ast.literal_eval(n.value) for n in fields if isinstance(n, ast.AnnAssign) and n.target.id in config.OLDER}
+    text = (REPO / "docs/isaac_jax_parity.md").read_text()
+    for name, value in config.OLDER.items():
+        assert now[name] != value, f"main has {name} = {value} too: take it out of config.OLDER"
+        assert all(config.load(hz)[name] == value for hz in HZ) and f"`{name}`" in text
 
 
 def test_differences_reports_a_changed_weight_range_and_term():

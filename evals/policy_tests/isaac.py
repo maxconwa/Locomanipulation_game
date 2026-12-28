@@ -62,7 +62,8 @@ CASES = K.load(args.cases)
 NAMES = [str(n) for n in CASES["joints"]]
 ARM_LINKS = [f"{side}_{part}_link" for side in ("left", "right") for part in
              ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow", "wrist_roll", "wrist_pitch", "wrist_yaw")]
-extra = [f"env.colliders={args.colliders}"] + hydra_args
+# every policy on the same robot, whatever it trained on: the one these tests' recordings were made with. A later argument (env.feet=block) wins
+extra = [f"env.colliders={args.colliders}", "env.feet=mesh", "env.one_friction=false", "env.one_joint_speed=false"] + hydra_args
 checkpoint, run_dir, task, _ = replay_run(args.checkpoint, None, extra)
 
 

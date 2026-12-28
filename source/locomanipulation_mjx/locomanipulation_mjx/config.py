@@ -4,6 +4,10 @@ import functools
 import json
 from pathlib import Path
 
+# Where this port is behind main: it trains on the feet's mesh, with a static and a dynamic friction, and its motors, rewards and critic read the simulator's joint
+# speed, as main did until 2026-12-28. dump_config.py writes the snapshot with these values, so a run's params/env.yaml says what it had.
+# Port one, then take it out here and renew the snapshot; tests/test_drift.py fails as soon as main has the same value.
+OLDER = {"feet": "mesh", "one_friction": False, "one_joint_speed": False}
 DATA = Path(__file__).with_name("data")
 GROUPS = ("events", "commands", "actions", "observations", "rewards", "terminations", "curriculum")
 

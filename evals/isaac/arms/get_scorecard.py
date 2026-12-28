@@ -93,7 +93,7 @@ def conditions_suffix(checkpoint: str, a) -> str:
     return suffix + C.reward_share_suffix(a.reward_share)
 
 
-COLLIDERS_SUFFIX = C.colliders_override_suffix(sys.argv[1:])  # read here: replay_run rewrites sys.argv
+COLLIDERS_SUFFIX = C.colliders_override_suffix(sys.argv[1:]) + C.plant_override_suffix(sys.argv[1:])  # read here: replay_run rewrites sys.argv
 ENGINE = launch.engine_of(sys.argv[1:])
 ENGINE_SUFFIX = f"_lab3-{ENGINE}" if ENGINE else ""
 ENGINE_CONDITION = {"engine": f"Isaac Lab 3.x {ENGINE}"} if ENGINE else {}
@@ -308,7 +308,7 @@ def main(env_cfg, agent_cfg: dict):
                   actions="zero" if args_cli.ik_only else "sampled" if args_cli.stochastic else "mean",
                   legs="policy" if coupled else "pinned",
                   **({"level": args_cli.level, "walk": "training", "standing": "riding"} if coupled else {}),
-                  extra_overrides=hydra_args, **ENGINE_CONDITION, **C.colliders_condition(env_cfg.colliders), **E.reward_share_condition(args_cli.reward_share)))
+                  extra_overrides=hydra_args, **ENGINE_CONDITION, **C.colliders_condition(env_cfg.colliders), **C.plant_condition(env_cfg), **E.reward_share_condition(args_cli.reward_share)))
     env.close()
     ref_path = out_base(checkpoint, argparse.Namespace(**{**vars(args_cli), "ik_only": True, "stochastic": False})) + ".json"
     ref = reference_for(res, ref_path)

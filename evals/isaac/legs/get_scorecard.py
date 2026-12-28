@@ -65,7 +65,7 @@ parser.add_argument("--reward_share", type=C.reward_share, default=None,
                     help="Pin the reward-share lambdas: `v` (both) or `legs/arms`.")
 
 
-COLLIDERS_SUFFIX = C.colliders_override_suffix(sys.argv[1:])  # read here: replay_run rewrites sys.argv
+COLLIDERS_SUFFIX = C.colliders_override_suffix(sys.argv[1:]) + C.plant_override_suffix(sys.argv[1:])  # read here: replay_run rewrites sys.argv
 ENGINE = launch.engine_of(sys.argv[1:])
 ENGINE_SUFFIX = f"_lab3-{ENGINE}" if ENGINE else ""
 ENGINE_CONDITION = {"engine": f"Isaac Lab 3.x {ENGINE}"} if ENGINE else {}
@@ -258,7 +258,7 @@ def main(env_cfg, agent_cfg: dict):
                   actions="sampled" if args_cli.stochastic else "mean",
                   arms=("policy" if coupled else "zero"), extra_overrides=hydra_args,
                   **({"commands": "training"} if args_cli.training_commands else {}),
-                  **ENGINE_CONDITION, **C.colliders_condition(env_cfg.colliders), **E.reward_share_condition(args_cli.reward_share)))
+                  **ENGINE_CONDITION, **C.colliders_condition(env_cfg.colliders), **C.plant_condition(env_cfg), **E.reward_share_condition(args_cli.reward_share)))
     rows = L.rows(res)
     scorecard.write(OUT, res, rows, L.header(res), L.footer(res))
     print(open(OUT + ".md").read())

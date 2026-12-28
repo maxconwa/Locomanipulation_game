@@ -1,4 +1,4 @@
-"""Write (or --check) the Isaac task's resolved config as this package reads it. Needs Isaac Lab (env_isaaclab):
+"""Write (or --check) the Isaac task's resolved config as this package reads it, with config.OLDER's values. Needs Isaac Lab (env_isaaclab):
 
     python source/locomanipulation_mjx/scripts/dump_config.py [--check] [--hz 100]
 """
@@ -50,6 +50,10 @@ code = 0
 try:
     cfg = load_cfg_from_registry(TASK, "env_cfg_entry_point")
     cfg.sim.dt, cfg.decimation = 1.0 / args.hz, args.hz // 100
+    for name, value in config.OLDER.items():  # where the port is behind main
+        if not hasattr(cfg, name):
+            raise AttributeError(f"main's config has no {name}: config.OLDER is out of date")
+        setattr(cfg, name, value)
     cfg.sync_derived()
     data = plain(cfg.to_dict())
     for key in ("viewer", "xr", "ui_window_class_type", "log_dir"):

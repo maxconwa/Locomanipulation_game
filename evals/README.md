@@ -268,6 +268,12 @@ without the setting: `old`; `env.colliders=...` overrides it, and the scorecard'
 `full` is in the conditions and the file name (`_full`), `old` adds nothing, so earlier results keep their hash and file.
 The paper's evals (`evals/paper/run.py`) use `old`. Checks: `evals/common/test_colliders.py`.
 
+## Feet, friction and joint speed (`env.feet`, `env.one_friction`, `env.one_joint_speed`)
+Since 2026-12-28 training has a flat block under each foot instead of the USD's mesh, one friction per foot (static = dynamic) and one joint speed for the motors, the
+rewards, the critic and the safety check (how far the joint moved). The Isaac evals rebuild a run with what it trained with; a run without these settings has the older ones. `env.feet=block`
+and the like override it, and the scorecard's file is then `..._feet_block`. The conditions name only the newer values, so earlier results keep their hash and file.
+`policy_tests/` puts every policy on the older robot, as its recordings were made; pass the three settings to change that. Checks: `evals/common/test_plant.py`.
+
 ## Seeds (`--seeding`)
 
 In the MuJoCo scorecards and the crouch test no two seeds share commands, robots or goals (`independent`, since 2026-12-23;

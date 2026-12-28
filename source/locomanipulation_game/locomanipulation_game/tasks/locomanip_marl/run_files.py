@@ -99,6 +99,7 @@ def evaluation_cfgs(env_cfg, agent_cfg: dict, checkpoint: str, run_dir: str):
     run_goal_pool(env_cfg, run_dir)
     run_physics_rate(env_cfg, run_dir)
     run_colliders(env_cfg, run_dir)
+    run_plant(env_cfg, run_dir)
     run_imu(env_cfg, run_dir)
     run_joint_vel_lowpass(env_cfg, run_dir)
     run_leg_action_lowpass(env_cfg, run_dir)
@@ -180,6 +181,28 @@ def run_colliders(env_cfg, run_dir: str) -> None:
         return
     env_cfg.colliders = trained_colliders(run_dir)
     print(f"[INFO] colliders as the run trained: {env_cfg.colliders}")
+    env_cfg.sync_derived()
+
+
+OLDER_PLANT = {"feet": "mesh", "one_friction": False, "one_joint_speed": False}
+"""How a run trained that doesn't record these settings: all runs on main from before 2026-12-28."""
+
+
+def trained_plant(run_dir: str) -> dict:
+    """The feet's shape, the friction and the joint speed the run trained with (<run>/params/env.yaml; OLDER_PLANT where it has no such key)."""
+    saved = read_run_env(run_dir) or {}
+    return {k: type(old)(saved.get(k, old)) for k, old in OLDER_PLANT.items()}
+
+
+def run_plant(env_cfg, run_dir: str) -> None:
+    """Give env_cfg trained_plant's settings. One on the command line (env.feet=block) stays."""
+    import sys
+
+    asked = env_override_keys(sys.argv[1:])
+    for key, value in trained_plant(run_dir).items():
+        if key not in asked:
+            setattr(env_cfg, key, value)
+    print(f"[INFO] as the run trained, or as asked: {', '.join(f'{k} {getattr(env_cfg, k)}' for k in OLDER_PLANT)}")
     env_cfg.sync_derived()
 
 

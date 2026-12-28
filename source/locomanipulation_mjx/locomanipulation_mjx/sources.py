@@ -8,6 +8,7 @@ import yaml
 
 from .shared import GAME, REPO
 
+LAB = ("model", "motion", "motors", "robot", "usd")  # of main's lab/: what the robot is and what is read of it; the rest is Isaac Lab 3.x's
 SKIP = ("skills", "arms_only", "legs_only", "whole_body", "run_files", "com_cache")  # other tasks, Isaac-only helpers
 
 
@@ -32,7 +33,7 @@ def digest_yaml(text: str) -> str:
 
 def hashes() -> dict[str, str]:
     task = GAME / "tasks/locomanip_marl"
-    files = [f for f in (*(GAME / "assets").glob("*.py"), *task.rglob("*.py")) if f.name != "__init__.py" and not any(s in f.stem for s in SKIP)]
+    files = [f for f in (*(GAME / "assets").glob("*.py"), *(GAME / f"lab/{n}.py" for n in LAB), *task.rglob("*.py")) if f.name != "__init__.py" and not any(s in f.stem for s in SKIP)]
     out = {f.relative_to(GAME).as_posix(): digest(f.read_text()) for f in sorted(files)}
     for f in sorted([*(GAME / "assets").glob("*.yaml"), task / "agents/skrl_mappo_cfg.yaml"]):
         out[f.relative_to(GAME).as_posix()] = digest_yaml(f.read_text())
