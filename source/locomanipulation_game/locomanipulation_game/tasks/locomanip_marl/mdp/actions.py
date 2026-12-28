@@ -19,12 +19,14 @@ from typing import TYPE_CHECKING
 
 from isaaclab.envs.mdp.actions import JointPositionAction, JointPositionActionCfg
 from isaaclab.utils import configclass
-from isaaclab.utils.math import (compute_pose_error, matrix_from_quat, quat_apply, quat_error_magnitude, quat_inv,
+from locomanipulation_game.lab.math import (compute_pose_error, matrix_from_quat, quat_apply, quat_error_magnitude, quat_inv,
                                  subtract_frame_transforms)
 
 from ..hip_roll_drive import motor_effort_limits
 from .payload import jacobian_at_offset
 from .warm_start_ramp import ramped_lowpass_alpha
+from locomanipulation_game.lab.robot import jacobians as lab_jacobians
+from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -39,7 +41,7 @@ __all__ = [
 
 def position_bounds(asset, joint_ids, joint_names, margin: float, joint_limits: dict | None):
     """(lower, upper) of each target, (N, J): the hard limits widened by margin, narrowed to joint_limits[name]."""
-    hard = asset.data.joint_pos_limits[:, joint_ids]
+    hard = lab_data(asset).joint_pos_limits[:, joint_ids]
     lower, upper = hard[..., 0] - margin, hard[..., 1] + margin
     for i, name in enumerate(joint_names):
         if joint_limits and name in joint_limits:
@@ -54,7 +56,7 @@ def torque_bounds(asset, joint_ids, headroom: float, joint_vel=None) -> tuple[to
     (hip_roll_drive.motor_effort_limits): [q + (-h tau + kd qd) / kp, q + (h tau + kd qd) / kp], with the configured
     gains (explicit actuators zero the sim's). joint_vel: qd over every robot joint as the encoders read it
     (env.encoder_joint_vel), which is what lmg_deploy's bound uses; None: PhysX's."""
-    data = asset.data
+    data = lab_data(asset)
     q, qd = data.joint_pos[:, joint_ids], (data.joint_vel if joint_vel is None else joint_vel)[:, joint_ids]
     kp, kd = data.default_joint_stiffness[:, joint_ids], data.default_joint_damping[:, joint_ids]
     tau = headroom * motor_effort_limits(asset)[:, joint_ids]
@@ -69,7 +71,7 @@ class _BoundedTargets(JointPositionAction):
         self._lower, self._upper = position_bounds(
             self._asset, self._joint_ids, self._joint_names, cfg.target_margin, cfg.joint_limits
         )
-        self._applied = self._asset.data.joint_pos[:, self._joint_ids].clone()
+        self._applied = lab_data(self._asset).joint_pos[:, self._joint_ids].clone()
 
     def _describe(self, extra: str = "") -> None:
         print(f"[INFO] {type(self).__name__}: {extra}targets within the hard limits +- {self.cfg.target_margin} rad"
@@ -88,7 +90,7 @@ class _BoundedTargets(JointPositionAction):
     def reset(self, env_ids: Sequence[int] | None = None) -> None:
         super().reset(env_ids)
         ids = slice(None) if env_ids is None else env_ids
-        self._applied[ids] = self._asset.data.joint_pos[ids][:, self._joint_ids]
+        self._applied[ids] = lab_data(self._asset).joint_pos[ids][:, self._joint_ids]
 
 
 class BoundedJointPositionAction(_BoundedTargets):
@@ -106,7 +108,7 @@ class BoundedJointPositionAction(_BoundedTargets):
         self._held = not bool(torch.as_tensor(self._scale).any())
         hz = float(cfg.target_lowpass_hz or 0.0)
         self._lowpass_alpha = 1.0 - math.exp(-2.0 * math.pi * hz * env.step_dt) if hz > 0.0 else 1.0
-        self._lowpass = self._asset.data.joint_pos[:, self._joint_ids].clone()
+        self._lowpass = lab_data(self._asset).joint_pos[:, self._joint_ids].clone()
         extra = "the default pose held (scale 0): " if self._held else ""
         if not self._held and hz > 0.0:
             ramp_note = ", ramped after warm-start" if cfg.ramp_lowpass else ""
@@ -147,7 +149,7 @@ class BoundedJointPositionAction(_BoundedTargets):
         super().reset(env_ids)
         ids = slice(None) if env_ids is None else env_ids
         self._beyond[ids] = 0.0
-        self._lowpass[ids] = self._asset.data.joint_pos[ids][:, self._joint_ids]
+        self._lowpass[ids] = lab_data(self._asset).joint_pos[ids][:, self._joint_ids]
 
 
 @configclass
@@ -219,7 +221,7 @@ class IKPostureArmAction(_BoundedTargets):
             self._upper_cols = [self._torso_col] + [c for cols in self._arm_cols for c in cols]
             self._upper_jac_cols = [self._torso_jac_col] + [c for cols in self._jac_cols for c in cols]
         self._residual = torch.zeros_like(self._raw_actions)  # the integrated residual, action units
-        self._rest = robot.data.default_joint_pos[:, self._joint_ids].clone()
+        self._rest = lab_data(robot).default_joint_pos[:, self._joint_ids].clone()
         self._ik_lower = self._lower + cfg.limit_margin
         self._ik_upper = self._upper - cfg.limit_margin
         self._row_weight = torch.tensor([1.0, 1.0, 1.0, cfg.rot_weight, cfg.rot_weight, cfg.rot_weight],
@@ -231,12 +233,12 @@ class IKPostureArmAction(_BoundedTargets):
             self._upper_joint_weights = torch.ones(len(self._upper_cols), device=self.device)
             self._upper_joint_weights[0] = cfg.torso_integral_weight
         self._posture = self._rest.clone()  # where the trajectory goes
-        self._ik_q = robot.data.joint_pos[:, self._joint_ids].clone()  # the trajectory's target, its own last value
+        self._ik_q = lab_data(robot).joint_pos[:, self._joint_ids].clone()  # the trajectory's target, its own last value
         self._traj_v = torch.zeros_like(self._ik_q)  # the trajectory's velocity (rad/s)
         self._frozen = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)  # the residual latched
         self._settled_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self._settle_steps = max(1, int(round(cfg.freeze_settle_s / env.step_dt)))
-        self._kp_nominal = robot.data.default_joint_stiffness[:, self._joint_ids].clone()
+        self._kp_nominal = lab_data(robot).default_joint_stiffness[:, self._joint_ids].clone()
         self._gravity = torch.zeros_like(self._ik_q)  # the last step's gravity offset (rad)
         self._integral = torch.zeros_like(self._ik_q)  # the pose error's integral (rad)
         self._integral_leak = math.exp(-env.step_dt / cfg.integral_leak_s)
@@ -273,7 +275,7 @@ class IKPostureArmAction(_BoundedTargets):
         if shift is None:
             return jac
         body = self._body_ids[arm]
-        r = quat_apply(self._asset.data.body_quat_w[:, body], -shift[:, body])  # world: moved centre -> URDF's
+        r = quat_apply(lab_data(self._asset).body_quat_w[:, body], -shift[:, body])  # world: moved centre -> URDF's
         return jacobian_at_offset(jac, r)
 
     def _wrist_and_jacobian(self, arm: int, jacobians: torch.Tensor, to_root: torch.Tensor, root_pos: torch.Tensor,
@@ -282,13 +284,13 @@ class IKPostureArmAction(_BoundedTargets):
         joints) rotated into that frame."""
         robot, body = self._asset, self._body_ids[arm]
         ee_pos, ee_quat = subtract_frame_transforms(
-            root_pos, root_quat, robot.data.body_pos_w[:, body], robot.data.body_quat_w[:, body])
+            root_pos, root_quat, lab_data(robot).body_pos_w[:, body], lab_data(robot).body_quat_w[:, body])
         jac = self._urdf_com_jacobian(jacobians[:, self._jac_body_ids[arm]][:, :, self._jac_cols[arm]], arm)  # world
         return ee_pos, ee_quat, torch.cat([torch.bmm(to_root, jac[:, :3]), torch.bmm(to_root, jac[:, 3:])], dim=1)
 
     def _gravity_offset(self, term, q: torch.Tensor) -> torch.Tensor:
         """(N, joints): minus each upper-body joint's gravity torque at q over its nominal kp."""
-        gravity_b = self._asset.data.projected_gravity_b * abs(self._env.sim.cfg.gravity[2])
+        gravity_b = lab_data(self._asset).projected_gravity_b * abs(self._env.sim.cfg.gravity[2])
         kin = term._kin
         if self._torso_col is not None:
             tau = kin.gravity_torques(q[:, self._upper_cols].to(kin.dtype), gravity_b).to(q.dtype)
@@ -319,12 +321,12 @@ class IKPostureArmAction(_BoundedTargets):
             for arm, cols in enumerate(self._arm_cols):
                 base[:, cols] = term.seed_q[:, arm]
         self._posture = torch.maximum(torch.minimum(base, self._ik_upper), self._ik_lower)
-        root_pos, root_quat = robot.data.root_pos_w, robot.data.root_quat_w
+        root_pos, root_quat = lab_data(robot).root_pos_w, lab_data(robot).root_quat_w
         self._ik_q = torch.maximum(torch.minimum(self._synchronized_step(), self._upper), self._lower)
         arrived = self._arrived(term)
         if cfg.integral_gain > 0.0:
             to_root = matrix_from_quat(quat_inv(root_quat))
-            jacobians = robot.root_physx_view.get_jacobians()
+            jacobians = lab_jacobians(robot)
             self._update_integral(term.believed_b, arrived, jacobians, to_root, root_pos, root_quat)
             if self._torso_col is not None:  # the torso's integral within the range it may use now
                 limit = cfg.integral_clamp * getattr(term, "torso_range_scale", 1.0)
@@ -348,7 +350,7 @@ class IKPostureArmAction(_BoundedTargets):
         robot = self._asset
         for arm, body in enumerate(self._body_ids):
             ee_pos, ee_quat = subtract_frame_transforms(
-                root_pos, root_quat, robot.data.body_pos_w[:, body], robot.data.body_quat_w[:, body])
+                root_pos, root_quat, lab_data(robot).body_pos_w[:, body], lab_data(robot).body_quat_w[:, body])
             on_goal &= torch.norm(ee_pos - term.believed_b[:, arm, :3], dim=-1) < cfg.freeze_pos_tol
             on_goal &= quat_error_magnitude(ee_quat, term.believed_b[:, arm, 3:]) < cfg.freeze_rot_tol
         settling = arrived & on_goal & ~self._frozen
@@ -366,7 +368,7 @@ class IKPostureArmAction(_BoundedTargets):
             jacs, errs = [], []
             for arm, body in enumerate(self._body_ids):
                 ee_pos, ee_quat = subtract_frame_transforms(
-                    root_pos, root_quat, robot.data.body_pos_w[:, body], robot.data.body_quat_w[:, body])
+                    root_pos, root_quat, lab_data(robot).body_pos_w[:, body], lab_data(robot).body_quat_w[:, body])
                 jac = self._urdf_com_jacobian(jacobians[:, self._jac_body_ids[arm]][:, :, self._upper_jac_cols], arm)
                 jac_b = torch.cat([torch.bmm(to_root, jac[:, :3]), torch.bmm(to_root, jac[:, 3:])], dim=1)
                 jacs.append(jac_b)
@@ -414,7 +416,7 @@ class IKPostureArmAction(_BoundedTargets):
         ids = slice(None) if env_ids is None else env_ids
         self._residual[ids] = 0.0
         self._posture[ids] = self._rest[ids]
-        self._ik_q[ids] = self._asset.data.joint_pos[ids][:, self._joint_ids]
+        self._ik_q[ids] = lab_data(self._asset).joint_pos[ids][:, self._joint_ids]
         self._traj_v[ids] = 0.0
         self._frozen[ids] = False
         self._settled_steps[ids] = 0

@@ -1,0 +1,39 @@
+"""lab/newton.py's speed cap: a hinge over its limit leaves the step at the limit, everything else keeps its bits."""
+import importlib
+import importlib.util
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+wp = pytest.importorskip("warp")
+HERE = Path(__file__).resolve().parents[1] / "locomanipulation_game/lab"
+spec = importlib.util.spec_from_file_location("lab_pkg_newton", HERE / "__init__.py", submodule_search_locations=[str(HERE)])
+pkg = importlib.util.module_from_spec(spec)
+sys.modules["lab_pkg_newton"] = pkg
+spec.loader.exec_module(pkg)
+N = importlib.import_module("lab_pkg_newton.newton")
+_cap = N._cap
+
+
+def test_speed_cap():
+    FREE, HINGE, dt = 4, 1, 0.01
+    kind, q_start, v_start = [FREE, HINGE, HINGE, HINGE, HINGE], [0, 7, 8, 9, 10], [0, 6, 7, 8, 9]
+    v = np.array([50.0] * 6 + [40.0, -40.0, 3.0, math.nan], np.float32)
+    q = np.arange(11, dtype=np.float32) * 0.1
+    Q, V = wp.array(q, dtype=float, device="cpu"), wp.array(v, dtype=float, device="cpu")
+    limit = wp.array([1.0] * 6 + [30.0] * 4, dtype=float, device="cpu")
+    ints = [wp.array(x, dtype=int, device="cpu") for x in (kind, q_start, v_start)]
+    wp.launch(_cap, dim=5, inputs=[*ints, limit, dt, HINGE], outputs=[Q, V], device="cpu")
+    assert V.numpy()[6:9].tolist() == [30.0, -30.0, 3.0] and np.isnan(V.numpy()[9])
+    assert (V.numpy()[:6] == 50.0).all() and (Q.numpy()[[*range(7), 9, 10]] == q[[*range(7), 9, 10]]).all()
+    assert np.allclose(Q.numpy()[7:9], [q[7] - dt * 10, q[8] + dt * 10])
+
+
+def test_a_robot_holds_its_friction_and_the_ground_none():
+    torch = pytest.importorskip("torch")
+    mu = torch.tensor([1.0, 0.3, 0.9, 0.5])
+    N.held(mu, torch.tensor([-1, 3, 3, 4]), 2.0)
+    torch.testing.assert_close(mu, torch.tensor([0.0, 0.6, 1.8, 1.0]))

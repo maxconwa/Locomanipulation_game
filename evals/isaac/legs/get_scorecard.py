@@ -40,6 +40,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
+sys.path.insert(0, os.path.join(sys.path[0], "scripts", "skrl"))
+import launch  # noqa: E402  (scripts/skrl/launch.py: 2.3 or 3.x)
 from evals.common import conditions as C  # noqa: E402
 from evals.common import dispatch, outputs, runs  # noqa: E402
 
@@ -64,6 +66,9 @@ parser.add_argument("--reward_share", type=C.reward_share, default=None,
 
 
 COLLIDERS_SUFFIX = C.colliders_override_suffix(sys.argv[1:])  # read here: replay_run rewrites sys.argv
+ENGINE = launch.engine_of(sys.argv[1:])
+ENGINE_SUFFIX = f"_lab3-{ENGINE}" if ENGINE else ""
+ENGINE_CONDITION = {"engine": f"Isaac Lab 3.x {ENGINE}"} if ENGINE else {}
 
 
 def out_base(checkpoint: str, a) -> str:
@@ -72,7 +77,7 @@ def out_base(checkpoint: str, a) -> str:
     if a.arms_checkpoint:
         other = run_dir if a.arms_checkpoint == "same" else runs.run_dir_of(a.arms_checkpoint)
         suffix += f"_with_{runs.short(other)}_{runs.step_of(checkpoint if a.arms_checkpoint == 'same' else a.arms_checkpoint)}"
-    suffix += C.reward_share_suffix(a.reward_share) + COLLIDERS_SUFFIX
+    suffix += C.reward_share_suffix(a.reward_share) + COLLIDERS_SUFFIX + ENGINE_SUFFIX
     return str(outputs.base(runs.name(run_dir), "isaac", "legs", "scorecard", runs.step_of(checkpoint), suffix))
 
 
@@ -81,25 +86,21 @@ if __name__ == "__main__" and "--run" in sys.argv:
     sys.exit(dispatch.run_steps("evals.isaac.legs.get_scorecard", a.run, a.steps, lambda c: out_base(c, a), a.force,
                                 dispatch.strip(sys.argv[1:], {"--run", "--steps"})))
 
-from isaaclab.app import AppLauncher  # noqa: E402
-
-AppLauncher.add_app_launcher_args(parser)
-args_cli, hydra_args = parser.parse_known_args()
+sys.argv.append("--headless")
+args_cli, hydra_args, simulation_app = launch.start(parser)
 if args_cli.checkpoint is None:
     parser.error("--checkpoint or --run is required")
-args_cli.headless = True
-simulation_app = AppLauncher(args_cli).app
 
 import gymnasium as gym  # noqa: E402
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # noqa: E402
 
-from isaaclab.utils.math import euler_xyz_from_quat  # noqa: E402
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
-from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
+from locomanipulation_game.lab.math import euler_xyz_from_quat  # noqa: E402
+from locomanipulation_game.lab.view import data  # noqa: E402
 from locomanipulation_game.assets.h1_2 import FOOT_LINK_NAMES, LOWER_JOINT_NAMES, TORSO_LINK_NAME  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
     evaluation_cfgs, replay_run, state_checkpoint_for)
@@ -151,7 +152,7 @@ if coupled:
     E.check_runs_compatible(run_dir, runs.run_dir_of(arms_ckpt))
 
 
-@hydra_task_config(args_cli.task, "skrl_mappo_cfg_entry_point")
+@launch.task_config(args_cli.task, "skrl_mappo_cfg_entry_point", args_cli)
 def main(env_cfg, agent_cfg: dict):
     env_cfg.scene.num_envs = args_cli.num_envs
     env_cfg.sim.device = args_cli.device
@@ -225,17 +226,17 @@ def main(env_cfg, agent_cfg: dict):
             done = terminated[agent].cpu().numpy()
             fell_at = np.where(done & (fell_at == T), k, fell_at)
             estop[:, k] = base.golem_tripped.cpu().numpy()
-            q = robot.data.root_quat_w
+            q = data(robot).root_quat_w
             yaw = torch.atan2(2 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1 - 2 * (q[:, 2] ** 2 + q[:, 3] ** 2))
-            vw = robot.data.root_lin_vel_w
+            vw = data(robot).root_lin_vel_w
             c, s = torch.cos(yaw), torch.sin(yaw)
             rec["vel"][:, k] = torch.stack([c * vw[:, 0] + s * vw[:, 1], -s * vw[:, 0] + c * vw[:, 1],
-                                            robot.data.root_ang_vel_w[:, 2]], 1).cpu().numpy()
-            rec["q"][:, k] = robot.data.joint_pos[:, legs].cpu().numpy()
-            roll, pitch, _ = euler_xyz_from_quat(robot.data.body_quat_w[:, torso])
+                                            data(robot).root_ang_vel_w[:, 2]], 1).cpu().numpy()
+            rec["q"][:, k] = data(robot).joint_pos[:, legs].cpu().numpy()
+            roll, pitch, _ = euler_xyz_from_quat(data(robot).body_quat_w[:, torso])
             rec["rp"][:, k] = torch.stack([roll, pitch], 1).cpu().numpy()
-            rec["foot_z"][:, k] = robot.data.body_pos_w[:, feet, 2].cpu().numpy()
-            rec["contact"][:, k] = (contacts.data.net_forces_w_history[:, :, feet_c, 2].max(dim=1).values > 5.0).cpu().numpy()
+            rec["foot_z"][:, k] = data(robot).body_pos_w[:, feet, 2].cpu().numpy()
+            rec["contact"][:, k] = (data(contacts).net_forces_w_history[:, :, feet_c, 2].max(dim=1).values > 5.0).cpu().numpy()
             if coupled:
                 pe, re_ = arm.errors()
                 arm_rec["pos"][:, k], arm_rec["rot"][:, k] = pe.cpu().numpy(), re_.cpu().numpy()
@@ -257,7 +258,7 @@ def main(env_cfg, agent_cfg: dict):
                   actions="sampled" if args_cli.stochastic else "mean",
                   arms=("policy" if coupled else "zero"), extra_overrides=hydra_args,
                   **({"commands": "training"} if args_cli.training_commands else {}),
-                  **C.colliders_condition(env_cfg.colliders), **E.reward_share_condition(args_cli.reward_share)))
+                  **ENGINE_CONDITION, **C.colliders_condition(env_cfg.colliders), **E.reward_share_condition(args_cli.reward_share)))
     rows = L.rows(res)
     scorecard.write(OUT, res, rows, L.header(res), L.footer(res))
     print(open(OUT + ".md").read())
@@ -267,4 +268,5 @@ def main(env_cfg, agent_cfg: dict):
 
 if __name__ == "__main__":
     main()
-    simulation_app.close()
+    if simulation_app is not None:
+        simulation_app.close()

@@ -50,6 +50,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
+sys.path.insert(0, os.path.join(sys.path[0], "scripts", "skrl"))
+import launch  # noqa: E402  (scripts/skrl/launch.py: 2.3 or 3.x)
 from evals.common import conditions as C  # noqa: E402
 from evals.common import dispatch, outputs, runs  # noqa: E402
 
@@ -92,11 +94,14 @@ def conditions_suffix(checkpoint: str, a) -> str:
 
 
 COLLIDERS_SUFFIX = C.colliders_override_suffix(sys.argv[1:])  # read here: replay_run rewrites sys.argv
+ENGINE = launch.engine_of(sys.argv[1:])
+ENGINE_SUFFIX = f"_lab3-{ENGINE}" if ENGINE else ""
+ENGINE_CONDITION = {"engine": f"Isaac Lab 3.x {ENGINE}"} if ENGINE else {}
 
 
 def out_base(checkpoint: str, a) -> str:
     name = runs.name(runs.run_dir_of(checkpoint))
-    tail = conditions_suffix(checkpoint, a) + COLLIDERS_SUFFIX
+    tail = conditions_suffix(checkpoint, a) + COLLIDERS_SUFFIX + ENGINE_SUFFIX
     if a.ik_only:
         return str(outputs.base(name, "isaac", "arms", "scorecard_ik_only" + tail, None))
     return str(outputs.base(name, "isaac", "arms", "scorecard", runs.step_of(checkpoint),
@@ -118,14 +123,10 @@ if __name__ == "__main__" and "--run" in sys.argv:
                                passthrough)
     sys.exit(code)
 
-from isaaclab.app import AppLauncher  # noqa: E402
-
-AppLauncher.add_app_launcher_args(parser)
-args_cli, hydra_args = parser.parse_known_args()
+sys.argv.append("--headless")
+args_cli, hydra_args, simulation_app = launch.start(parser)
 if args_cli.checkpoint is None:
     parser.error("--checkpoint or --run is required")
-args_cli.headless = True
-simulation_app = AppLauncher(args_cli).app
 
 import gymnasium as gym  # noqa: E402
 import numpy as np  # noqa: E402
@@ -133,9 +134,10 @@ import torch  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # noqa: E402
 
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
-from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
+from locomanipulation_game.lab.motion import joint_vel  # noqa: E402
+from locomanipulation_game.lab.view import data  # noqa: E402
 from locomanipulation_game.assets.h1_2 import ARM_JOINT_NAMES  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
     evaluation_cfgs, replay_run, state_checkpoint_for)
@@ -208,14 +210,14 @@ def run_goals(base, runner, arm, robot, arm_joints, walk_cmds=None):
             fell[:, g] |= step(g).cpu().numpy()
             pe, re_ = arm.errors()
             err[:, g, k], rot_t[:, g, k] = pe.cpu().numpy(), re_.cpu().numpy()
-            pos[:, g, k] = robot.data.body_pos_w[:, arm.body_ids].cpu().numpy()
-            qd[:, g, k] = robot.data.joint_vel[:, arm_joints].cpu().numpy()
+            pos[:, g, k] = data(robot).body_pos_w[:, arm.body_ids].cpu().numpy()
+            qd[:, g, k] = joint_vel(robot)[:, arm_joints].cpu().numpy()
             # the legs: the command the policy sees, and the pelvis velocity in the yaw frame with the yaw rate
-            q = robot.data.root_quat_w
+            q = data(robot).root_quat_w
             yaw = torch.atan2(2 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1 - 2 * (q[:, 2] ** 2 + q[:, 3] ** 2))
-            vw, c, s = robot.data.root_lin_vel_w, torch.cos(yaw), torch.sin(yaw)
+            vw, c, s = data(robot).root_lin_vel_w, torch.cos(yaw), torch.sin(yaw)
             vel_rec[:, g, k] = torch.stack([c * vw[:, 0] + s * vw[:, 1], -s * vw[:, 0] + c * vw[:, 1],
-                                            robot.data.root_ang_vel_w[:, 2]], 1).cpu().numpy()
+                                            data(robot).root_ang_vel_w[:, 2]], 1).cpu().numpy()
             cmd[:, g, k] = vel.command[:, :3].cpu().numpy()
         reached[:, g] = arm.goal_reached.cpu().numpy()
         print(f"[INFO] goal {g + 1}/{G}{' (walking)' if walk_cmds is not None else ''}: reached"
@@ -250,7 +252,7 @@ if coupled:
     E.check_runs_compatible(run_dir, runs.run_dir_of(legs_ckpt))
 
 
-@hydra_task_config(task, "skrl_mappo_cfg_entry_point")
+@launch.task_config(task, "skrl_mappo_cfg_entry_point", args_cli)
 def main(env_cfg, agent_cfg: dict):
     env_cfg.scene.num_envs = args_cli.num_envs
     env_cfg.sim.device = args_cli.device
@@ -306,7 +308,7 @@ def main(env_cfg, agent_cfg: dict):
                   actions="zero" if args_cli.ik_only else "sampled" if args_cli.stochastic else "mean",
                   legs="policy" if coupled else "pinned",
                   **({"level": args_cli.level, "walk": "training", "standing": "riding"} if coupled else {}),
-                  extra_overrides=hydra_args, **C.colliders_condition(env_cfg.colliders), **E.reward_share_condition(args_cli.reward_share)))
+                  extra_overrides=hydra_args, **ENGINE_CONDITION, **C.colliders_condition(env_cfg.colliders), **E.reward_share_condition(args_cli.reward_share)))
     env.close()
     ref_path = out_base(checkpoint, argparse.Namespace(**{**vars(args_cli), "ik_only": True, "stochastic": False})) + ".json"
     ref = reference_for(res, ref_path)
@@ -318,4 +320,5 @@ def main(env_cfg, agent_cfg: dict):
 
 if __name__ == "__main__":
     main()
-    simulation_app.close()
+    if simulation_app is not None:
+        simulation_app.close()

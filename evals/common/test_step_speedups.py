@@ -83,6 +83,7 @@ def test_integrate_rotors_matches_eager():
     _stub_isaac()
     hd = _load("locomanipulation_game.assets.h1_2_dynamics", PKG / "assets" / "h1_2_dynamics.py")
     lmg = types.ModuleType("locomanipulation_game")
+    lmg.__path__ = [str(PKG)]  # lab/ is imported from the folder
     assets = types.ModuleType("locomanipulation_game.assets")
     assets.__path__ = [str(PKG / "assets")]
     assets.h1_2_dynamics = hd
@@ -146,6 +147,7 @@ def test_golem_estop_step_matches_eager():
     _stub_isaac()
     hl = _load("locomanipulation_game.assets.h1_2_limits", PKG / "assets" / "h1_2_limits.py")
     lmg = types.ModuleType("locomanipulation_game")
+    lmg.__path__ = [str(PKG)]  # lab/ is imported from the folder
     assets = types.ModuleType("locomanipulation_game.assets")
     assets.__path__ = [str(PKG / "assets")]
     assets.h1_2_limits = hl

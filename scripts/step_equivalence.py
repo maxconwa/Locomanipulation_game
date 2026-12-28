@@ -45,6 +45,9 @@ if len(sys.argv) > 1 and sys.argv[1] == "compare":
     print(f"worst abs difference {worst:.3e}")
     sys.exit(0)
 
+import importlib.util
+if importlib.util.find_spec("isaaclab_newton"):
+    raise SystemExit("not ported to Isaac Lab 3.x yet: run it under 2.3 (env_isaaclab)")
 from isaaclab.app import AppLauncher  # noqa: E402
 
 AppLauncher.add_app_launcher_args(p)

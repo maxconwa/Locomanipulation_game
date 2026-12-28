@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import torch
 
+from locomanipulation_game.lab.view import is_new
+
 
 class ComCachedView:
     """Forwards everything to a PhysX tensor view except get_coms(), answered from a cached device copy (a clone per
@@ -36,6 +38,8 @@ def cache_coms(env) -> None:
     """After the startup events: the robot's ArticulationData and the scene's IMUs read COMs from a cached copy."""
     from isaaclab.sensors import Imu
     robot = env.scene["robot"]
+    if is_new(robot.data):
+        return  # 3.x keeps its state on the device; there is no such read
     robot.data._root_physx_view = ComCachedView(robot.data._root_physx_view, env.device)
     for sensor in env.scene.sensors.values():
         if isinstance(sensor, Imu):

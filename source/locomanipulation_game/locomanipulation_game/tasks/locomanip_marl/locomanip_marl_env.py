@@ -39,7 +39,7 @@ from isaaclab.managers import (
     RewardManager,
     TerminationManager,
 )
-from isaaclab.utils.math import quat_apply_inverse
+from locomanipulation_game.lab.math import quat_apply_inverse
 
 from .golem_safety import JOINT_STOPS, GolemEstopMonitor
 from .hip_roll_drive import HIP_ROLL_GROUP, reported_joint_state
@@ -51,6 +51,11 @@ from .lowstate_imu import LowstateImu
 from .smoothness import MeanActions
 from .symmetry import LegsMirrorSpec
 from .locomanip_marl_env_cfg import ARM_COMMAND, LocoManipMarlEnvCfg
+from locomanipulation_game.lab.model import shape_friction
+from locomanipulation_game.lab.robot import body_props, imu_reading, refresh_after_reset
+from locomanipulation_game.lab.engines import ready
+from locomanipulation_game.lab.motion import JointMotion, attach
+from locomanipulation_game.lab.view import data as lab_data
 
 
 class LocoManipMarlEnv(DirectMARLEnv):
@@ -61,6 +66,14 @@ class LocoManipMarlEnv(DirectMARLEnv):
         cfg.sync_derived()
         super().__init__(cfg, render_mode, **kwargs)
         self._set_measured_joint_limits()
+        ready(self)
+        # how the joints move (lab/motion.py): what the encoders read (hip_roll_drive.reported_joint_state) and, with
+        # cfg.one_joint_speed, everybody else; None: always the engine's own speed
+        self.joint_motion = JointMotion(self.scene["robot"], self.physics_dt) if cfg.joint_vel_from_motion else None
+        if cfg.one_joint_speed:
+            attach(self.scene["robot"], self.joint_motion)
+        print(f"[INFO] joint speeds: the encoders read {'the movement' if self.joint_motion else 'the engine'}, motors, critic,"
+              f" rewards and safety check {'the movement' if cfg.one_joint_speed else 'the engine'}")
         self._set_soft_joint_limits()
         # each episode's own length in policy steps (cfg.episode_length_range_s; mdp.episode_limit_reached), drawn at
         # its reset; None: every episode max_episode_length (episode_length_range_s None)
@@ -96,13 +109,6 @@ class LocoManipMarlEnv(DirectMARLEnv):
         # the hip rolls' series drive (cfg.hip_roll_drive; hip_roll_drive.py), whose rotors the encoders read; None:
         # rigid hip rolls
         self.hip_roll_drive = self._robot.actuators[HIP_ROLL_GROUP] if self.cfg.hip_roll_drive.enabled else None
-        # the joint velocities the encoders read (hip_roll_drive.reported_joint_state): the movement since the last
-        # sample, one per physics step (_sample_imu), PhysX's velocity at an episode's start; None: always PhysX's
-        self.encoder_joint_vel, self._encoder_last_pos = None, None
-        if self.cfg.joint_vel_from_motion:
-            self.encoder_joint_vel = self._robot.data.joint_vel.clone()
-            self._encoder_last_pos = torch.full_like(self.encoder_joint_vel, torch.nan)
-        print(f"[INFO] encoder joint velocities: {'the movement' if self.cfg.joint_vel_from_motion else 'PhysX'}")
         # the joint velocities as /lowstate reports them: the drivers' low-pass on cfg.joint_vel_lowpass_joints, one
         # sample per physics substep with the IMU's (mdp.joint_vel_rel_reported reads it; None: unfiltered)
         self.joint_vel_lowpass, self.joint_vel_lowpass_ids = None, []
@@ -172,7 +178,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self._refresh_delay_back()
             depth = -(-max_high // self.cfg.decimation)  # a delay of d substeps reaches back ceil(d / decimation) steps
             self._target_history = [
-                self._robot.data.joint_pos[:, term._joint_ids].unsqueeze(1).repeat(1, depth + 1, 1).clone()
+                lab_data(self._robot).joint_pos[:, term._joint_ids].unsqueeze(1).repeat(1, depth + 1, 1).clone()
                 for term in self._delay_terms
             ]
             ws = self.cfg.action_delay_warm_start_range
@@ -369,13 +375,12 @@ class LocoManipMarlEnv(DirectMARLEnv):
             if self._drive_ramped:  # the rigid flags drawn again from the warm start's share (place() follows)
                 self.hip_roll_drive.redraw_rigid(env_ids, self.hip_roll_rigid_prob)
             ids = self.hip_roll_drive.joint_indices
-            self.hip_roll_drive.place(env_ids, self._robot.data.joint_pos[env_ids][:, ids],
-                                      self._robot.data.joint_vel[env_ids][:, ids])
+            self.hip_roll_drive.place(env_ids, lab_data(self._robot).joint_pos[env_ids][:, ids],
+                                      lab_data(self._robot).joint_vel[env_ids][:, ids])
         self._refresh_sensors_after_reset(env_ids)
         self.lowstate_imu.reset(env_ids)
-        if self.encoder_joint_vel is not None:  # the reset moved the joints: no movement to read yet
-            self._encoder_last_pos[env_ids] = torch.nan
-            self.encoder_joint_vel[env_ids] = self._robot.data.joint_vel[env_ids]
+        if self.joint_motion is not None:
+            self.joint_motion.restart(env_ids)
         if self.joint_vel_lowpass is not None:
             self.joint_vel_lowpass.reset(env_ids)
         if getattr(self, "encoder_offset", None) is not None:
@@ -398,7 +403,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self._delay_steps[env_ids] = torch.randint(low, high + 1, (len(env_ids),), device=self.device)
             self._refresh_delay_back()
             for term, history in zip(self._delay_terms, self._target_history):
-                history[env_ids] = self._robot.data.joint_pos[env_ids][:, term._joint_ids].unsqueeze(1)
+                history[env_ids] = lab_data(self._robot).joint_pos[env_ids][:, term._joint_ids].unsqueeze(1)
         for agent, manager in self.reward_managers.items():
             for key, value in manager.reset(env_ids).items():
                 log[key.replace("Episode_Reward/", f"Episode_Reward/{agent}/", 1)] = value
@@ -486,7 +491,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         ids = env_ids[self._prepose.active[env_ids]]
         if len(ids) > 0:
             self.command_manager.get_term("base_velocity").stand(ids)
-            default = self._robot.data.default_joint_pos[ids]
+            default = lab_data(self._robot).default_joint_pos[ids]
             for term, history in zip(self._delay_terms, self._target_history):
                 history[ids] = default[:, term._joint_ids].unsqueeze(1)
         prepose = self._prepose.active[env_ids].float()
@@ -500,8 +505,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         cached = getattr(self, "_physx_props", None)
         if cached is not None:
             return cached
-        view = self._robot.root_physx_view
-        props = (view.get_masses(), view.get_material_properties())
+        props = (body_props(self._robot)["mass"], shape_friction(self._robot))
         redrawn = {"randomize_rigid_body_mass", "randomize_rigid_body_material"}
         reset_terms = self.event_manager._mode_term_cfgs.get("reset", [])
         names = {getattr(c.func, "__name__", type(c.func).__name__) for c in reset_terms}
@@ -509,17 +513,16 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self._physx_props = props
         return props
 
+    @property
+    def encoder_joint_vel(self) -> torch.Tensor | None:
+        """The joint speeds the encoders read, (N, joints); None: the engine's."""
+        return None if self.joint_motion is None else self.joint_motion.vel
+
     def _sample_imu(self):
         """One /lowstate IMU sample of the current physics state (lowstate_imu.LowstateImu.sample)."""
-        data = self.scene["imu"].data
-        self.lowstate_imu.sample(data.quat_w, data.ang_vel_b)
-        if self.encoder_joint_vel is not None:
-            joint_pos = self._robot.data.joint_pos
-            moved = (joint_pos - self._encoder_last_pos) / self.physics_dt
-            self.encoder_joint_vel = torch.where(torch.isnan(self._encoder_last_pos), self._robot.data.joint_vel, moved)
-            self._encoder_last_pos = joint_pos.clone()
+        self.lowstate_imu.sample(*imu_reading(self))
         if self.joint_vel_lowpass is not None:  # the drivers' velocity low-pass, sampled with the IMU
-            joint_vel = reported_joint_state(self, self._robot.data.joint_pos, self._robot.data.joint_vel)[1]
+            joint_vel = reported_joint_state(self, lab_data(self._robot).joint_pos, lab_data(self._robot).joint_vel)[1]
             self.joint_vel_lowpass(joint_vel[:, self.joint_vel_lowpass_ids])
 
     def support_share(self) -> torch.Tensor:
@@ -721,11 +724,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         rolls' series drive, advanced every env's rotors a physics step: the reset ones off what place() set), and
         whose joint commands and wrenches the next step writes anyway.
         """
-        self.sim.forward()
-        imu = self.scene["imu"]
-        data = imu.data  # recomputes the reset envs from the refreshed view and stores their velocity
-        data.lin_acc_b[env_ids] = quat_apply_inverse(data.quat_w[env_ids], imu._gravity_bias_w[env_ids])
-        data.ang_acc_b[env_ids] = 0.0
+        refresh_after_reset(self, env_ids)
 
     def _set_measured_joint_limits(self):
         """The USD's joint position limits replaced by GolemSysID's measured stops (golem_safety.JOINT_STOPS, from
@@ -739,7 +738,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         names = list(JOINT_STOPS)
         ids = robot.find_joints(names, preserve_order=True)[0]
         limits = torch.tensor([JOINT_STOPS[n] for n in names], device=self.device).unsqueeze(0).repeat(self.num_envs, 1, 1)
-        old = robot.data.joint_pos_limits[0, ids].tolist()
+        old = lab_data(robot).joint_pos_limits[0, ids].tolist()
         robot.write_joint_position_limit_to_sim(limits, joint_ids=ids)
         moved = {n: [round(v, 4) for v in JOINT_STOPS[n]] for n, o in zip(names, old)
                  if max(abs(o[0] - JOINT_STOPS[n][0]), abs(o[1] - JOINT_STOPS[n][1])) > 1e-4}
@@ -753,9 +752,9 @@ class LocoManipMarlEnv(DirectMARLEnv):
         robot = self.scene["robot"]
         for pattern, factor in self.cfg.soft_joint_pos_limit_factors.items():
             ids, names = robot.find_joints(pattern)
-            hard = robot.data.joint_pos_limits[:, ids]
+            hard = lab_data(robot).joint_pos_limits[:, ids]
             mean, half_range = hard.mean(dim=-1), 0.5 * (hard[..., 1] - hard[..., 0])
-            robot.data.soft_joint_pos_limits[:, ids, 0] = mean - factor * half_range
-            robot.data.soft_joint_pos_limits[:, ids, 1] = mean + factor * half_range
-            limits = [[round(v, 3) for v in pair] for pair in robot.data.soft_joint_pos_limits[0, ids].tolist()]
+            lab_data(robot).soft_joint_pos_limits[:, ids, 0] = mean - factor * half_range
+            lab_data(robot).soft_joint_pos_limits[:, ids, 1] = mean + factor * half_range
+            limits = [[round(v, 3) for v in pair] for pair in lab_data(robot).soft_joint_pos_limits[0, ids].tolist()]
             print(f"[INFO] Soft joint limits at {factor} of the hard range: {dict(zip(names, limits))}")

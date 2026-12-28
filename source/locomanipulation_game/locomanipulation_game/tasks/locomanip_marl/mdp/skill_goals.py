@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING
 
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
-from isaaclab.utils.math import quat_unique, yaw_quat
+from locomanipulation_game.lab.math import quat_unique, yaw_quat
 
 from .arm_kinematics import matrix_from_quat, quat_from_matrix, rotation_error
 from .commands import ArmTargetsCommand, ArmTargetsCommandCfg, _add_weighted_mean, _apply, _relative
@@ -45,6 +45,8 @@ from ..terrain import ground_height
 from .legs_rewards import standing_command
 from .rewards import _action_term_slice
 from ..smoothness import rate_l2
+from locomanipulation_game.lab.motion import joint_vel as joint_speed
+from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv, ManagerBasedRLEnv
@@ -312,7 +314,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
         if not self.world_flag.any() and not self.world_fixed.any():
             return
         cfg = self.cfg
-        root_quat = self.robot.data.root_quat_w
+        root_quat = lab_data(self.robot).root_quat_w
         stance, heading = self._stance_frame(), yaw_quat(root_quat)
         slow = (self._command_speed() < cfg.world_max_speed) & self.arm_mode & ~self.rest_goal
         # where the world-fixed goals sit relative to the stance frame now, against where they were drawn
@@ -373,7 +375,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
         self._goal_steps_s += goal
         self._settle_steps += goal * settled.float()
         self._fixed_steps += goal * self.world_fixed.any(dim=1).float()
-        speed = self.robot.data.body_lin_vel_w[:, self.body_ids].norm(dim=-1).amax(dim=1)
+        speed = lab_data(self.robot).body_lin_vel_w[:, self.body_ids].norm(dim=-1).amax(dim=1)
         self._near_steps += goal * settled.float()
         self._near_speed += speed * goal * settled.float()
 
@@ -443,7 +445,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
         axis = torch.nn.functional.normalize(torch.randn_like(poses[..., :3]), dim=-1)
         half = 0.5 * cfg.posture_rot_noise * torch.rand_like(poses[..., 0])
         dq = torch.cat([torch.cos(half).unsqueeze(-1), axis * torch.sin(half).unsqueeze(-1)], dim=-1)
-        from isaaclab.utils.math import quat_mul
+        from locomanipulation_game.lab.math import quat_mul
         out[..., 3:] = quat_unique(quat_mul(dq.reshape(-1, 4), poses[..., 3:].reshape(-1, 4))).view_as(dq)
         return out
 
@@ -454,7 +456,7 @@ class SkillTargetsCommand(ArmTargetsCommand):
         goal_v = torch.where(keep, self.goal_v[ids], goal_v)
         self.goal_v[ids] = goal_v
         self.goal_nominal[ids] = torch.where(keep, self.goal_nominal[ids], goal_v)
-        root_pos, root_quat = self.robot.data.root_pos_w[ids], self.robot.data.root_quat_w[ids]
+        root_pos, root_quat = lab_data(self.robot).root_pos_w[ids], lab_data(self.robot).root_quat_w[ids]
         anchored = _apply(self._stance_frame(ids), yaw_quat(root_quat), goal_v)
         # a moved world-fixed arm: its new goal anchored in the world where the stance frame is now
         fixed = self.world_fixed[ids] & moved
@@ -725,7 +727,7 @@ def arm_near_goal_velocity_l2(env: ManagerBasedRLEnv, command_name: str, pos_tol
     ang_weight x its squared angular speed (rad/s)^2, relative to its goal's frame: the world for a world-fixed
     arm, else the pelvis's linear and angular velocity removed (the goal rides on the stance frame)."""
     term = env.command_manager.get_term(command_name)
-    data = env.scene[term.cfg.asset_name].data
+    data = lab_data(env.scene[term.cfg.asset_name])
     v = data.body_lin_vel_w[:, term.body_ids]
     w = data.body_ang_vel_w[:, term.body_ids]
     fixed = getattr(term, "world_fixed", torch.zeros_like(v[..., 0], dtype=torch.bool)).unsqueeze(-1)
@@ -746,14 +748,14 @@ def arm_near_goal_action_rate_l2(env: ManagerBasedRLEnv, command_name: str, acti
 def torso_near_goal_velocity_l2(env: ManagerBasedRLEnv, command_name: str, asset_cfg: SceneEntityCfg, pos_tol: float,
                                 rot_tol: float) -> torch.Tensor:
     """asset_cfg's joints' squared velocity, summed, while any wrist is within pos_tol / rot_tol of its goal."""
-    dq = env.scene[asset_cfg.name].data.joint_vel[:, asset_cfg.joint_ids]
+    dq = joint_speed(env.scene[asset_cfg.name])[:, asset_cfg.joint_ids]
     return dq.square().sum(dim=1) * _near_goal(env, command_name, pos_tol, rot_tol).any(dim=1).float()
 
 
 def joint_near_limit_sq(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, limit: float, margin: float) -> torch.Tensor:
     """Summed over asset_cfg's joints: ((|q| - (limit - margin)) / margin)^2, clamped to [0, 1] before squaring: 0
     up to margin (rad) inside the symmetric limit (rad), 1 at it."""
-    q = env.scene[asset_cfg.name].data.joint_pos[:, asset_cfg.joint_ids].abs()
+    q = lab_data(env.scene[asset_cfg.name]).joint_pos[:, asset_cfg.joint_ids].abs()
     return ((q - (limit - margin)) / margin).clamp(0.0, 1.0).square().sum(dim=1)
 
 
@@ -763,7 +765,7 @@ def stance_symmetry_l2(env: ManagerBasedRLEnv, left_cfg: SceneEntityCfg, right_c
     """While standing is commanded: sum of (q_left - mirror * q_right)^2 over the paired leg joints (mirror -1 for
     the roll and yaw joints, whose signs flip between the sides), plus roll_weight x the pelvis's roll^2 (rad, from
     the projected gravity)."""
-    data = env.scene[left_cfg.name].data
+    data = lab_data(env.scene[left_cfg.name])
     sign = torch.tensor(mirror, device=env.device)
     diff = data.joint_pos[:, left_cfg.joint_ids] - sign * data.joint_pos[:, right_cfg.joint_ids]
     g = data.projected_gravity_b
@@ -785,7 +787,7 @@ def stance_height_exp(env: ManagerBasedRLEnv, height: float, std: float, arm_com
                       command_name: str = "base_velocity") -> torch.Tensor:
     """exp(-((h - height) / std)^2) on the pelvis's height h over the ground while standing is commanded and the arm
     goal needs no crouch (needs_legs): the stance the arm goals are drawn for, held while the arms move. 0 otherwise."""
-    data = env.scene["robot"].data
+    data = lab_data(env.scene["robot"])
     h = data.root_pos_w[:, 2] - ground_height(env)
     arm = env.command_manager.get_term(arm_command_name)
     free = ~(arm.needs_legs & arm.arm_mode)
@@ -799,7 +801,7 @@ def walk_height_exp(env: ManagerBasedRLEnv, height: float, std: float, arm_comma
     moving command is active and the arm goal needs no crouch (needs_legs; arm goals stay active while walking), so the
     gait holds the standing height instead of crouching (bag 0219: the pelvis 35 mm lower walking, MuJoCo 27 mm, knees
     0.77 -> 1.0 rad). 0 otherwise; ramped in after warm-start with env.action_accel_scale."""
-    data = env.scene["robot"].data
+    data = lab_data(env.scene["robot"])
     h = data.root_pos_w[:, 2] - ground_height(env)
     arm = env.command_manager.get_term(arm_command_name)
     free = ~(arm.needs_legs & arm.arm_mode)
@@ -815,7 +817,7 @@ def stance_pitch_exp(env: ManagerBasedRLEnv, std: float, arm_command_name: str,
     """exp(-(pitch / std)^2) on the pelvis's pitch (rad, from its projected gravity) while standing is commanded and
     the arm goal needs no crouch (needs_legs): stance_height_exp's gate. The deploy gate's prepose stance sat pitched
     4.5-11.7 deg; this holds the standing pelvis level in pitch. 0 otherwise."""
-    data = env.scene["robot"].data
+    data = lab_data(env.scene["robot"])
     g = data.projected_gravity_b
     pitch = torch.atan2(g[:, 0], -g[:, 2])
     arm = env.command_manager.get_term(arm_command_name)

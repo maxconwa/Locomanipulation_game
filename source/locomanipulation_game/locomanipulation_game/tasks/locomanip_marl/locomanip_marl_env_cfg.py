@@ -50,8 +50,9 @@ from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
-from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
+from isaaclab.utils.noise import UniformNoiseCfg as Unoise
 
+from locomanipulation_game.lab import motors
 from locomanipulation_game.assets.h1_2 import (
     ALL_JOINTS_NAMES,
     ANKLE_JOINT_NAMES,
@@ -78,6 +79,7 @@ from . import mdp
 from .golem_safety import GOLEM_TARGET_CLIP, GolemEstopCfg, position_envelope
 from .hip_roll_drive import HipRollDriveCfg, with_hip_roll_drive, without_hip_roll_drive
 from .joint_noise import ENCODER_OFFSET_RAD, JOINT_POS_NOISE, joint_vel_noise
+from locomanipulation_game.lab.model import one_friction
 from .mdp.joint_friction import JOINT_COULOMB_NM, JOINT_FRICTION_SCALE_RANGE, JOINT_VISCOUS_NMS
 from .lowstate_imu import LowstateImuCfg
 from .scene_cfg import SELF_CONTACT_LINK_NAMES, SELF_CONTACT_SENSOR_NAMES, TerrainSceneCfg
@@ -658,6 +660,7 @@ class MarlEventCfg:
         "num_buckets": 64,
         "make_consistent": True,  # dynamic <= static
     })
+    one_friction: EventTerm | None = None  # after physics_material: sync_derived sets it from the env cfg's one_friction
     add_torso_mass = EventTerm(func=mdp.randomize_rigid_body_mass, mode="startup", params={
         "asset_cfg": SceneEntityCfg("robot", body_names="torso_link"), "mass_distribution_params": (-2.0, 4.0),
         "operation": "add"})
@@ -789,9 +792,9 @@ def with_implicit_fast_joints(actuators: dict, physics_dt: float, group: str = "
     keep = [j for j in explicit.joint_names_expr if j not in moved]
     out = dict(actuators)
     out[group] = explicit.replace(joint_names_expr=keep, armature=pick(explicit.armature, keep))
-    out[f"{group}_implicit"] = ImplicitActuatorCfg(
-        joint_names_expr=moved, effort_limit_sim=pick(explicit.effort_limit_sim, moved),
-        velocity_limit_sim=pick(explicit.velocity_limit_sim, moved), stiffness=pick(explicit.stiffness, moved),
+    out[f"{group}_implicit"] = motors.make(
+        ImplicitActuatorCfg, joint_names_expr=moved, effort_limit_sim=pick(motors.limit(explicit, "effort_limit_sim"), moved),
+        velocity_limit_sim=pick(motors.limit(explicit, "velocity_limit_sim"), moved), stiffness=pick(explicit.stiffness, moved),
         damping=pick(explicit.damping, moved), armature=pick(explicit.armature, moved))
     return out
 
@@ -832,7 +835,10 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """The encoders' joint velocity is the joint's movement over the physics step, as on the robot and in MuJoCo; False:
     PhysX's own velocity, which at 100 Hz differs from the movement by 0.6-0.9 rad/s rms at a walking robot's ankles and
     by up to 0.13 rad/s on average (2026-12-23). Read by the policy and by the targets' torque bound (mdp.actions.
-    torque_bounds), as in lmg_deploy; the rewards, the critic, the e-stop monitor and the motors' damping keep PhysX's."""
+    torque_bounds), as in lmg_deploy, and with one_joint_speed by everybody."""
+    one_joint_speed: bool = True
+    """The motors, the critic, the rewards and the safety check read the encoders' joint speed too (lab/motion.py); False: the engine's own, as
+    until 2026-12-27. Needs joint_vel_from_motion."""
     lowstate_imu: LowstateImuCfg = LowstateImuCfg()
     """The torso IMU's per-reset bias, noise, lag and vibration draws (lowstate_imu.py)."""
 
@@ -938,6 +944,11 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     """The joint position limits: GolemSysID's measured stops (assets/h1_2_joint_limits.yaml) written over the USD's at
     load (LocoManipMarlEnv._set_measured_joint_limits); False: the USD's. The target clip and the e-stop follow the
     measured stops either way (golem_safety.py)."""
+    engine: str = "physx"
+    """The physics engine, for the record and lab/engines.py's block: scripts/skrl/launch.py writes it from --engine. 2.3: always PhysX."""
+    one_friction: bool = True
+    """Each shape, so each foot, has one friction, static = dynamic: its draw from events.physics_material's static range; False: PhysX also takes
+    the dynamic draw, as until 2026-12-27 (MJWarp and Steel hold the static one alone either way)."""
     action_delay_range: tuple[int, int] | None = (1, 3)
     """ACTION_DELAY_RANGE_MS in physics steps (sync_physics_rate writes it for sim.dt): the steps each env's joint targets reach the robot late, drawn at each reset; None: on time."""
     action_delay_warm_start_range: tuple[int, int] | None = (0, 0)
@@ -971,6 +982,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     # "full": every link collides (assets/h1_2_colliders.py), for all training (Max, 2026-12-22). "old": the USD's own
     # colliders; a run from before then is rebuilt with them (run_files.run_colliders)
     colliders: str = "full"
+    feet: str = "block"
+    """The feet's collision shape, the same in every engine (lab/usd.py): "block", a flat one of the sole's outline, or "mesh", the USD's, as
+    until 2026-12-27."""
     zero_cmd_eps: float = 0.03
     """The stand/walk gate: a command whose norm over (vx, vy, wz) is under this counts as standing (gait phase 0,
     both feet down)."""
@@ -990,7 +1004,10 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
         self.commands.arm_targets.solve_clip = envelope
         # the hip rolls in their own series-elastic actuator group (written to the cfg so params/env.yaml records it)
         robot = self.scene.robot
-        robot.spawn.colliders = self.colliders
+        robot.spawn.colliders, robot.spawn.feet = self.colliders, self.feet
+        self.events.one_friction = EventTerm(func=one_friction, mode="startup") if self.one_friction else None
+        if self.one_joint_speed and not self.joint_vel_from_motion:
+            raise ValueError("one_joint_speed is the encoders' speed: it needs joint_vel_from_motion")
         if self.hip_roll_drive.enabled:
             robot.actuators = with_hip_roll_drive(robot.actuators, self.hip_roll_drive, self.sim.dt)
         else:  # a variant that enables it, overridden off, gets the legs' group back
@@ -1009,6 +1026,8 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     def sync_physics_rate(self):
         """The sensor periods and render interval for sim.dt and decimation."""
         self.sim.render_interval = self.decimation
+        if motors.NEW:  # Isaac Lab 3.x: our own motor models run, not Newton's (it has none like the hip rolls' drive)
+            self.sim.use_newton_actuators = False
         # contacts every physics step (the gait-phase terms read them), the IMU too: 0.0, as a period of sim.dt skips
         # every second step for long stretches of an episode (Isaac Lab adds up the time in float32)
         self.scene.contact_forces.update_period = 0.0

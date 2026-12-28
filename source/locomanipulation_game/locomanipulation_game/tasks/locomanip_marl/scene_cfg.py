@@ -5,7 +5,7 @@ under the robot comes from a map of the terrain, terrain.py, not a height scan).
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
 from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sensors import ContactSensorCfg, ImuCfg
+from isaaclab.sensors import ContactSensorCfg
 from isaaclab.terrains import TerrainGeneratorCfg, TerrainImporterCfg
 from isaaclab.terrains.height_field import HfRandomUniformTerrainCfg
 from isaaclab.terrains.height_field.hf_terrains import random_uniform_terrain
@@ -13,6 +13,7 @@ from isaaclab.terrains.height_field.utils import height_field_to_mesh
 from isaaclab.utils import configclass
 
 from locomanipulation_game.assets.h1_2 import COLLISION_LINK_NAMES, H1_2_MAGPIE_CFG
+from locomanipulation_game.lab.sensors import imu_cfg
 
 from .terrain import KeptMeshTerrainImporter
 
@@ -90,10 +91,7 @@ class TerrainSceneCfg(InteractiveSceneCfg):
     # The torso IMU, the frame of /lowstate's imu_state: imu_link, fixed to torso_link at (-0.04452, -0.01891, 0.27756)
     # m, unrotated (GOLEM's URDF, CL_Assets). debug_vis also makes the sensor compute at every physics substep
     # (SensorBase.update), which the env's IMU model (lowstate_imu.py) samples.
-    imu = ImuCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/imu_link",
-        debug_vis=True,
-    )
+    imu = imu_cfg("{ENV_REGEX_NS}/Robot/imu_link")
 
     def __post_init__(self):
         # PhysX filters one body against many, never many against many, so each

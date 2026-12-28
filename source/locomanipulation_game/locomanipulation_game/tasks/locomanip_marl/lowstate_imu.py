@@ -22,7 +22,7 @@ import math
 import torch
 
 from isaaclab.utils import configclass
-from isaaclab.utils.math import quat_apply_inverse, quat_from_euler_xyz, quat_mul
+from locomanipulation_game.lab.math import quat_apply_inverse, quat_from_euler_xyz, quat_mul
 
 from .imu_filter import GyroLowpass
 

@@ -65,6 +65,7 @@ def _load_h1_2():
 
     hd = _load("locomanipulation_game.assets.h1_2_dynamics", PKG / "assets" / "h1_2_dynamics.py")
     lmg = types.ModuleType("locomanipulation_game")
+    lmg.__path__ = [str(PKG)]  # lab/ is imported from the folder
     assets = types.ModuleType("locomanipulation_game.assets")
     assets.__path__ = [str(PKG / "assets")]
     assets.h1_2_dynamics = hd

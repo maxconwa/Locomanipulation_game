@@ -6,7 +6,9 @@ import torch
 from typing import TYPE_CHECKING
 
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
-from isaaclab.utils.math import quat_apply_inverse
+from locomanipulation_game.lab.math import quat_apply_inverse
+from locomanipulation_game.lab.robot import body_props, set_wrench, write_body_props
+from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -34,9 +36,9 @@ def add_hand_payload(env: ManagerBasedEnv, env_ids: torch.Tensor | None, asset_c
     the arms' base controller takes it back out of PhysX's Jacobians, which follow the centre of mass, so that its
     kinematics stay the URDF's, as the deploy's (mdp.actions.IKPostureArmAction)."""
     asset = env.scene[asset_cfg.name]
-    view = asset.root_physx_view
+    props = body_props(asset)
     ids = torch.arange(env.scene.num_envs) if env_ids is None else env_ids.cpu()
-    masses, coms, inertias = view.get_masses(), view.get_coms(), view.get_inertias()
+    masses, coms, inertias = props["mass"], props["com"], props["inertia"]
     point = torch.tensor(offset, dtype=masses.dtype)
     if getattr(env, "hand_payload", None) is None:
         env.hand_payload = torch.zeros(env.scene.num_envs, len(asset_cfg.body_ids), device=env.device)
@@ -54,9 +56,7 @@ def add_hand_payload(env: ManagerBasedEnv, env_ids: torch.Tensor | None, asset_c
         env.payload_com_shift_b[ids.to(env.device), body] += shift.to(env.device)
         inertias[ids, body] *= (m1 / m0).unsqueeze(1)
         masses[ids, body] = m1
-    view.set_masses(masses, ids)
-    view.set_coms(coms, ids)
-    view.set_inertias(inertias, ids)
+    write_body_props(asset, props, ids)
 
 
 class wrist_contact_forces(ManagerTermBase):
@@ -116,8 +116,6 @@ class wrist_contact_forces(ManagerTermBase):
         on = self.active.nonzero(as_tuple=True)[0]
         if len(on) > 0:
             body = torch.as_tensor(self._body_ids, device=dev)[self.arm[on]]
-            quat = self._asset.data.body_quat_w[on, body]
+            quat = lab_data(self._asset).body_quat_w[on, body]
             forces[on, self.arm[on]] = quat_apply_inverse(quat, self.force_w[on])
-        self._asset.permanent_wrench_composer.set_forces_and_torques(
-            forces=forces, torques=torch.zeros_like(forces), positions=self._positions,
-            body_ids=torch.as_tensor(self._body_ids, device=dev), is_global=False)
+        set_wrench(self._asset, forces, torch.zeros_like(forces), self._body_ids, positions=self._positions)

@@ -14,6 +14,9 @@ from isaaclab.actuators import IdealPDActuatorCfg, ImplicitActuatorCfg
 from isaaclab.assets import ArticulationCfg
 from isaaclab.utils import configclass
 
+from locomanipulation_game.lab import motors
+from locomanipulation_game.lab.usd import FEET, block_feet, marks_on_meshes, mass_on_frames
+
 from .h1_2_colliders import COLLIDER_SETS, add_colliders
 from .h1_2_dynamics import load_armatures
 
@@ -75,6 +78,8 @@ GRIPPER_JOINTS = ["[lr]g_.*_hinge_.*"]
 STANCE_PELVIS_HEIGHT = 0.9798
 # The knee links' horizontal distance in the stance (the same forward kinematics); the feet are as far apart.
 STANCE_KNEE_DISTANCE = 0.326
+
+
 @sim_utils.clone
 def spawn_h1_2(prim_path, cfg, translation=None, orientation=None, **kwargs):
     """Isaac Lab's spawn_from_usd, with h1_2_colliders' added shapes and excluded pairs if cfg.colliders is "full"."""
@@ -83,6 +88,14 @@ def spawn_h1_2(prim_path, cfg, translation=None, orientation=None, **kwargs):
         raise ValueError(f"colliders {cfg.colliders!r}: one of {COLLIDER_SETS}")
     if cfg.colliders == "full":
         add_colliders(prim)
+    if cfg.feet not in FEET:
+        raise ValueError(f"feet {cfg.feet!r}: one of {FEET}")
+    if motors.NEW or cfg.feet != "mesh":  # Isaac Lab 3.x needs the marks on the meshes; 2.3 with the USD's feet keeps the USD as it is
+        marks_on_meshes(prim)
+    if motors.NEW:
+        mass_on_frames(prim)
+    if cfg.feet == "block":
+        block_feet(prim)
     return prim
 
 
@@ -91,6 +104,8 @@ class H12UsdFileCfg(sim_utils.UsdFileCfg):
     func: Callable = spawn_h1_2
     # set by the env cfg's colliders (LocoManipMarlEnvCfg.sync_derived)
     colliders: str = "full"
+    # the feet's shape (usd.FEET), set by the env cfg's feet; "mesh": the USD's
+    feet: str = "mesh"
 
 
 _SPAWN_CFG = H12UsdFileCfg(
@@ -147,9 +162,9 @@ def _pd(joint_names_expr, effort, velocity, stiffness, damping, armature=None) -
     by default (ankles ~0.06, knees ~0.05, hips/torso ~0.03-0.04, elbows ~0.02, wrists 0.003-0.0075)."""
     if armature is None:
         armature = {j: _MEASURED_ARMATURES.get(j, 0.01) for j in joint_names_expr}
-    return IdealPDActuatorCfg(joint_names_expr=joint_names_expr, effort_limit=effort, effort_limit_sim=effort,
-                              velocity_limit=velocity, velocity_limit_sim=velocity, stiffness=stiffness,
-                              damping=damping, armature=armature)
+    return motors.make(IdealPDActuatorCfg, joint_names_expr=joint_names_expr, effort_limit=effort, effort_limit_sim=effort,
+                       velocity_limit=velocity, velocity_limit_sim=velocity, stiffness=stiffness, damping=damping,
+                       armature=armature)
 
 
 # Torque-matched RL PD gains (stiffness Nm/rad, damping Nm s/rad), tuned from Unitree sport mode's /lowcmd via the
@@ -179,8 +194,8 @@ _ACTUATORS = {
                  ".*_elbow_joint": 2.0, ".*_wrist_.*_joint": 1.0}),  # wrist kd 1.0: zeta 0.86-1.76 under measured I
     # Locked open by stiff implicit drives, which hold each hinge at default in place of the missing linkage
     # constraint (an explicit PD at 2 ms would not hold them stably).
-    "grippers": ImplicitActuatorCfg(
-        joint_names_expr=GRIPPER_JOINTS,
+    "grippers": motors.make(
+        ImplicitActuatorCfg, joint_names_expr=GRIPPER_JOINTS,
         effort_limit_sim=10.0,   # from the URDF
         velocity_limit_sim=3.14,
         stiffness=100.0,
@@ -204,3 +219,17 @@ H1_2_MAGPIE_CFG = ArticulationCfg(
     soft_joint_pos_limit_factor=0.9,
     actuators=_ACTUATORS,
 )
+if motors.NEW:  # Isaac Lab 3.x: 2.3's order of joints and links in every engine
+    H1_2_MAGPIE_CFG.joint_ordering = "physx"
+    H1_2_MAGPIE_CFG.body_ordering = [  # 3.x's "physx" has three of the torso's links in another order
+        "pelvis", "left_hip_yaw_link", "right_hip_yaw_link", "torso_link", "left_hip_pitch_link",
+        "right_hip_pitch_link", "head_camera_link", "imu_link", "left_shoulder_pitch_link", "livox_link", "logo_link",
+        "right_shoulder_pitch_link", "left_hip_roll_link", "right_hip_roll_link", "left_shoulder_roll_link",
+        "right_shoulder_roll_link", "left_knee_link", "right_knee_link", "left_shoulder_yaw_link",
+        "right_shoulder_yaw_link", "left_ankle_pitch_link", "right_ankle_pitch_link", "left_elbow_link",
+        "right_elbow_link", "left_ankle_roll_link", "right_ankle_roll_link", "left_wrist_roll_link",
+        "right_wrist_roll_link", "left_wrist_pitch_link", "right_wrist_pitch_link", "left_wrist_yaw_link",
+        "right_wrist_yaw_link", "left_grasp_frame", "left_graspgenx_frame", "lg_mount", "rg_mount", "right_grasp_frame",
+        "right_graspgenx_frame", "lg_base_bot", "rg_base_bot", "lg_base_top", "rg_base_top", "lg_left_crank",
+        "lg_right_crank", "rg_left_crank", "rg_right_crank", "lg_left_finger", "lg_right_finger", "rg_left_finger",
+        "rg_right_finger", "lg_left_rocker", "lg_right_rocker", "rg_left_rocker", "rg_right_rocker"]

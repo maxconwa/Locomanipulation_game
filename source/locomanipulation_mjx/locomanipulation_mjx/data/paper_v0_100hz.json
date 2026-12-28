@@ -140,7 +140,8 @@
     },
     "usd_path": "<repo>/third_party/CL_Assets/isaac_assets/robots/h1_2_magpie/h1_2_magpie.usd",
     "variants": null,
-    "colliders": "full"
+    "colliders": "full",
+    "soles": "mesh"
    },
    "init_state": {
     "pos": [
@@ -9038,6 +9039,9 @@
   ".*_ankle_pitch_joint": 0.95
  },
  "measured_joint_limits": true,
+ "firm_joints": true,
+ "speed_cut": "all",
+ "newton_static_share": 1.0,
  "action_delay_range": [
   1,
   3
@@ -9262,44 +9266,44 @@
   }
  },
  "sources": {
-  "assets/h1_2.py": "eea9cef4d88d6a56",
+  "assets/h1_2.py": "15e7f2a35a2562ea",
   "assets/h1_2_colliders.py": "e6e7e380a65b31d9",
   "assets/h1_2_dynamics.py": "d19bb35d7374126d",
   "assets/h1_2_limits.py": "79b46fa0b620d3b7",
-  "tasks/locomanip_marl/golem_safety.py": "dcc1658131df2169",
-  "tasks/locomanip_marl/hip_roll_drive.py": "2d3d6a3974e0f671",
+  "tasks/locomanip_marl/golem_safety.py": "b8b59cbf0bedbecc",
+  "tasks/locomanip_marl/hip_roll_drive.py": "016b452aa23cf072",
   "tasks/locomanip_marl/imu_filter.py": "83647d95608354e4",
   "tasks/locomanip_marl/joint_noise.py": "871b3915891b4357",
-  "tasks/locomanip_marl/locomanip_marl_env.py": "609e0335c8741a9a",
-  "tasks/locomanip_marl/locomanip_marl_env_cfg.py": "0ddb1933289e3832",
-  "tasks/locomanip_marl/lowstate_imu.py": "9e815ed0599cab44",
-  "tasks/locomanip_marl/mdp/actions.py": "025e59beb585e761",
+  "tasks/locomanip_marl/locomanip_marl_env.py": "94e4a7f24c3fbb16",
+  "tasks/locomanip_marl/locomanip_marl_env_cfg.py": "c89621f48d940866",
+  "tasks/locomanip_marl/lowstate_imu.py": "ba4fcee0cf849659",
+  "tasks/locomanip_marl/mdp/actions.py": "d6cc8680f1161abd",
   "tasks/locomanip_marl/mdp/arm_kinematics.py": "a95de366a26d4d2d",
-  "tasks/locomanip_marl/mdp/commands.py": "26e91566fe0a81c3",
+  "tasks/locomanip_marl/mdp/commands.py": "5b9cce82dc3167db",
   "tasks/locomanip_marl/mdp/curriculums.py": "bc274c225385f6c9",
-  "tasks/locomanip_marl/mdp/dynamics.py": "5a64a49c9236c13e",
+  "tasks/locomanip_marl/mdp/dynamics.py": "61087585e94fe91a",
   "tasks/locomanip_marl/mdp/goal_widening.py": "9198127583f28a70",
   "tasks/locomanip_marl/mdp/heading_hold.py": "27b302cae8840351",
   "tasks/locomanip_marl/mdp/imu.py": "1a36ada4f5c9e333",
   "tasks/locomanip_marl/mdp/joint_friction.py": "dea111645c4c49ef",
-  "tasks/locomanip_marl/mdp/legs_rewards.py": "2bf7f9ec3b415aac",
-  "tasks/locomanip_marl/mdp/observations.py": "b9d669c17555e479",
-  "tasks/locomanip_marl/mdp/payload.py": "ed2668862f12a215",
-  "tasks/locomanip_marl/mdp/prepose.py": "232b2e72257b10d6",
-  "tasks/locomanip_marl/mdp/rewards.py": "ca2b51cdc63ba701",
-  "tasks/locomanip_marl/mdp/skill_goals.py": "a6ae360a7e0a6173",
+  "tasks/locomanip_marl/mdp/legs_rewards.py": "c35e76b4a9394759",
+  "tasks/locomanip_marl/mdp/observations.py": "1dcafa8e2f0dc90e",
+  "tasks/locomanip_marl/mdp/payload.py": "d4d74b9c81e4d873",
+  "tasks/locomanip_marl/mdp/prepose.py": "aa18d4354581f578",
+  "tasks/locomanip_marl/mdp/rewards.py": "4ea405fd1b21fcea",
+  "tasks/locomanip_marl/mdp/skill_goals.py": "0302078df2c3b932",
   "tasks/locomanip_marl/mdp/target_carry.py": "516c7d64487e378f",
   "tasks/locomanip_marl/mdp/target_law.py": "ff0f85ba62f7e1d2",
-  "tasks/locomanip_marl/mdp/terminations.py": "91215093cc70cbed",
+  "tasks/locomanip_marl/mdp/terminations.py": "b9eedb49a17b3444",
   "tasks/locomanip_marl/mdp/warm_start_ramp.py": "9b621fde07f3da2a",
   "tasks/locomanip_marl/recurrent.py": "e4cb1eff8f694472",
-  "tasks/locomanip_marl/scene_cfg.py": "3d7ab4463d09fb0f",
+  "tasks/locomanip_marl/scene_cfg.py": "6b21c3a29d2b2fcc",
   "tasks/locomanip_marl/smoothness.py": "26ffddbcaf655a99",
   "tasks/locomanip_marl/symmetry.py": "5df937699b8f8a12",
   "tasks/locomanip_marl/terrain.py": "8b978a3aeebb3e82",
   "assets/h1_2_joint_dynamics.yaml": "224cc451c7df4c65",
   "assets/h1_2_joint_limits.yaml": "c55915ea3f6cce9a",
   "tasks/locomanip_marl/agents/skrl_mappo_cfg.yaml": "8d432f0408761c8b",
-  "scripts/skrl/train.py": "783491ee252e6df8"
+  "scripts/skrl/train.py": "bc90d9f4b5dd49fc"
  }
 }

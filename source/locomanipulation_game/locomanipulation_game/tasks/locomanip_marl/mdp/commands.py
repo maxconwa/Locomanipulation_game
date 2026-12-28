@@ -20,7 +20,7 @@ from isaaclab.managers import CommandTerm, CommandTermCfg
 from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
 from isaaclab.markers.config import FRAME_MARKER_CFG
 from isaaclab.utils import configclass
-from isaaclab.utils.math import (
+from locomanipulation_game.lab.math import (
     combine_frame_transforms,
     quat_error_magnitude,
     quat_mul,
@@ -38,6 +38,7 @@ from .goal_widening import GoalWidening
 from .legs_rewards import standing_command
 from .warm_start_ramp import (filter_rows, goal_angles, goal_ramp as _goal_ramp, goal_select_scale, goal_torso_tol,
                               torso_bounds, torso_window, warm_start_row_mask)
+from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -214,7 +215,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
 
     def pelvis_pose(self) -> torch.Tensor:
         """(num_envs, 3): the pelvis's horizontal pose in the world, x, y (m) and yaw (rad)."""
-        data = self.robot.data
+        data = lab_data(self.robot)
         q = data.root_quat_w
         yaw = torch.atan2(2.0 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1.0 - 2.0 * (q[:, 2] ** 2 + q[:, 3] ** 2))
         return torch.cat([data.root_pos_w[:, :2], yaw.unsqueeze(1)], dim=1)
@@ -324,7 +325,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
 
     def _update_metrics(self):
         super()._update_metrics()
-        data = self.robot.data
+        data = lab_data(self.robot)
         command = self.command
         vel = torch.cat([data.root_lin_vel_b[:, :2], data.root_ang_vel_b[:, 2:3]], dim=-1)
         self._nav_steps += 1.0
@@ -597,15 +598,15 @@ class ArmTargetsCommand(CommandTerm):
             if list(names) != [f"{arm}_{j}_joint" for j in ArmKinematics.JOINTS]:
                 raise ValueError(f"joint_names {names} are not ArmKinematics' order")
         torso_id = self.robot.find_joints([cfg.torso_joint_name], preserve_order=True)[0][0]
-        torso = self.robot.data.default_joint_pos[0, torso_id].item()
+        torso = lab_data(self.robot).default_joint_pos[0, torso_id].item()
         self._kin = ArmKinematics(cfg.kinematics_urdf, cfg.kinematics_spheres, device=self.device, torso_q=torso)
         self._arm_joint_ids = [self.robot.find_joints(names, preserve_order=True)[0] for names in cfg.joint_names]
         self._use_torso = bool(cfg.use_torso)
         if not self._use_torso:
             raise ValueError("ArmTargetsCommand requires use_torso=True (15-DoF upper body)")
         self._upper_joint_ids = [torso_id] + [j for ids in self._arm_joint_ids for j in ids]
-        self._default_arm_q = self.robot.data.default_joint_pos[0, self._upper_joint_ids]  # (15,)
-        limits = self.robot.data.soft_joint_pos_limits[0, self._upper_joint_ids]  # (15, 2)
+        self._default_arm_q = lab_data(self.robot).default_joint_pos[0, self._upper_joint_ids]  # (15,)
+        limits = lab_data(self.robot).soft_joint_pos_limits[0, self._upper_joint_ids]  # (15, 2)
         self._solve_low = limits[:, 0] + cfg.joint_range_margin
         self._solve_high = limits[:, 1] - cfg.joint_range_margin
         upper_names = [cfg.torso_joint_name] + [name for names in cfg.joint_names for name in names]
@@ -664,7 +665,7 @@ class ArmTargetsCommand(CommandTerm):
     def targets_w(self) -> torch.Tensor:
         """The targets in world, (num_envs, num_arms, 7): an arm goal riding on the stance frame; rest poses on the
         pelvis."""
-        root_pos, root_quat = self.robot.data.root_pos_w, self.robot.data.root_quat_w
+        root_pos, root_quat = lab_data(self.robot).root_pos_w, lab_data(self.robot).root_quat_w
         on_pelvis = _apply(root_pos, root_quat, self.believed_b)
         riding = _apply(self._stance_frame(), yaw_quat(root_quat), self.goal_v)
         pinned = (self.arm_mode & ~self.rest_goal).view(-1, 1, 1)
@@ -673,7 +674,7 @@ class ArmTargetsCommand(CommandTerm):
     def _stance_frame(self, ids: torch.Tensor | slice = slice(None)) -> torch.Tensor:
         """(n, 3): the stance frame's origin, the pelvis's position with its height at the stance's over the ground
         (STANCE_PELVIS_HEIGHT). Its orientation is the pelvis's heading alone (yaw_quat of the root's)."""
-        pos = self.robot.data.root_pos_w[ids].clone()
+        pos = lab_data(self.robot).root_pos_w[ids].clone()
         pos[:, 2] = ground_height(self._env)[ids] + self.cfg.stance_height
         return pos
 
@@ -698,7 +699,7 @@ class ArmTargetsCommand(CommandTerm):
 
     def true_targets_in_root(self) -> torch.Tensor:
         """True targets in the pelvis frame, (num_envs, num_arms, 7), qw >= 0. Privileged: the critic's."""
-        return _relative(self.robot.data.root_pos_w, self.robot.data.root_quat_w, self.targets_w())
+        return _relative(lab_data(self.robot).root_pos_w, lab_data(self.robot).root_quat_w, self.targets_w())
 
     def errors(self) -> tuple[torch.Tensor, torch.Tensor]:
         """(position error in m, rotation error in rad) per arm against the true targets, each (num_envs, num_arms).
@@ -709,8 +710,8 @@ class ArmTargetsCommand(CommandTerm):
         step = self._env._sim_step_counter
         if self._errors_cache is None or self._errors_step != step:
             targets_w = self.targets_w()
-            body_pos = self.robot.data.body_pos_w[:, self.body_ids]
-            body_quat = self.robot.data.body_quat_w[:, self.body_ids]
+            body_pos = lab_data(self.robot).body_pos_w[:, self.body_ids]
+            body_quat = lab_data(self.robot).body_quat_w[:, self.body_ids]
             pos_error = torch.norm(body_pos - targets_w[..., :3], dim=-1)
             rot_error = quat_error_magnitude(body_quat.reshape(-1, 4), targets_w[..., 3:].reshape(-1, 4))
             self._errors_cache = (pos_error, rot_error.view(self.num_envs, self.num_arms))
@@ -833,7 +834,7 @@ class ArmTargetsCommand(CommandTerm):
         # the pelvis height during the goals that need a crouch; and, the command still, split by need, with the
         # height they need
         legs = (self.needs_legs & self.arm_mode).float()
-        height = self.robot.data.root_pos_w[:, 2] - ground_height(self._env)
+        height = lab_data(self.robot).root_pos_w[:, 2] - ground_height(self._env)
         self._legs_n += legs
         self._legs_height += height * legs
         still_goal = self.arm_mode & ~self.rest_goal & self.still()
@@ -1008,7 +1009,7 @@ class ArmTargetsCommand(CommandTerm):
         self.drawn_counts["segment_both"] += int(arms[moved].all(dim=1).sum())
         # the new goals on the stance frame; the crouch (needs_legs, z_offset) the goal's own
         self.goal_v[sel] = goal_v
-        root_pos, root_quat = self.robot.data.root_pos_w[sel], self.robot.data.root_quat_w[sel]
+        root_pos, root_quat = lab_data(self.robot).root_pos_w[sel], lab_data(self.robot).root_quat_w[sel]
         world = _apply(self._stance_frame(sel), yaw_quat(root_quat), goal_v)
         self.believed_b[sel] = _relative(root_pos, root_quat, world)
         # the joint solution as a draw's (draw_from_last): from the check's solution, the last one and the default
@@ -1080,7 +1081,7 @@ class ArmTargetsCommand(CommandTerm):
         drop = torch.where(rest, torch.zeros_like(drop), drop)
 
         # placed on the stance frame, then re-expressed in the current pelvis frame (believed_b)
-        root_pos, root_quat = self.robot.data.root_pos_w[arm_ids], self.robot.data.root_quat_w[arm_ids]
+        root_pos, root_quat = lab_data(self.robot).root_pos_w[arm_ids], lab_data(self.robot).root_quat_w[arm_ids]
         stance = self._stance_frame(arm_ids)
         targets_b = targets_b.to(self.believed_b.dtype)
         world = _apply(stance, yaw_quat(root_quat), targets_b)
@@ -1213,7 +1214,7 @@ class ArmTargetsCommand(CommandTerm):
                 ids = released.nonzero(as_tuple=True)[0]
                 self.held[ids] = False
                 self._resample(ids)
-        root_pos, root_quat = self.robot.data.root_pos_w, self.robot.data.root_quat_w
+        root_pos, root_quat = lab_data(self.robot).root_pos_w, lab_data(self.robot).root_quat_w
         ids = (self.arm_mode & ~self.rest_goal).nonzero(as_tuple=True)[0]
         if len(ids) > 0:
             self.believed_b[ids] = _relative(root_pos[ids], root_quat[ids], self.targets_w()[ids])
@@ -1268,7 +1269,7 @@ class ArmTargetsCommand(CommandTerm):
         # the robot can be de-initialized while the callback is still subscribed
         if not self.robot.is_initialized:
             return
-        poses = (self.targets_w(), self.robot.data.body_link_pose_w[:, self.body_ids])
+        poses = (self.targets_w(), lab_data(self.robot).body_link_pose_w[:, self.body_ids])
         for markers, pose in zip(self.pose_visualizers, poses):
             for arm, marker in enumerate(markers):
                 marker.visualize(pose[:, arm, :3], pose[:, arm, 3:])

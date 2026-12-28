@@ -24,11 +24,11 @@ _PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "so
 
 def _load():
     stubs = {"isaaclab": types.ModuleType("isaaclab"), "isaaclab.managers": types.ModuleType("isaaclab.managers"),
-             "isaaclab.utils": types.ModuleType("isaaclab.utils"),
-             "isaaclab.utils.math": types.ModuleType("isaaclab.utils.math")}
+             "locomanipulation_game": types.ModuleType("locomanipulation_game")}
+    # lab/ is imported from the folder, without the package's own start
+    stubs["locomanipulation_game"].__path__ = [os.path.join(os.path.dirname(_PATH), "..", "..", "..")]
     stubs["isaaclab.managers"].EventTermCfg = stubs["isaaclab.managers"].SceneEntityCfg = object
     stubs["isaaclab.managers"].ManagerTermBase = type("ManagerTermBase", (), {})
-    stubs["isaaclab.utils.math"].quat_apply_inverse = None
     saved = {k: sys.modules.get(k) for k in stubs}
     sys.modules.update(stubs)
     try:

@@ -8,22 +8,19 @@ loads the curriculum state saved beside the checkpoint.
 
 import argparse
 
-from isaaclab.app import AppLauncher
+from launch import start, task_config  # scripts/skrl/launch.py: no import of our package before the app
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--task", default=None, help="Default: the task the run was trained on (<run>/params/task.txt).")
 parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--num_envs", type=int, default=16)
-AppLauncher.add_app_launcher_args(parser)
-args_cli, hydra_args = parser.parse_known_args()
-simulation_app = AppLauncher(args_cli).app
+args_cli, hydra_args, simulation_app = start(parser)
 
 import gymnasium as gym  # noqa: E402
 import torch  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # noqa: E402
 
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
-from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, replay_run  # noqa: E402
@@ -31,7 +28,7 @@ from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs
 checkpoint, run_dir, args_cli.task, _ = replay_run(args_cli.checkpoint, args_cli.task, hydra_args)
 
 
-@hydra_task_config(args_cli.task, "skrl_mappo_cfg_entry_point")
+@task_config(args_cli.task, "skrl_mappo_cfg_entry_point", args_cli)
 def main(env_cfg, agent_cfg: dict):
     env_cfg.scene.num_envs = args_cli.num_envs
     env_cfg.sim.device = args_cli.device
@@ -43,7 +40,7 @@ def main(env_cfg, agent_cfg: dict):
     runner.agent.enable_training_mode(False, apply_to_models=True)
     obs, _ = env.reset()
     states = env.state()
-    while simulation_app.is_running():
+    while simulation_app is None or simulation_app.is_running():  # 3.x has no app: until Ctrl-C
         with torch.inference_mode():
             outputs = runner.agent.act(obs, states, timestep=0, timesteps=0)
             actions = {a: outputs[-1][a].get("mean_actions", outputs[0][a]) for a in env.possible_agents}
@@ -56,4 +53,5 @@ def main(env_cfg, agent_cfg: dict):
 
 if __name__ == "__main__":
     main()
-    simulation_app.close()
+    if simulation_app is not None:
+        simulation_app.close()

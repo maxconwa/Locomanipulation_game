@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.sensors import ContactSensor
-from isaaclab.utils.math import euler_xyz_from_quat, wrap_to_pi
+from locomanipulation_game.lab.math import euler_xyz_from_quat, wrap_to_pi
+from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
     from ..locomanip_marl_env import LocoManipMarlEnv
@@ -35,15 +36,15 @@ def pelvis_contact_or_tilt(env: LocoManipMarlEnv, sensor_cfg: SceneEntityCfg, ma
     the robot: scene_cfg.TerrainSceneCfg), are taken off the net force first. The self-collision penalty prices them.
     Without that sensor in the scene the net force is judged as is."""
     sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-    force = sensor.data.net_forces_w[:, sensor_cfg.body_ids]  # (N, B, 3)
+    force = lab_data(sensor).net_forces_w[:, sensor_cfg.body_ids]  # (N, B, 3)
     self_sensor = env.scene.sensors.get(self_sensor_name)
     if self_sensor is not None:
         if force.shape[1] != 1:
             raise ValueError(f"{self_sensor_name} is one body's self-contacts; sensor_cfg names {force.shape[1]} bodies")
         # (N, 1, M, 3): the pelvis's forces from each other link; summed, the robot's share of the net force
-        force = force - self_sensor.data.force_matrix_w.sum(dim=2)
+        force = force - lab_data(self_sensor).force_matrix_w.sum(dim=2)
     contact = torch.any(force.norm(dim=-1) > 1.0, dim=1)
-    roll, pitch, _ = euler_xyz_from_quat(env.scene["robot"].data.root_quat_w)
+    roll, pitch, _ = euler_xyz_from_quat(lab_data(env.scene["robot"]).root_quat_w)
     fell = contact | (wrap_to_pi(roll).abs() > max_roll) | (wrap_to_pi(pitch).abs() > max_pitch)
     return fell & ~(env.support_share() > 0.0)
 

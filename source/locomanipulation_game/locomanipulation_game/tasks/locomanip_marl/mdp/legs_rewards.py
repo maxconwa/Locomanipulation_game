@@ -9,11 +9,13 @@ from typing import TYPE_CHECKING
 from isaaclab.assets import Articulation
 from isaaclab.managers import ManagerTermBase, RewardTermCfg, SceneEntityCfg
 from isaaclab.sensors import ContactSensor
-from isaaclab.utils.math import quat_apply_inverse, yaw_quat
+from locomanipulation_game.lab.math import quat_apply_inverse, yaw_quat
 
 from ..hip_roll_drive import motor_effort_limits
 from ..smoothness import term_actions
 from .warm_start_ramp import ramped_threshold
+from locomanipulation_game.lab.motion import joint_vel as joint_speed
+from locomanipulation_game.lab.view import data as lab_data
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -55,8 +57,13 @@ def contact_matches_phase(
 ) -> torch.Tensor:
     """Number of feet whose contact (over the policy step's substeps) matches the gait clock's stance or swing."""
     sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-    forces = sensor.data.net_forces_w_history
+    forces = lab_data(sensor).net_forces_w_history
     phase = leg_phase(env, command_name)
+    if not getattr(sensor, "_left_foot_first", False):  # once: phase has the left leg first
+        names = [sensor.body_names[i] for i in sensor_cfg.body_ids]
+        if [n.split("_")[0] for n in names] != ["left", "right"]:
+            raise RuntimeError(f"contact_matches_phase needs the left and then the right foot, not {names}")
+        sensor._left_foot_first = True
     res = torch.zeros(env.num_envs, device=env.device)
     for i, body_id in enumerate(sensor_cfg.body_ids):
         in_contact = forces[:, :, body_id, 2].max(dim=1)[0] > 1.0
@@ -77,7 +84,7 @@ def feet_contact_forces(
     caught every landing's spike, and a policy charged with it stopped stepping. With max_force_warm_start set,
     the ceiling ramps from max_force_warm_start (warm-start) down to max_force with env.action_accel_scale."""
     sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-    force = sensor.data.net_forces_w_history[:, :, sensor_cfg.body_ids, :].norm(dim=-1)
+    force = lab_data(sensor).net_forces_w_history[:, :, sensor_cfg.body_ids, :].norm(dim=-1)
     if window > 1:
         force = force.unfold(1, window, 1).mean(dim=-1)  # (N, T - window + 1, B)
     limit = (ramped_threshold(max_force_warm_start, max_force, float(getattr(env, "action_accel_scale", 1.0)))
@@ -97,7 +104,7 @@ def body_pair_offset_band(
     fore-aft, 1 lateral), is within [min_dist, max_dist], exp(-100 x) at x m outside (0.37 at 1 cm, 0.05 at 3 cm): a
     reward for staying in the band only, the stance's width and stagger scored apart. With command_name, paid only
     while standing is commanded (0 otherwise)."""
-    data = env.scene[asset_cfg.name].data
+    data = lab_data(env.scene[asset_cfg.name])
     offset = data.body_pos_w[:, asset_cfg.body_ids[0]] - data.body_pos_w[:, asset_cfg.body_ids[1]]
     dist = quat_apply_inverse(yaw_quat(data.root_quat_w), offset)[:, axis].abs()
     outside = torch.clamp(min_dist - dist, min=0.0) + torch.clamp(dist - max_dist, min=0.0)
@@ -114,7 +121,7 @@ def feet_load_balance_band(
     (mean over the policy step's physics substeps), exp(-20 * the excess of |share - 0.5| over max_imbalance), so 1
     up to 60/40 at 0.1, 0.37 at 65/35, 0.14 at 70/30. Both feet unloaded scores as all on one."""
     sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-    fz = sensor.data.net_forces_w_history[:, :, sensor_cfg.body_ids, 2].clamp(min=0.0).mean(dim=1)
+    fz = lab_data(sensor).net_forces_w_history[:, :, sensor_cfg.body_ids, 2].clamp(min=0.0).mean(dim=1)
     share = fz[:, 0] / fz.sum(dim=1).clamp(min=1.0)
     score = torch.exp(-torch.clamp((share - 0.5).abs() - max_imbalance, min=0.0) * 20.0)
     return score * standing_command(env, env.command_manager.get_command(command_name)).float()
@@ -163,7 +170,7 @@ def standing_joint_vel_l2(
     command_name: str = "base_velocity",
 ) -> torch.Tensor:
     """Sum of squared joint velocities (rad^2/s^2) for asset_cfg's joints while standing is commanded, 0 while moving."""
-    dq = env.scene[asset_cfg.name].data.joint_vel[:, asset_cfg.joint_ids]
+    dq = joint_speed(env.scene[asset_cfg.name])[:, asset_cfg.joint_ids]
     standing = standing_command(env, env.command_manager.get_command(command_name)).float()
     return torch.sum(torch.square(dq), dim=1) * standing
 
@@ -199,10 +206,10 @@ class feet_impact_vel_l2(ManagerTermBase):
         ramped: bool = True,
     ) -> torch.Tensor:
         sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-        fz = sensor.data.net_forces_w_history[:, :, sensor_cfg.body_ids, 2].max(dim=1)[0]
+        fz = lab_data(sensor).net_forces_w_history[:, :, sensor_cfg.body_ids, 2].max(dim=1)[0]
         in_contact = fz > contact_threshold
         touchdown = in_contact & ~self._prev_contact
-        vz = env.scene[asset_cfg.name].data.body_lin_vel_w[:, asset_cfg.body_ids, 2]
+        vz = lab_data(env.scene[asset_cfg.name]).body_lin_vel_w[:, asset_cfg.body_ids, 2]
         # Impact speed: worst downward speed between the last airborne step and the current step
         impact_vz = torch.minimum(self._prev_vz, vz)
         excess = (-impact_vz - max_speed).clamp(min=0.0)
@@ -216,7 +223,7 @@ class feet_impact_vel_l2(ManagerTermBase):
 
 def _sole_pitch(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
     """(N, feet) sole pitch (rad), -asin(R_foot[2, 0]): + toe down, - toe up (heel-first)."""
-    q = env.scene[asset_cfg.name].data.body_quat_w[:, asset_cfg.body_ids]  # wxyz
+    q = lab_data(env.scene[asset_cfg.name]).body_quat_w[:, asset_cfg.body_ids]  # wxyz
     w, x, y, z = q.unbind(-1)
     return -torch.asin((2.0 * (x * z - w * y)).clamp(-1.0, 1.0))
 
@@ -254,7 +261,7 @@ class feet_touchdown_pitch_exp(ManagerTermBase):
         ramped: bool = True,
     ) -> torch.Tensor:
         sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-        fz = sensor.data.net_forces_w_history[:, :, sensor_cfg.body_ids, 2].max(dim=1)[0]
+        fz = lab_data(sensor).net_forces_w_history[:, :, sensor_cfg.body_ids, 2].max(dim=1)[0]
         in_contact = fz > contact_threshold
         touchdown = in_contact & ~self._prev_contact
         pitch = _sole_pitch(env, asset_cfg)
@@ -291,7 +298,7 @@ def feet_heel_toe_pitch_exp(
     """
     cmd = env.command_manager.get_command(command_name)
     moving = (~standing_command(env, cmd)).float()
-    data = env.scene[asset_cfg.name].data
+    data = lab_data(env.scene[asset_cfg.name])
     q = data.body_quat_w[:, asset_cfg.body_ids]  # (N, 2, 4) wxyz
     w, x, y, z = q.unbind(-1)
     r20 = (2.0 * (x * z - w * y)).clamp(-1.0, 1.0)
@@ -323,7 +330,7 @@ def standing_torque_symmetry_l2(
     L/R knees and ankles fight each other with asymmetric torques.
     """
     asset: Articulation = env.scene[left_cfg.name]
-    tau = asset.data.applied_torque
+    tau = lab_data(asset).applied_torque
     lim = motor_effort_limits(asset)[:, left_cfg.joint_ids].clamp(min=1.0)
     sign = tau.new_tensor(mirror)
     diff = (tau[:, left_cfg.joint_ids] - sign * tau[:, right_cfg.joint_ids]) / lim

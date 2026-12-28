@@ -24,6 +24,9 @@ parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--correction", choices=["on", "off"], default="on", help="off: the learned arm correction at 0.")
 parser.add_argument("--colliders", choices=["full", "old"], default="full")
+import importlib.util
+if importlib.util.find_spec("isaaclab_newton"):
+    raise SystemExit("not ported to Isaac Lab 3.x yet: run it under 2.3 (env_isaaclab)")
 from isaaclab.app import AppLauncher  # noqa: E402
 
 AppLauncher.add_app_launcher_args(parser)

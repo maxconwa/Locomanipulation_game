@@ -29,6 +29,8 @@ import torch
 from isaaclab.utils import configclass
 
 from locomanipulation_game.assets import h1_2_limits as HL
+from locomanipulation_game.lab.motion import joint_vel as joint_speed
+from locomanipulation_game.lab.view import data as lab_data
 
 GOLEM_PRESET = "relax_safety_split"
 
@@ -176,13 +178,13 @@ class GolemEstopMonitor:
 
     def update(self):
         """Check the current state (the robot's data after the last substep) and OR it into the flags."""
-        data = self.robot.data
+        data = lab_data(self.robot)
         ids = self._joint_ids_t
         if self._kp_nom is None:
             self._kp_nom = data.default_joint_stiffness[:, ids].clone()
             self._kd_nom = data.default_joint_damping[:, ids].clone()
         q = data.joint_pos.index_select(1, ids)
-        dq = data.joint_vel.index_select(1, ids)
+        dq = joint_speed(self.robot).index_select(1, ids)
         q_target = data.joint_pos_target.index_select(1, ids)
         legs_hit, arms_hit, hit_pos, hit_vel, hit_tau, dpos, dvel, dtau = _golem_estop_step(
             q, dq, q_target, self._kp_nom, self._kd_nom,
@@ -202,9 +204,9 @@ class GolemEstopMonitor:
 
     def _motor_torque(self) -> torch.Tensor:
         """The motor's PD demand at the current state, with the nominal gains (as GOLEM reads the motor's estimate)."""
-        data, ids = self.robot.data, self.joint_ids
+        data, ids = lab_data(self.robot), self.joint_ids
         error = data.joint_pos_target[:, ids] - data.joint_pos[:, ids]
-        return data.default_joint_stiffness[:, ids] * error - data.default_joint_damping[:, ids] * data.joint_vel[:, ids]
+        return data.default_joint_stiffness[:, ids] * error - data.default_joint_damping[:, ids] * joint_speed(self.robot)[:, ids]
 
     def tripped(self) -> torch.Tensor:
         return self.flags["velocity"] | self.flags["position"] | self.flags["torque"]
