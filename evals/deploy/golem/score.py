@@ -50,6 +50,7 @@ REACHED = 1          # GraspFrameTarget.Result.REACHED
 FAILED = 0           # GraspFrameTarget.Result.FAILED
 STOPPED = ("arm guard: ", "arm planner: ")  # how the controller's messages start when it stopped or refused a goal at the body (the
                                             # second: until GOLEM #227, whose controller has no planner)
+SETTLE_S = 2.0       # s after the last arm goal before the standing counts
 LAST_S = 0.5         # s: the feedback window at a goal's end the reach is judged on
 ROOM_M = 0.75        # m from the nearest obstacle along the program's path (GOLEM test_sim_stack's GOAL_CLEARANCE: the
                      # footprint's half diagonal + a 0.4 m margin)
@@ -214,11 +215,29 @@ def step_times(out_dir: str) -> dict:
     return out
 
 
+def stood(events: list, t, pelvis, upz, fell_t) -> dict | None:
+    """How the robot stood after the last arm goal, from SETTLE_S after it: {"s", "m": the furthest from where it was, "end_m", "tilt_deg":
+    the most}; None for a run that did not stand or fell. Reported, not judged."""
+    at = {e["name"]: e.get("sim") for e in events}
+    if at.get("stood_after_arms") is None or fell_t is not None:
+        return None
+    seen = (t >= at["arms_end"] + SETTLE_S) & (t <= at["stood_after_arms"])
+    if seen.sum() < 2:
+        return None
+    off = np.linalg.norm(pelvis[seen, :2] - pelvis[seen][0, :2], axis=1)
+    return {"s": float(np.ptp(t[seen])), "m": float(off.max()), "end_m": float(off[-1]),
+            "tilt_deg": None if upz is None else float(np.degrees(np.arccos(np.clip(upz[seen], -1, 1))).max())}
+
+
 def extras(result: dict) -> list:
     """The page's lines for what was left out by name, and what is only reported."""
     lines = [f"**Left out: {n}.**" for n in result.get("left_out", [])]
     lines += [f"Steps, {n}: {v['steps']}, taking {v['median_ms']:.1f} ms median, {v['p99_ms']:.1f} (99 %), {v['max_ms']:.0f} longest; {v['gap_median_ms']:.1f} ms "
               f"apart (median), {v['gap_p99_ms']:.1f} (99 %)." for n, v in result.get("steps", {}).items()]
+    if result.get("stood"):
+        v = result["stood"]
+        lines.append(f"Standing after the last arm goal ('prep'): at most {v['m']:.3f} m from where it was in {v['s']:.0f} s, {v['end_m']:.3f} m at the end, tilt at most "
+                     f"{v['tilt_deg']:.1f} deg (reported, not judged).")
     lines += [f"Unsafe goal (reported): {n}" for n in result.get("unsafe_goals", [])]
     return [x for line in lines for x in (line, "")]
 
@@ -373,6 +392,7 @@ def score(out_dir: str, gate: dict) -> dict:
             check("unsafe arm goals stopped or refused", all(ok for ok, _ in unsafe),
                   f"{sum(ok for ok, _ in unsafe)} of {len(unsafe)} ({'; '.join(text for _, text in unsafe)})"
                   + (f"; only reported: {'; '.join(reported)}" if reported else ""))
+    result["stood"] = stood(events, t, pelvis, sim["upz"] if "upz" in sim else None, fell_t)
     result["left_out"] = controllers.left_out()
     result["steps"] = step_times(out_dir)
     result["valid"] = not result["invalid"]

@@ -33,6 +33,7 @@ from evals.deploy.golem import controllers  # noqa: E402
 GRASP_ACTION = "/grasp_frame_target"   # the whole-body controller's, GraspFrameTarget.action
 GOAL_FRAME = "pelvis"                  # the skills' goals' frame (skill_goals.npz pos_pelvis)
 RESULT_SLACK_S = 30.0                  # s of wall time past a goal's timeout to wait for its result
+STAND_AFTER_S = 60.0   # s of sim time stood after the last arm goal
 WALK_FIRST_S = 1.5   # s of sim time a goal's velocity command is sent before the goal
 PUBLISH_DT = 0.02   # s of sim time between /cmd_vel messages
 WALL_LIMIT = 900.0  # s: the program must finish within this wall time
@@ -148,7 +149,8 @@ def main() -> int:
                         walk.linear.x = walk.linear.y = walk.angular.z = 0.0
                         cmd_pub.publish(walk)
             d.mark("arms_end")
-            d.spin_for(2.0)
+            d.spin_for(STAND_AFTER_S)   # after the last goal, 'prep': does the robot stay where it is once the arms have a goal?
+            d.mark("stood_after_arms")
         d.spin_for(stack_test.SETTLE_S)
         return 0
     finally:

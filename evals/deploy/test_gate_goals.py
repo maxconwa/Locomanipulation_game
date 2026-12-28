@@ -111,6 +111,15 @@ def test_the_split_stacks_steps_are_timed_and_told():
         assert "Left out: stops by the arm guard" in told and "Steps, legs: 20" in told
 
 
+def test_how_the_robot_stood_after_the_last_goal():
+    t = np.arange(0.0, 70.0, 0.1)
+    pelvis = np.stack([np.where(t > 5.0, 0.001 * (t - 5.0), 3.0), 0 * t, 0 * t + 1.0], 1)   # still walking at first, then a slow drift
+    events = [{"name": "arms_end", "sim": 3.5}, {"name": "stood_after_arms", "sim": 63.5}]
+    got = score.stood(events, t, pelvis, np.cos(np.radians(0 * t + 2.0)), None)
+    assert abs(got["m"] - 0.058) < 0.001 and abs(got["s"] - 58.0) < 0.2 and abs(got["tilt_deg"] - 2.0) < 1e-6
+    assert score.stood(events[:1], t, pelvis, None, None) is None and score.stood(events, t, pelvis, None, 30.0) is None
+
+
 def test_looks_are_poses_main_would_send():
     """Unit quaternions, and no direct look further than GOLEM's split (0.10 m, 0.35 rad) from the goal before it."""
     p = np.array([[g["left"], g["right"]] for g in LOOKS["goals"]])
