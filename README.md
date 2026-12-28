@@ -4,7 +4,7 @@ Collaborative upper- and lower-body policies for the Unitree H1-2 with Magpie gr
 trained with MAPPO (skrl). Two agents share one robot. The lower-body policy drives the 12 leg joints to follow a
 velocity command and keep the robot upright; the upper-body policy drives the 14 arm joints to track a wrist pose per
 arm. Each agent gets a share of the other's task reward, with a weight (lambda) drawn per episode and observed, so the
-level of collaboration can be commanded at deployment. Policies deploy to the real robot through GOLEM's `lmg_deploy`
+level of collaboration can be commanded at deployment. Policies deploy to the real robot through GOLEM's `golem_control`
 package.
 
 ## In MuJoCo Warp and JAX
@@ -204,7 +204,7 @@ bash scripts/train_candidate.sh <name> 42 43
 python -m evals.isaac.legs.get_scorecard --run <name>
 python -m evals.isaac.arms.get_scorecard --run <name>
 python -m evals.mujoco.get_video --legs <run>/checkpoints/agent_<N>.pt --arms <run>/checkpoints/agent_<N>.pt
-# export for lmg_deploy: legs.pt, arms.pt, export.yaml (what the run trained with), the goal pool
+# export for golem_control: legs.pt, arms.pt, export.yaml (what the run trained with), the goal pool
 python scripts/skrl/export_marl.py --checkpoint <run>/checkpoints/agent_<N>.pt --out <folder>
 python -m evals.deploy.gate --checkpoint <run>/checkpoints/agent_<N>.pt
 python scripts/skrl/play.py --checkpoint <run>/checkpoints/agent_<N>.pt

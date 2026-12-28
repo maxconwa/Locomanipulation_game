@@ -2,21 +2,23 @@
 
 Verifies:
 1. Exact numerical parity (< 1e-12) between the one-pole low-pass math in Isaac Lab's BoundedJointPositionAction,
-   evals/mujoco/sim.py MarlMujoco, and GOLEM's lmg_deploy/controller.py.
+   evals/mujoco/sim.py MarlMujoco, and GOLEM's golem_control (inference/action_map.py ActionLowpass).
 2. Frequency response at 10 Hz / 100 Hz control: passes 1.43 Hz gait at > 98% gain and attenuates 22 Hz buzz by > 7 dB.
 3. Backward compatibility: omitting leg_action_lowpass_hz (0.0) leaves leg targets strictly unfiltered.
-4. Bounds apply after filtering while the internal filter state stays unbounded (matching controller.py).
+4. Bounds apply after filtering while the internal filter state stays unbounded (as in golem_control).
 5. Anti-buzz training constants match their invariants: ACTION_DELAY_RANGE_MS brackets the measured lag, and
    LEG_ACTION_LOWPASS_HZ is 0 (off since 2026-12-19). Tests 1-4 keep the filter itself checked: an export that carries
-   leg_action_lowpass_hz (a run trained with it) is still filtered identically in training, MuJoCo and lmg_deploy.
+   leg_action_lowpass_hz (a run trained with it) is still filtered identically in training, MuJoCo and golem_control.
 """
 
 from __future__ import annotations
 
 import ast
+import importlib.util
 import math
 import os
 import sys
+import unittest
 from pathlib import Path
 
 import numpy as np
@@ -29,14 +31,18 @@ from evals.mujoco import common as C
 from evals.mujoco.sim import ALL_NAMES, MarlMujoco
 
 
+GOLEM = Path(os.environ.get("GOLEM", str(Path.home() / "GOLEM")))
+CONTROL = GOLEM / "core_ws/src/golem_control"
+
+
 def _one_pole_step(state: np.ndarray, target: np.ndarray, hz: float, dt: float) -> np.ndarray:
     alpha = 1.0 - math.exp(-2.0 * math.pi * hz * dt) if hz > 0.0 else 1.0
     return state + alpha * (target - state)
 
 
 def _dummy_settings(lowpass_hz: float = 10.0) -> dict:
-    """Minimal MarlMujoco settings dict loaded from GOLEM's current export if available, else synthetic."""
-    golem_export = Path(os.environ.get("GOLEM", str(Path.home() / "GOLEM"))) / "core_ws/src/lmg_deploy/policies/h12"
+    """Minimal MarlMujoco settings dict loaded from GOLEM's current export."""
+    golem_export = CONTROL / "policies/lmg_h12"
     if (golem_export / "export.yaml").is_file():
         cfg = C.load_deploy_cfg(str(golem_export))
         if lowpass_hz > 0.0:
@@ -44,7 +50,7 @@ def _dummy_settings(lowpass_hz: float = 10.0) -> dict:
         else:
             cfg.pop("leg_action_lowpass_hz", None)
         return cfg
-    raise FileNotFoundError(f"Expected GOLEM export at {golem_export}")
+    raise FileNotFoundError(f"no GOLEM export at {golem_export}: point GOLEM at a checkout with golem_control")
 
 
 def test_frequency_response():
@@ -68,7 +74,7 @@ def test_frequency_response():
 def _assets_dir() -> Path:
     for cand in (
         REPO / "third_party/CL_Assets",
-        Path(os.environ.get("GOLEM", str(Path.home() / "GOLEM"))) / "CL_Assets",
+        GOLEM / "CL_Assets",
     ):
         if (cand / "mujoco_assets/h1_2_magpie.xml").is_file():
             return cand
@@ -125,17 +131,22 @@ def test_bounds_after_lowpass():
 
 
 def test_golem_controller_parity():
-    """Verify exact formula parity against GOLEM's lmg_deploy/controller.py if present."""
-    golem_pkg = Path(os.environ.get("GOLEM", str(Path.home() / "GOLEM"))) / "core_ws/src/lmg_deploy"
-    ctrl_file = golem_pkg / "lmg_deploy/controller.py"
-    if not ctrl_file.is_file():
-        print("  [SKIP] GOLEM lmg_deploy/controller.py not found")
-        return
-    src = ctrl_file.read_text()
-    assert "leg_action_lowpass_hz" in src
-    assert "1.0 - np.exp(-2.0 * np.pi * lowpass_hz * self.dt)" in src
-    assert "self.legs_lowpass = self.legs_lowpass + self.legs_lowpass_alpha * (target - self.legs_lowpass)" in src
-    print("  [PASS] GOLEM lmg_deploy/controller.py uses identical key and one-pole formula")
+    """golem_control's own filter gives the same numbers, and its controller reads the export's key. Skipped only
+    without a GOLEM; one whose golem_control is missing or moved fails."""
+    if not GOLEM.is_dir():
+        raise unittest.SkipTest(f"no GOLEM at {GOLEM}")
+    spec = importlib.util.spec_from_file_location("golem_action_map", CONTROL / "golem_control/inference/action_map.py")
+    action_map = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(action_map)
+    rng = np.random.default_rng(0)
+    y = rng.normal(size=12)
+    lowpass = action_map.ActionLowpass(10.0, 0.01)
+    lowpass.reset(y)
+    for target in rng.normal(size=(50, 12)):
+        y = _one_pole_step(y, target, 10.0, 0.01)
+        np.testing.assert_allclose(lowpass(target), y, atol=1e-12)
+    assert "cfg.get('leg_action_lowpass_hz')" in (CONTROL / "golem_control/controllers/whole_body.py").read_text()
+    print("  [PASS] golem_control's ActionLowpass matches the one-pole formula and its controller reads the key")
 
 
 def test_training_cfg_invariants():
@@ -162,6 +173,9 @@ if __name__ == "__main__":
     test_frequency_response()
     test_mujoco_lowpass_matches_formula_and_noop()
     test_bounds_after_lowpass()
-    test_golem_controller_parity()
+    try:
+        test_golem_controller_parity()
+    except unittest.SkipTest as why:
+        print(f"  [SKIP] {why}")
     test_training_cfg_invariants()
     print("ALL ANTI-BUZZ PARITY TESTS PASSED")

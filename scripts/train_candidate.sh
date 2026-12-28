@@ -100,7 +100,7 @@ for seed in "${SEEDS[@]}"; do
   score "legs_scorecard_${FINAL}_traincmd" legs --checkpoint "$last" --training_commands
   score "arms_reference_$FINAL" arms --checkpoint "$last" --legs_checkpoint same --ik_only
   score "arms_scorecard_$FINAL" arms --checkpoint "$last" --legs_checkpoint same
-  export=$dir/$name   # a candidate export; lmg_deploy's policies/h12 takes one only when chosen
+  export=$dir/$name   # a candidate export; golem_control's policies/lmg_h12 takes one only when chosen
   if python scripts/skrl/export_marl.py --checkpoint "$last" --out "$export" \
       > "$dir/export.log" 2>&1; then
     gpu_checks=parity

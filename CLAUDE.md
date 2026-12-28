@@ -68,10 +68,11 @@ Humanoids": keep the code and the paper's text in step (README.md states the rec
 - An Isaac eval rebuilds a run from its task, the current defaults and the run's saved
   overrides, so the task must still be registered and a default changed since the run
   trained is the new one; the MuJoCo evals read the run's own `params/env.yaml`.
-- The MuJoCo sim (`evals/mujoco/sim.py`) and GOLEM's `lmg_deploy` mirror the arms'
-  base controller and the observation layouts term by term: a change to
-  `mdp/actions.py`, `mdp/commands.py` or the observation groups needs the same change
-  there, and `evals/deploy/parity.py` checks it.
+- The MuJoCo sim (`evals/mujoco/sim.py`) and GOLEM's `golem_control`
+  (`controllers/whole_body.py`, `ik/arm_pipeline.py`) mirror the arms' base controller
+  and the observation layouts: a change to `mdp/actions.py`, `mdp/commands.py` or the
+  observation groups needs the same change there, and `evals/deploy/parity.py` checks it.
+  Not mirrored: golem_control solves the arms' joints with its own solver (Pink).
 - When adding a new task name, keep `LocoManip-` in it: `scripts/list_envs.py`
   only lists ids containing that substring, so a task registered under a
   different name silently won't show up.
