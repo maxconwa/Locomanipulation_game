@@ -320,8 +320,8 @@ report); `parity` (GOLEM's whole-body controller against the training env, step 
 step, then on its own from training's pre-pose resets, Isaac); `stress` (MuJoCo: the
 hardware-perturbation grid, 180 s stands, a small command after 60 s, the pre-pose engage grid); `golem`
 (`deploy/golem/run.sh`: the export under that controller in GOLEM's RoboCasa sim with the full bringup, THE program on
-`/cmd_vel`, scored from the sim's own recording); `planned` (the same sim: arm moves golem_skills plans must stay by the
-checked path). It uses `~/GOLEM` as it is checked out (the report records the
+`/cmd_vel`, scored from the sim's own recording); `planned` (the same sim: arm moves golem_skills plans, measured
+against the checked path; reported only for now, `planned.decides` in gate.yaml). It uses `~/GOLEM` as it is checked out (the report records the
 commit). A check that cannot run is NOT RUN, which fails the gate: `metric_code` needs the sport-mode bags' analysis
 folder on the machine (`$SPORTMODE_ANALYSIS_DIR`, default `~/Downloads/HumanoidBags_extracted/analysis`), `parity` a
 controller in `~/GOLEM` that imports and accepts the export's format, `golem` and `planned` docker. `--controller

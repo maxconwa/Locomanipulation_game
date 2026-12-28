@@ -105,6 +105,29 @@ def test_a_stopped_gate_leaves_no_verdict():
         assert not (Path(t) / "report.json").exists() and len(list(Path(t).glob("report.json.before_*"))) == 1
 
 
+def test_a_part_that_does_not_decide_is_told_and_nothing_more():
+    """The verdict with a failed planned part: reported only (gate.yaml's decides), and told above the table; with decides true it fails."""
+    was, argv = (G.check_golem, G.check_planned), sys.argv
+    G.check_golem, G.check_planned = (lambda *_: (G.PASS, "fine", {})), (lambda *_: (G.FAIL, "fell", {}))
+    try:
+        for decides, verdict in ((False, "PASS"), (True, "FAIL")):
+            with tempfile.TemporaryDirectory() as t:
+                marks = yaml.safe_load(open(G.HERE / "gate.yaml"))
+                assert marks["planned"]["decides"] is False
+                marks["planned"]["decides"] = decides
+                Path(t, "gate.yaml").write_text(yaml.safe_dump(marks))
+                sys.argv = ["gate", "--export", t, "--out", t, "--only", "golem,planned", "--gate", f"{t}/gate.yaml"]
+                assert G.main() == (0 if verdict == "PASS" else 1)
+                page = Path(t, "report.md").read_text()
+                assert json.loads(Path(t, "report.json").read_text())["verdict"] == verdict and "fell" in page
+                assert ("The verdict does not cover `planned`: it ended FAIL" in page) == (not decides) and ("(reported only)" in page) == (not decides)
+        with tempfile.TemporaryDirectory() as t:   # nothing but the reported part: no verdict to give
+            sys.argv = ["gate", "--export", t, "--out", t, "--only", "planned"]
+            assert G.main() == 1
+    finally:
+        (G.check_golem, G.check_planned), sys.argv = was, argv
+
+
 def test_another_mujoco_is_refused():
     go = lambda **env: subprocess.run([sys.executable, "-c", "import evals.mujoco.sim"], cwd=G.REPO, capture_output=True, text=True,  # noqa: E731
                                       env={**{k: v for k, v in os.environ.items() if k != "LMG_MUJOCO"}, **env})

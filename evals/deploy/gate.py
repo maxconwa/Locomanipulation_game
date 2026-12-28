@@ -26,7 +26,8 @@ Checks (gate.yaml has their thresholds):
 
 A check is judged only by what its own program wrote in this run and only if that ended well: an earlier run's folder of a
 check is moved beside it first (<check>.before_<time>), and PASS needs exit 0. A mark that could not be judged because the
-controller lacks what it is about (golem_control without an arm guard) makes its check NOT RUN, never PASS.
+controller lacks what it is about (golem_control without an arm guard) makes its check NOT RUN, never PASS. A check with
+"decides: false" in gate.yaml runs and is reported, but is no part of the verdict; the report says so above its table.
 
 Uses ~/GOLEM as checked out ($GOLEM); the report records its commit. Writes logs/evals/<run>/deploy/gate_<N>/
 (report.md, report.json, each check's own folder and log); exit 0 on PASS, 1 otherwise. Run from the repo root with
@@ -54,6 +55,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CHECKS = ("metric_code", "parity", "stress", "golem", "planned")
 PASS, FAIL, NOT_RUN = "PASS", "FAIL", "NOT RUN"
+# what a verdict without the part must not be taken for
+TOLD = {"planned": "A PASS says nothing about whether the arms keep to a planned path, or stay clear of what the path was planned around. Read the "
+                   "part's own page also for falls, faults and late control ticks."}
 
 
 def isaac_python() -> str:
@@ -275,7 +279,10 @@ def main():
             status, detail, extra = NOT_RUN, f"{type(e).__name__}: {e}", {}
         results[name] = {"status": status, "detail": detail, **extra}
         print(f"[gate] {name}: {status} — {detail}", flush=True)
-    ran = [r["status"] for r in results.values() if r["status"] != "skipped"]
+    told = [c for c in results if not g.get(c, {}).get("decides", True) and results[c]["status"] != "skipped"]   # reported, no part of the verdict
+    for c in told:
+        results[c]["decides"] = False
+    ran = [r["status"] for c, r in results.items() if r["status"] != "skipped" and c not in told]
     verdict = PASS if ran and all(s == PASS for s in ran) else FAIL
     golem_commit = subprocess.run(["git", "-C", a.golem, "rev-parse", "--short", "HEAD"], capture_output=True,
                                   text=True).stdout.strip()
@@ -289,8 +296,10 @@ def main():
     lines = [f"# Deploy gate: {verdict}", "", f"Export `{export}`" + (f", checkpoint `{a.checkpoint}`" if a.checkpoint else ""),
              f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; stress hip-roll drive {a.drive}; MuJoCo {MUJOCO}, colliders {a.colliders}.",
              "" if not report["skipped"] else f"**Skipped (not judged): {', '.join(report['skipped'])}.**", "",
+             *(f"**The verdict does not cover `{c}`: it ended {results[c]['status']} and is only reported (gate.yaml, {c}.decides).**" + (
+                 f" {TOLD[c]}" if c in TOLD else "") + "\n" for c in told),
              "| Check | Result | Detail |", "| --- | --- | --- |"]
-    lines += [f"| {k} | {'**' + v['status'] + '**' if v['status'] != PASS else v['status']} | {v['detail']} |"
+    lines += [f"| {k} | {'**' + v['status'] + '**' if v['status'] != PASS else v['status']}{' (reported only)' if k in told else ''} | {v['detail']} |"
               for k, v in results.items()]
     lines += ["", "Thresholds: evals/deploy/gate.yaml. Each check's output is in its folder beside this report."]
     open(d / "report.md", "w").write("\n".join(lines) + "\n")

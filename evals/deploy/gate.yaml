@@ -26,6 +26,11 @@ golem:                       # evals/deploy/golem: the export under GOLEM's whol
 
 planned:                     # evals/deploy/golem/planned.py: arm moves golem_skills plans (planned_moves.json), run by the policy.
                              # Every mark holds for every move, over its whole length. Set on 2026-12-27 before the first run
+  # whether this part decides the gate's verdict. false: it runs and is reported, nothing more (Max, 2026-12-27). Every version
+  # misses the path marks below, 46a8ce6d too: they hold the arms to the planner's joint path, while the controller gets hand poses
+  # and finds its own joints. They are to be replaced: the hands against the trajectory golem_skills streams, the arms against
+  # the joint path it predicts for it, once golem_skills does both; then true
+  decides: false
   # runs of all moves; every move must pass in each (--planned_rounds 1 for a comparison of old versions)
   rounds: 2
   # m: how far any part of either arm (the centres of the planner's collision spheres) may be from the nearest place of the
