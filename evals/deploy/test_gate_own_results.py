@@ -34,7 +34,8 @@ def judge(d: Path, check: str, code: int, writes: bool):
         return code
     was, G.run = G.run, program
     try:
-        a = argparse.Namespace(checkpoint="c", golem="g", isaac_python="p", workers=1, drive="off", imu_calibration_file=None)
+        a = argparse.Namespace(checkpoint="c", golem="g", isaac_python="p", workers=1, drive="off", imu_calibration_file=None,
+                               controller="lmg_deploy")
         return CHECKS[check](a, CFG, d, Path("export"))[:2]
     finally:
         G.run = was
@@ -58,14 +59,26 @@ def test_a_pass_needs_a_good_end():
             assert judge(Path(t), check, 1, True)[0] == G.NOT_RUN, check
 
 
-def test_a_real_fail_stays_a_fail():
-    name, good = GOOD["golem"]
-    GOOD["golem"] = name, {**good, "passed": False, "checks": [{"check": "falls", "pass": False, "detail": "1 fall"}]}
+def judged_as(check: str, code: int, **change):
+    """The check's (status, detail) when its program ends with code and writes the good result changed so."""
+    name, good = GOOD[check]
+    GOOD[check] = name, {**good, **change}
     try:
         with tempfile.TemporaryDirectory() as t:
-            assert judge(Path(t), "golem", 1, True) == (G.FAIL, "falls: 1 fall")
+            return judge(Path(t), check, code, True)
     finally:
-        GOOD["golem"] = name, good
+        GOOD[check] = name, good
+
+
+def test_a_real_fail_stays_a_fail():
+    assert judged_as("golem", 1, passed=False, checks=[{"check": "falls", "pass": False, "detail": "1 fall"}]) == (G.FAIL, "falls: 1 fall")
+    status, detail = judged_as("parity", 1, over={"arms/wrist_poses": 1.2})   # parity.py exits 1 on a difference
+    assert status == G.FAIL and "arms/wrist_poses" in detail
+
+
+def test_a_mark_nobody_could_judge_is_no_pass():
+    status, detail = judged_as("golem", 0, not_checked=["the arm guard's stops"])
+    assert status == G.NOT_RUN and "NOT CHECKED: the arm guard's stops" in detail
 
 
 def test_a_stopped_gate_leaves_no_verdict():

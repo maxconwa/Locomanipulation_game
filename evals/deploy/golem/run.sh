@@ -42,6 +42,14 @@ case "$CONTROLLER" in
     golem_control) POLICY=golem_control/policies/lmg_h12 LAUNCH=/home/code/lmg_evals/evals/deploy/golem/control_sim.launch.py ;;
     *) echo "[lmg_evals] CONTROLLER is lmg_deploy or golem_control, not '$CONTROLLER'" >&2; exit 2 ;;
 esac
+# which controller this GOLEM's own lmg_sim starts: the launch file keeps its name when the node in it changes
+GAME=$GOLEM/core_ws/src/golem_bringup/launch/h12/h12_locomanipulationgame.launch.py
+STARTS=$(grep -oE "executable='(marl_deploy_node|whole_body_control_node)'" "$GAME" | cut -d"'" -f2 | sort -u | tr '\n' ' ' || true)
+case "$CONTROLLER $STARTS" in
+    "lmg_deploy marl_deploy_node " | "golem_control marl_deploy_node ") ;;
+    "golem_control whole_body_control_node ") LAUNCH="golem_bringup lmg_sim.launch.py" ;;   # nothing to replace
+    *) echo "[lmg_evals] CONTROLLER=$CONTROLLER, but this GOLEM's lmg_sim starts: ${STARTS:-neither controller}" >&2; exit 2 ;;
+esac
 [ -f "$GOLEM/core_ws/src/$POLICY/export.yaml" ] || { echo "[lmg_evals] this GOLEM has no $POLICY" >&2; exit 2; }
 export CONTROLLER   # planned_score.py reads it
 [ -f "$EXPORT/export.yaml" ] || { echo "[lmg_evals] $EXPORT has no export.yaml" >&2; exit 2; }

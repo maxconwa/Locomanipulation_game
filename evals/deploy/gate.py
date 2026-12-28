@@ -7,9 +7,10 @@ writes one report: PASS only if every check ran and passed (a check that could n
 
 Checks (gate.yaml has their thresholds):
   metric_code  test_sportmode_metrics.py: the scorecards' metric code reproduces the sport-mode report (CPU)
-  parity       parity.py: lmg_deploy against the training env, step by step; a controller that refuses the export
-               fails (Isaac, GPU; --isaac_python)
-  stress       stress_mujoco.py: the hardware-perturbation grid (no falls in its zero-fall cells; gate.yaml's
+  parity       parity.py: the whole-body controller (--controller) against the training env, step by step; a controller that
+               refuses the export fails (Isaac, GPU; --isaac_python). What it leaves out is named in its line
+  stress       stress_mujoco.py: the policy in LMG's own copy of the training's control, none of GOLEM's code: it says something
+               about the controller that will run only when parity passes for that one. The hardware-perturbation grid (no falls in its zero-fall cells; gate.yaml's
                report_only conditions run and reported, never gated), the 180 s stands,
                a small command after a 60 s stand (no falls), the pre-pose engage grid (every cell: no fall, no
                e-stop, the stance's pitch within its balance limit); with gate.yaml stress.no_estop, no run of those
@@ -17,14 +18,15 @@ Checks (gate.yaml has their thresholds):
                inside its measured stop, the ankles 1 deg + 0.02, or a |dq| or motor |tau| past the config's limits)
                from its first foot contact on, falls included: what the safety layer would not stop passes; --drive on: every job with the
                robot's hip-roll drive (the hang_contact_hw_drive cells, the real engage, always have it) (CPU)
-  golem        golem/run.sh: the export under lmg_deploy in GOLEM's RoboCasa sim, THE command program and arm goals sent
+  golem        golem/run.sh: the export under --controller in GOLEM's RoboCasa sim, THE command program and arm goals sent
                straight to the policy (docker, GPU)
   planned      golem/run.sh with PART=planned: arm moves golem_skills plans through golem_ompl, some round a cube; the arms must
                stay by the path that was checked, in every round (docker, GPU). Not the last approach to an object, the descent
                or the lift, which golem_skills does not plan. Skipped for an export that takes no arm goals
 
 A check is judged only by what its own program wrote in this run and only if that ended well: an earlier run's folder of a
-check is moved beside it first (<check>.before_<time>), and PASS needs exit 0.
+check is moved beside it first (<check>.before_<time>), and PASS needs exit 0. A mark that could not be judged because the
+controller lacks what it is about (golem_control without an arm guard) makes its check NOT RUN, never PASS.
 
 Uses ~/GOLEM as checked out ($GOLEM); the report records its commit. Writes logs/evals/<run>/deploy/gate_<N>/
 (report.md, report.json, each check's own folder and log); exit 0 on PASS, 1 otherwise. Run from the repo root with
@@ -107,20 +109,21 @@ def check_parity(a, g, d: Path, export: Path):
     out = empty_place(d / "parity")
     log = d / "parity.log"
     code = run([a.isaac_python, "-m", "evals.deploy.parity", "--checkpoint", a.checkpoint, "--export", export,
-                "--deploy_pkg", Path(a.golem) / "core_ws/src/lmg_deploy", "--tolerance", g["parity"]["tolerance"],
+                "--controller", a.controller, "--deploy_pkg", Path(a.golem) / "core_ws/src" / a.controller, "--tolerance", g["parity"]["tolerance"],
                 "--solve_fail_share", g["parity"]["solve_fail_share"], "--out", out], log)
     pj = out / "parity.json"
     if not pj.is_file():
         return NOT_RUN, f"parity did not finish (exit {code}): {tail(log)}", {}
-    if code != 0:
-        return NOT_RUN, f"parity ended with exit {code} after writing its result: {tail(log)}", {}
     result = json.load(open(pj))
     worst, refused = result["worst_abs_diff"], result["controller_refused"]
     over = result["over"] if "over" in result else {k: v for k, v in worst.items() if v > g["parity"]["tolerance"]}
-    problems = ([f"lmg_deploy's controller refused the export ({refused}); not compared: {result['not_compared']}"]
+    problems = ([f"{a.controller}'s controller refused the export ({refused}); not compared: {result['not_compared']}"]
                 if refused else []) + ([f"over {g['parity']['tolerance']:g}: {over}"] if over else [])
-    return (FAIL if problems else PASS), ("; ".join(problems) or f"worst {max(worst.values(), default=0):.1e}"), {
-        "worst": worst, "controller_refused": refused}
+    if code != 0 and not problems:   # parity.py exits 1 on a difference; anything else is not its verdict
+        return NOT_RUN, f"parity ended with exit {code} after writing its result: {tail(log)}", {}
+    detail = "; ".join(problems) or f"worst {max(worst.values(), default=0):.1e}"
+    detail += "".join(f"; NOT CHECKED: {n}" for n in result.get("not_checked", []))
+    return (FAIL if problems else PASS), detail, {"worst": worst, "controller_refused": refused}
 
 
 def check_stress(a, g, d: Path, export: Path):
@@ -206,7 +209,9 @@ def check_golem(a, g, d: Path, export: Path, part: str = "program", name: str = 
         return NOT_RUN, f"the GOLEM run ended with exit {code} although its scoring passed: {tail(log)}", {"checks": s["checks"]}
     detail = "; ".join(f"{c['check']}: {c['detail']}" for c in failed)[:600] if failed else "every check passed"
     detail += "".join(f"; NOT CHECKED: {n}" for n in s.get("not_checked", []))
-    return (PASS if s["passed"] else FAIL), detail, {"checks": s["checks"], "moves": s.get("moves")}
+    # a mark nobody could judge is no pass
+    status = FAIL if not s["passed"] else NOT_RUN if s.get("not_checked") else PASS
+    return status, detail, {"checks": s["checks"], "moves": s.get("moves")}
 
 
 def main():
@@ -227,7 +232,7 @@ def main():
                     help="The robot's torso-IMU calibration for the GOLEM run (default: GOLEM's"
                          " lmg_deploy/config/imu_calibration.yaml, as the node reads it).")
     ap.add_argument("--controller", default="lmg_deploy", choices=["lmg_deploy", "golem_control"],
-                    help="The whole-body controller the GOLEM runs start (golem and planned; parity compares lmg_deploy's).")
+                    help="The whole-body controller the GOLEM runs start and parity compares.")
     ap.add_argument("--planned_rounds", type=int, default=0, help="Rounds of the planned moves (default: gate.yaml's).")
     COL.add_argument(ap)
     a = ap.parse_args()
