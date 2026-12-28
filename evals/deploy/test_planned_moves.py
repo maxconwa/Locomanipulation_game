@@ -63,6 +63,16 @@ def test_each_mark_fails_its_own_check():
     assert failed(finished=False)[0] == failed(wanted=2)[0] == ["every move run"]
 
 
+def test_the_run_says_whether_its_controller_had_a_guard():
+    import tempfile
+    from evals.deploy.golem import controllers as C
+    with tempfile.TemporaryDirectory() as t:
+        assert C.guard_of(t) == C.chosen()["guard"]   # an older run
+        for said, guard in (("yes", "ARM GUARD: "), ("no", None)):
+            Path(t, "lmg_evals.yaml").write_text(f"controller: golem_control\narm_guard: {said}\npart: planned\n")
+            assert C.guard_of(t) == guard
+
+
 def test_a_controller_without_an_arm_guard_gets_no_pass_for_it():
     checks, _ = S.judge([], True, 0, None, MARKS)
     assert "no stop by the arm guard" not in [c["check"] for c in checks]

@@ -2,8 +2,11 @@
 
 golem_control: whole_body_control_node, as golem_bringup's lmg_sim starts it since GOLEM #232; on a GOLEM just before that, put in
 the old node's place by control_sim.launch.py. lmg_deploy: marl_deploy_node, for a GOLEM whose lmg_sim starts it (46a8ce6d). policy: where run.sh
-mounts the export in the ros container. guard: how a line of launch.log about a stop by the arm guard is told; None: it has none."""
+mounts the export in the ros container. guard: how a line of launch.log about a stop by the arm guard is told; None: it has none (golem_control until its guard came
+back; guard_of() reads what run.sh found in the GOLEM it ran)."""
 import os
+import re
+from pathlib import Path
 
 SRC = "/home/code/core_ws/src"
 CONTROLLERS = {
@@ -12,6 +15,16 @@ CONTROLLERS = {
     "golem_control": {"state": "/control/state", "confirm": "/control/confirm_engage",
                       "policy": f"{SRC}/golem_control/policies/lmg_h12", "guard": None},
 }
+
+
+GUARD = "ARM GUARD: "
+
+
+def guard_of(out_dir) -> str | None:
+    """How launch.log tells the arm guard's stops in out_dir's run (lmg_evals.yaml's arm_guard); None: that controller had none."""
+    about = Path(out_dir, "lmg_evals.yaml")
+    said = re.search(r"^arm_guard: (yes|no)$", about.read_text(), re.M) if about.is_file() else None
+    return chosen()["guard"] if said is None else GUARD if said.group(1) == "yes" else None
 
 
 def chosen() -> dict:

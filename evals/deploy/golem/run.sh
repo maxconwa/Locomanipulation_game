@@ -53,6 +53,7 @@ case "$CONTROLLER $STARTS" in
 esac
 [ -f "$GOLEM/core_ws/src/$POLICY/export.yaml" ] || { echo "[lmg_evals] this GOLEM has no $POLICY" >&2; exit 2; }
 export CONTROLLER   # planned_score.py reads it
+grep -rqs "ARM GUARD: " "$GOLEM/core_ws/src/${POLICY%%/*}/${POLICY%%/*}" && ARM_GUARD=yes || ARM_GUARD=no   # controllers.guard_of
 [ -f "$EXPORT/export.yaml" ] || { echo "[lmg_evals] $EXPORT has no export.yaml" >&2; exit 2; }
 [ -f "$GOLEM/tests/sim/common.sh" ] || { echo "[lmg_evals] no GOLEM checkout at $GOLEM" >&2; exit 2; }
 if [ -n "${GOLEM_SIM_ODOM:-}" ]; then
@@ -105,6 +106,7 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
     echo "export: $EXPORT"
     echo "part: $PART"
     echo "controller: $CONTROLLER"
+    echo "arm_guard: $ARM_GUARD"
     echo "imu_calibration_file: ${IMU_CALIBRATION_FILE:-the one in GOLEM}"
     echo "sim_args: $LMG_SIM_ARGS"
 } > "$OUT/lmg_evals.yaml"

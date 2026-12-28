@@ -83,7 +83,7 @@ def score(out_dir: str, gate: dict) -> dict:
         seen = json.load(open(path))
         wanted = 2 * len(json.load(open(MOVES))["moves"])
         with open(os.path.join(out_dir, "launch.log"), errors="replace") as log:
-            guard = controllers.chosen()["guard"]
+            guard = controllers.guard_of(out_dir)
             stops = None if guard is None else sum(guard in line for line in log)
         more, result["invalid"] = judge(seen["moves"], seen["finished"], wanted, stops, gate["planned"])
         checks += more
