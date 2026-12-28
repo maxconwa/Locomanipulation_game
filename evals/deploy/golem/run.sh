@@ -13,7 +13,8 @@
 # driver (drive.py). GPU needed (the sim's cameras and lidar render with EGL); about 5 minutes.
 #
 # Env: GOLEM (default ~/GOLEM), ROS_DOMAIN_ID (default 196), SIM_IMAGE, ROS_IMAGE (GOLEM's defaults),
-#   LMG_SIM_ARGS (golem_sim.py's scene, default "--task Blank --seed 42": the robot alone on an empty floor),
+#   LMG_SIM_ARGS (golem_sim.py's scene, default "--task Blank --seed 42": the robot alone on an empty
+#   floor; PART=planned: GOLEM's stack tests' kitchen),
 #   GOLEM_SPAWN_BACKOFF (m, default unset), ARM_GOALS (default 40), SKILL_GOALS (skill_goals.npz),
 #   IMU_CALIBRATION_FILE: mounted over the controller's config/imu_calibration.yaml (default: GOLEM's own, as checked out),
 #   PART: program (default: the above), or planned: planned arm moves through golem_skills and golem_ompl instead of the
@@ -64,7 +65,10 @@ source "$GOLEM/tests/sim/common.sh"
 # The scene: GOLEM's Blank task, the robot alone on an empty floor (Max, 2026-12-19), not the stack tests' layout 9
 # kitchen, where the program's moves walked the robot into the fixtures (score.py checks the room along its path and
 # any contact). common.sh's sim_test_start_sim fixes the kitchen's arguments; its own copy here takes LMG_SIM_ARGS.
-LMG_SIM_ARGS=${LMG_SIM_ARGS:---task Blank --seed 42}
+# The planned part stands still and runs for minutes: it keeps the kitchen. On the empty floor FAST-LIO has only the floor to go
+# by and drifts away, kilometres in 5 min; the map grows with it, and the skills' process hears no heartbeat while it reads one.
+[ "$PART" = planned ] && scene="--layout 9 --style 9 --seed 42" || scene="--task Blank --seed 42"
+LMG_SIM_ARGS=${LMG_SIM_ARGS:-$scene}
 start_sim_def=$(declare -f sim_test_start_sim)
 [[ $start_sim_def == *"--layout 9 --style 9 --seed 42"* ]] || {
     echo "[lmg_evals] GOLEM's sim_test_start_sim no longer passes '--layout 9 --style 9 --seed 42'; update run.sh" >&2
