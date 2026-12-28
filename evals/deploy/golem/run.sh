@@ -35,7 +35,9 @@ case "$PART" in
     # the planner hears one cloud, planned.py's (planner_obstacles: a GOLEM from before #227), and its answers are kept
     planned) DRIVE=planned.py SCORE=planned_score LAUNCH_ARGS="obstacles:=/gate/obstacles=0.0 planner_obstacles:=/gate/obstacles=0.0"
              LAUNCH_ENV='GATE_PLANS=/out/plans.jsonl' ;;
-    *) echo "[lmg_evals] PART is program or planned, not '$PART'" >&2; exit 2 ;;
+    # rows of arm goals close together (GOLEM #244), not a part of the gate
+    rows) DRIVE=rows.py SCORE=rows_score LAUNCH_ARGS= LAUNCH_ENV= ;;
+    *) echo "[lmg_evals] PART is program, planned or rows, not '$PART'" >&2; exit 2 ;;
 esac
 LAUNCH_ENV="GATE_TICKS=/out/ticks.npy $LAUNCH_ENV PYTHONPATH=/home/code/lmg_evals/evals/deploy/golem/record_plans:\$PYTHONPATH"
 CONTROLLER=${CONTROLLER:-golem_control}
@@ -116,7 +118,7 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
 } > "$OUT/lmg_evals.yaml"
 
 # the arm goals the driver sends (an export that takes them), and the unsafe ones that must be stopped: goals.py
-[ "$PART" = planned ] || (cd "$REPO" && ${SCORE_PYTHON:-python3} -m evals.deploy.golem.goals "$EXPORT" "$OUT/arm_goals.npz")
+[ "$PART" != program ] || (cd "$REPO" && ${SCORE_PYTHON:-python3} -m evals.deploy.golem.goals "$EXPORT" "$OUT/arm_goals.npz")
 
 echo "[lmg_evals] DDS domain $ROS_DOMAIN_ID, output in $OUT"
 sim_test_build_ros
