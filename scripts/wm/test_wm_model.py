@@ -396,6 +396,8 @@ def test_guarded_metric_and_resume():
 def test_fit_init_finetune():
     """fit(init=...): the SuperMimic loop's refit continues from a saved model's weights with its normalisers kept,
     on datasets remapped into its layout."""
+    if not os.path.exists(FitCfg.env_yaml):
+        pytest.skip(f"needs {FitCfg.env_yaml}")
     d2 = os.path.join(_TMP, "syn2")
     if not os.path.exists(os.path.join(d2, "schema.json")):
         synthetic.generate(d2, n_envs=64, steps=600, chunk_len=300, seed=1)

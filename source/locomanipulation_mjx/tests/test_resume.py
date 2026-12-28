@@ -10,6 +10,15 @@ from locomanipulation_mjx import config  # noqa: E402
 from locomanipulation_mjx.env import Env  # noqa: E402
 
 
+@pytest.fixture(scope="module", autouse=True)
+def float32():
+    """As in training; other test files switch the whole process to float64."""
+    was = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", False)
+    yield
+    jax.config.update("jax_enable_x64", was)
+
+
 def test_the_ramps_go_on():
     if not os.environ.get("LMG_GOAL_POOL"):
         pytest.skip("LMG_GOAL_POOL: a run's arm_goal_pool.pt")
