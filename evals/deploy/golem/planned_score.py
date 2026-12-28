@@ -23,6 +23,7 @@ from evals.deploy.golem import controllers  # noqa: E402
 from evals.deploy.golem import score as S  # noqa: E402
 
 DIRECT = "direct path"  # golem_ompl's message for a path that is a straight joint line
+TOPPLE_S = 2.0   # s: a falling robot is not wandering
 SCOPE = ("Covers the arm moves golem_skills plans, standing: to prep and staging, aimed looks, the carry before placing. NOT covered: the "
          "last approach to an object, the descent and the lift (golem_skills does not plan them), moves while walking, and contact.")
 
@@ -94,12 +95,12 @@ def score(out_dir: str, gate: dict) -> dict:
 
 
 def wandered(events: list, t, pelvis, fell_t) -> dict | None:
-    """How far the pelvis got from where it stood at the first move, on the floor, until the last move or the fall: nothing asks
+    """How far the pelvis got from where it stood at the first move, on the floor, until the last move, or TOPPLE_S before a fall: nothing asks
     the robot to walk. {"m": the furthest, "s": over how long}; None without the moves' marks. Reported, not judged."""
     at = {e["name"]: e.get("sim") for e in events}
     if at.get("moves_start") is None:
         return None
-    end = min(v for v in (at.get("moves_end"), fell_t, float(t[-1])) if v is not None)
+    end = min(v for v in (at.get("moves_end"), None if fell_t is None else fell_t - TOPPLE_S, float(t[-1])) if v is not None)
     seen = pelvis[(t >= at["moves_start"]) & (t < end), :2]
     return {"m": float(np.linalg.norm(seen - seen[0], axis=1).max()), "s": end - at["moves_start"]} if len(seen) else None
 
