@@ -315,12 +315,15 @@ these are gated. `hang`/`hang_hw` (engaged 8 cm up in the air, which the robot n
 python -m evals.deploy.gate --checkpoint <run>/checkpoints/agent_<N>.pt [--only ...] [--skip ...]
 ```
 
-Four checks, judged against `deploy/gate.yaml`: `metric_code` (the scorecards' metric code reproduces the sport-mode
-report); `parity` (lmg_deploy's controller against the training env, step by step, Isaac); `stress` (MuJoCo: the
+Five checks, judged against `deploy/gate.yaml`: `metric_code` (the scorecards' metric code reproduces the sport-mode
+report); `parity` (GOLEM's whole-body controller against the training env, step by
+step, then on its own from training's pre-pose resets, Isaac); `stress` (MuJoCo: the
 hardware-perturbation grid, 180 s stands, a small command after 60 s, the pre-pose engage grid); `golem`
-(`deploy/golem/run.sh`: the export under lmg_deploy in GOLEM's RoboCasa sim with the full bringup, THE program on
-`/cmd_vel`, scored from the sim's own recording). It uses `~/GOLEM` as it is checked out (the report records the
+(`deploy/golem/run.sh`: the export under that controller in GOLEM's RoboCasa sim with the full bringup, THE program on
+`/cmd_vel`, scored from the sim's own recording); `planned` (the same sim: arm moves golem_skills plans must stay by the
+checked path). It uses `~/GOLEM` as it is checked out (the report records the
 commit). A check that cannot run is NOT RUN, which fails the gate: `metric_code` needs the sport-mode bags' analysis
-folder on the machine (`$SPORTMODE_ANALYSIS_DIR`, default `~/Downloads/HumanoidBags_extracted/analysis`), `parity` an
-lmg_deploy in `~/GOLEM` that imports and accepts the export's format, `golem` docker. `scripts/train_candidate.sh`
+folder on the machine (`$SPORTMODE_ANALYSIS_DIR`, default `~/Downloads/HumanoidBags_extracted/analysis`), `parity` a
+controller in `~/GOLEM` that imports and accepts the export's format, `golem` and `planned` docker. `--controller
+lmg_deploy` judges a GOLEM from before golem_control (46a8ce6d). `scripts/train_candidate.sh`
 trains a candidate, scores its legs and arms and runs the gate (`GOLEM_RUN=1` adds the GOLEM run).

@@ -1,6 +1,6 @@
 """Does GOLEM's whole-body controller compute what the training env computes? Step by step, in Isaac.
 
---controller lmg_deploy (default; MarlController) or golem_control (WholeBodyController): parity_controllers.py has both, and what
+--controller golem_control (default; WholeBodyController) or lmg_deploy (MarlController; a GOLEM that still has it, 46a8ce6d): parity_controllers.py has both, and what
 its comparison leaves out ("not_checked" in the result). "The controller" below is the one chosen.
 
 Runs the run's env (its replayed overrides; sensor noise, action delay and pushes off) with the checkpoint's
@@ -28,15 +28,20 @@ residual, trajectory, integral and latch, each agent's reward-share lambda):
                      integral that is a little wrong shows in target/* only as one step's worth
   rest_pose          the controller's rest pose vs the env's
   rule/velocity_limits   without the env: how far past the trained velocity commands the policies' command goes when more is asked for
+Then --engages episodes start as the robot is engaged (training's own pre-pose resets, mdp/prepose.py: every joint a little off the
+default pose, a zero velocity command first; no gantry, no arm goals), and the controller runs --engage_steps of each on its own:
+reset at the measured state, then given only the measured state, the velocity command and the networks' actions
+  engage/*           the same terms and targets, now with what the controller made of its own reset and memory: the first part
+                     writes both, so it cannot see a fault in them
 A controller that refuses the export (a format it does not run) is recorded with its reason ("controller_refused")
 and its comparisons listed as not made ("not_compared"): parity fails.
 For an export on the calibrated torso IMU (export.yaml imu.orientation: calibrated) the controller gets an IMU
 calibration (--imu_calibration_deg) and the quaternion the robot would report with that offset, so the observations
-also check lmg_deploy's calibration against the level quaternion the env reads.
+also check the controller's calibration against the level quaternion the env reads.
 Writes the worst differences to <out>/parity.json. Exits 1 when any is over --tolerance or the controller refused.
 
     python -m evals.deploy.parity --checkpoint <run>/checkpoints/agent_<N>.pt --export <export dir> \
-        --deploy_pkg ~/GOLEM/core_ws/src/lmg_deploy [--steps 600] [--out <dir>]
+        --deploy_pkg ~/GOLEM/core_ws/src/golem_control [--steps 600] [--out <dir>]
 """
 
 import argparse
@@ -50,13 +55,15 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--export", required=True, help="Folder with legs.pt, arms.pt, export.yaml and the deploy yaml.")
 parser.add_argument("--config", default=None, help="Deploy yaml; default: the export folder's only *.yaml besides export.yaml.")
-parser.add_argument("--controller", choices=("lmg_deploy", "golem_control"), default="lmg_deploy")
+parser.add_argument("--controller", choices=("golem_control", "lmg_deploy"), default="golem_control")
 parser.add_argument("--deploy_pkg", default=None, help="The controller's package; default: ~/GOLEM/core_ws/src/<controller>.")
 parser.add_argument("--urdf", default=None, help="Default: the CL_Assets submodule's ros_assets/h1_2_magpie.urdf.")
 parser.add_argument("--task", default=None, help="Default: the task the run was trained on (<run>/params/task.txt).")
 parser.add_argument("--tolerance", type=float, default=2.0e-3, help="The largest difference that passes.")
 parser.add_argument("--num_envs", type=int, default=4)
 parser.add_argument("--steps", type=int, default=600)
+parser.add_argument("--engages", type=int, default=3, help="Episodes started as the robot is engaged.")
+parser.add_argument("--engage_steps", type=int, default=150)
 parser.add_argument("--solve_fail_share", type=float, default=0.01,
                     help="kin/arm_solve fails when more than this share of the compared steps are over --tolerance.")
 parser.add_argument("--arm_goal_prob", type=float, default=None, help="Share of events that are arm goals; default: the task's.")
@@ -131,7 +138,7 @@ def main(env_cfg, agent_cfg: dict):
     imu_model.quat_noise_deg, imu_model.quat_lag_s, imu_model.gyro_noise = 0.0, (0.0, 0.0), 0.0
     imu_model.gyro_bias, imu_model.vibration_per_target_rate = (0.0, 0.0, 0.0), 0.0
     imu_model.gyro_bias_center = (0.0, 0.0, 0.0)
-    env_cfg.events.prepose = None  # the nominal resets
+    env_cfg.events.prepose.params.update(prob=0.0, hung_prob=0.0, partial_prob=0.0)  # the nominal resets; on for the engages below
     if args.arm_goal_prob is not None:
         env_cfg.commands.arm_targets.arm_goal_prob = args.arm_goal_prob
     for group in ("legs", "arms"):
@@ -181,6 +188,7 @@ def main(env_cfg, agent_cfg: dict):
             self.inner.reset(env_ids)
             if env_ids is None or 0 in torch.as_tensor(env_ids).tolist():
                 self.deploy._x = None  # restarts at (u, 0) on the next sample, as after a dropout
+                self.value = None
 
         def __call__(self, u):
             out = self.inner(u)
@@ -229,7 +237,7 @@ def main(env_cfg, agent_cfg: dict):
         k = 0
         for name, size in terms:
             diff = float(np.abs(deploy[k:k + size] - trained[k:k + size]).max())
-            worst[f"{prefix}/{name}"] = max(worst[f"{prefix}/{name}"], diff)
+            worst[f"{prefix}/{name}"] = max(worst.get(f"{prefix}/{name}", 0.0), diff)
             k += size
 
     def act(obs, states):
@@ -295,13 +303,44 @@ def main(env_cfg, agent_cfg: dict):
             started = False
         runner.agent.reset_rnn(terminated["legs"] | truncated["legs"])  # every env's, as training zeroed them
 
+    # the engages: the controller on its own from training's pre-pose resets
+    base.event_manager.get_term_cfg("prepose").params["prob"] = 1.0
+    arm.cfg.arm_goal_prob = 0.0
+    engage_steps, start_off = 0, 0.0
+    for _ in range(0 if refused else args.engages):
+        obs, _ = base.reset()
+        states = base.state()
+        runner.agent.reset_rnn(torch.ones(args.num_envs, dtype=torch.bool, device=base.device))
+        state = env_state()
+        start_off = max(start_off, float(np.abs(state.q - default_q)[upper:].max()))
+        ctrl.engage(state, None)
+        for _ in range(args.engage_steps):
+            if bool(arm.arm_mode[0]):
+                raise RuntimeError("an arm goal in the engages: the controller on its own is not given one")
+            actions = act(obs, states)
+            a_legs, a_arms = (actions[a][0].double().clamp(-clip, clip).cpu().numpy() for a in ("legs", "arms"))
+            deploy_obs, target_legs, target_arms = ctrl.free(env_state(), vel.vel_command_b[0, :3].double().cpu().numpy(), a_legs, a_arms)
+            for agent, terms in (("legs", LEGS), ("arms", ARMS)):
+                compare(f"engage/{agent}", terms, deploy_obs[agent], obs[agent][0].double().cpu().numpy())
+            obs, _, terminated, truncated, _ = base.step(actions)
+            states = base.state()
+            if bool(terminated["legs"][0] | truncated["legs"][0]):
+                break   # the robot fell: the targets now belong to the next episode
+            applied = robot.data.joint_pos_target[0, ids].double().cpu().numpy()
+            compare("engage/target", [("legs", n_legs), ("arms", len(names) - upper)], np.concatenate([target_legs, target_arms]), applied)
+            engage_steps += 1
+            runner.agent.reset_rnn(terminated["legs"] | truncated["legs"])
+    if not refused and args.engages and (engage_steps < args.engages * args.engage_steps // 2 or start_off < 0.02):
+        raise RuntimeError(f"the engages show nothing: {engage_steps} steps, the arms at most {start_off:.3f} rad off the default pose at a start")
+
     result = {"controller": args.controller, "not_checked": ctrl.not_checked, "checkpoint": args.checkpoint, "export": args.export, "steps": args.steps,
               "physics": {"dt": env_cfg.sim.dt, "decimation": env_cfg.decimation},
               "controller_refused": refused, "not_compared": not_compared,
               "worst_abs_diff": {k: float(f"{v:.3g}") for k, v in worst.items() if k != "kin/arm_solve"},
               "info": {"env_solve_float32": float(f"{env_solve_float32:.3g}"),
                        "arm_solve_worst": float(f"{worst['kin/arm_solve']:.3g}"), "arm_solve_steps": solve_steps,
-                       "arm_solve_steps_over": int(solve_over)}}
+                       "arm_solve_steps_over": int(solve_over),
+                       "engage_steps": engage_steps, "engage_start_off_rad": float(f"{start_off:.3g}")}}
     # the verdict: every worst_abs_diff term within --tolerance, and kin/arm_solve's share of steps over it within
     # --solve_fail_share (gate.py reads it from here)
     over = {k: v for k, v in result["worst_abs_diff"].items() if v > args.tolerance}

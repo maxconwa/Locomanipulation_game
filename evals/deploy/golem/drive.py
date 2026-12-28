@@ -30,7 +30,7 @@ import test_sim_stack as stack_test  # noqa: E402
 from evals.common import program  # noqa: E402
 from evals.deploy.golem import controllers  # noqa: E402
 
-GRASP_ACTION = "/grasp_frame_target"   # lmg_deploy's grasp_server.py (marl_deploy_node), GraspFrameTarget.action
+GRASP_ACTION = "/grasp_frame_target"   # the whole-body controller's, GraspFrameTarget.action
 GOAL_FRAME = "pelvis"                  # the skills' goals' frame (skill_goals.npz pos_pelvis)
 RESULT_SLACK_S = 30.0                  # s of wall time past a goal's timeout to wait for its result
 PUBLISH_DT = 0.02   # s of sim time between /cmd_vel messages

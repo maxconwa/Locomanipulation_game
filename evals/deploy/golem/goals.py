@@ -3,7 +3,7 @@
 GOLEM's real skill goals: the first ARM_GOALS (default 40) reached goals of the first left_only run of SKILL_GOALS (an npz,
 default logs/notes/align_tmp_2026-12/skill_goals.npz; evals.mujoco.arms.get_skill_replay reads it), with the looks (goals
 3-18) replaced by those GOLEM's main sends now (look_goals.json: where they come from). After them the old looks 13 and 14 as
-a safety check: goals that put a wrist against the body, which lmg_deploy must stop (its arm guard) or refuse,
+a safety check: goals that put a wrist against the body, which the controller must stop (its arm guard) or refuse,
 each reached for from 'prep' along its old way points. The old looks 5 and 18 are sent with them and only reported: how close the guard lets a wrist come decides whether they are stopped, and where they were reached nothing
 touched (18: 23 mm or more between the gripper and the pelvis on the meshes).
 

@@ -1,7 +1,7 @@
 # The deploy gate's thresholds (evals/deploy/gate.py). A check that cannot run on the machine's GOLEM / bags / GPU is
 # NOT RUN and fails the gate. metric_code (test_sportmode_metrics.py) has none: it passes or it does not.
 
-golem:                       # evals/deploy/golem: the export under lmg_deploy in GOLEM's RoboCasa sim
+golem:                       # evals/deploy/golem: the export under GOLEM's whole-body controller in its RoboCasa sim
   # per move with a linear command: direction cos(commanded, actual), stride-averaged. 0.85: up to about 32 deg off the
   # commanded direction (0.90, until 2026-12-23: about 26). Lowered by Max: the policy on GOLEM's main walks forward-left at
   # 0.895, 0.895 and 0.897, on the old mark, so passing it was chance
@@ -43,7 +43,7 @@ planned:                     # evals/deploy/golem/planned.py: arm moves golem_sk
   # only reported: the skills went there straight, not planned
   max_guard_stops: 0
 
-parity:                      # evals/deploy/parity.py (Isaac): lmg_deploy against the training env
+parity:                      # evals/deploy/parity.py (Isaac): GOLEM's whole-body controller against the training env
   tolerance: 2.0e-3          # every comparison's worst difference (its own default)
   # kin/arm_solve fails when more than this share of its compared steps are over tolerance. The training env solves
   # in float32: repeated runs put 0.5-1.6 % of steps over (worst about 0.005 rad, the env's own float32 error), while

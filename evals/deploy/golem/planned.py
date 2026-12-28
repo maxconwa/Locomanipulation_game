@@ -50,8 +50,12 @@ class Body:
 
     def __init__(self):
         from golem_ompl.voxel_obstacles import ArmSpheres
-        from golem_upper_ik.core.robot_model import RobotModel
-        from golem_upper_ik.profile import load_profile
+        try:
+            from golem_control.model.profile import load_profile
+            from golem_control.model.robot_model import RobotModel
+        except ImportError:   # a GOLEM from before golem_control (46a8ce6d)
+            from golem_upper_ik.core.robot_model import RobotModel
+            from golem_upper_ik.profile import load_profile
         self.profile = load_profile("h12")
         self.joints = list(self.profile.body_joints)
         self.upper = [i for i, n in enumerate(self.joints) if n.startswith(("torso", "left_shoulder", "left_elbow", "left_wrist",

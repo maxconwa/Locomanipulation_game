@@ -12,7 +12,7 @@ fall_tilt_rad or under fall_height_m after the band's release. E-stops: golem_sa
 estop diagnostic lines in launch.log. Faults: a "fault" node state. Arm goals (/grasp_frame_target, drive.py): a goal
 is reached when the action ended it REACHED, or when both grasp frames were within arm_reach_m of their targets over
 its feedback's last 0.5 s; a goal refused or never answered is not. The unsafe goals after them (goals.py): each must end
-FAILED, stopped by lmg_deploy's arm guard or refused by it. Writes <out>/score.json and score.md; exit 0 when
+FAILED, stopped by the controller's arm guard or refused by it. Writes <out>/score.json and score.md; exit 0 when
 every check passes.
 
 The harness's own validity (score.json "invalid", the report INVALID; the gate counts the run NOT RUN, not the
@@ -44,7 +44,7 @@ LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint"
 SKIP_S = 1.0
 REACHED = 1          # GraspFrameTarget.Result.REACHED
 FAILED = 0           # GraspFrameTarget.Result.FAILED
-STOPPED = ("arm guard: ", "arm planner: ")  # how lmg_deploy's messages start when it stopped or refused a goal at the body (the
+STOPPED = ("arm guard: ", "arm planner: ")  # how the controller's messages start when it stopped or refused a goal at the body (the
                                             # second: until GOLEM #227, whose controller has no planner)
 LAST_S = 0.5         # s: the feedback window at a goal's end the reach is judged on
 ROOM_M = 0.75        # m from the nearest obstacle along the program's path (GOLEM test_sim_stack's GOAL_CLEARANCE: the

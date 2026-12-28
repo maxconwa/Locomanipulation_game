@@ -1,4 +1,4 @@
-# The deploy template GOLEM's lmg_deploy reads for a policy of the two-agent task; scripts/skrl/export_marl.py copies
+# The deploy template GOLEM's golem_control reads for a policy of the two-agent task; scripts/skrl/export_marl.py copies
 # it next to the networks as <name>.yaml, with each actor's sizes set to its network's. It holds what no run changes:
 # the joint order, the motors' effort limits, the networks' files and the robot's frames. Everything a run trains with
 # is in the export's export.yaml, loaded over this file (evals/mujoco/common.py read_deploy_settings lists its keys).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The deploy test in GOLEM: an export run by lmg_deploy's marl_deploy_node in GOLEM's RoboCasa sim, under the full
+# The deploy test in GOLEM: an export run by golem_control's whole_body_control_node (CONTROLLER) in GOLEM's RoboCasa sim, under the full
 # bringup (lmg_sim.launch.py: the safety layer, FAST-LIO, ...), driven by THE command program
 # (evals/common/program.py) on /cmd_vel, then scored (evals/deploy/golem/score.py).
 #
@@ -9,17 +9,17 @@
 # ros container in its network namespace, no network of their own, the core_ws build cached, a DDS domain that is
 # never 0), and its test_lmg_explore.py records the sim (the pelvis, the whole qpos, contacts, model.mjb). Nothing in
 # GOLEM is changed: the export is staged into <out>/policy (its yaml as h12.yaml) and bind-mounted over
-# core_ws/src/lmg_deploy/policies/h12 in the ros container, and this repo's evals/ is mounted beside it for the
+# the controller's policy folder (controllers.py) in the ros container, and this repo's evals/ is mounted beside it for the
 # driver (drive.py). GPU needed (the sim's cameras and lidar render with EGL); about 5 minutes.
 #
 # Env: GOLEM (default ~/GOLEM), ROS_DOMAIN_ID (default 196), SIM_IMAGE, ROS_IMAGE (GOLEM's defaults),
 #   LMG_SIM_ARGS (golem_sim.py's scene, default "--task Blank --seed 42": the robot alone on an empty floor),
 #   GOLEM_SPAWN_BACKOFF (m, default unset), ARM_GOALS (default 40), SKILL_GOALS (skill_goals.npz),
-#   IMU_CALIBRATION_FILE: mounted over lmg_deploy's config/imu_calibration.yaml (default: GOLEM's own, as checked out),
+#   IMU_CALIBRATION_FILE: mounted over the controller's config/imu_calibration.yaml (default: GOLEM's own, as checked out),
 #   PART: program (default: the above), or planned: planned arm moves through golem_skills and golem_ompl instead of the
 #   program and the direct goals (planned.py, scored by planned_score.py),
-#   CONTROLLER: lmg_deploy (default: marl_deploy_node, as lmg_sim starts it) or golem_control (its whole_body_control_node in
-#   that node's place: control_sim.launch.py, controllers.py),
+#   CONTROLLER: golem_control (default) or lmg_deploy (marl_deploy_node, for a GOLEM whose lmg_sim starts it, such as
+#   46a8ce6d): controllers.py,
 #   SCORE_PYTHON: the python that draws the arm goals and scores (mujoco, torch, numpy, scipy, yaml; default python3).
 # Exit: 0 when the drive and the scoring pass; 1 when a check fails or a step does; 2 bad arguments; 3 build failure.
 set -eo pipefail
@@ -36,7 +36,7 @@ case "$PART" in
              LAUNCH_ENV='GATE_PLANS=/out/plans.jsonl PYTHONPATH=/home/code/lmg_evals/evals/deploy/golem/record_plans:$PYTHONPATH' ;;
     *) echo "[lmg_evals] PART is program or planned, not '$PART'" >&2; exit 2 ;;
 esac
-CONTROLLER=${CONTROLLER:-lmg_deploy}
+CONTROLLER=${CONTROLLER:-golem_control}
 case "$CONTROLLER" in
     lmg_deploy) POLICY=lmg_deploy/policies/h12 LAUNCH="golem_bringup lmg_sim.launch.py" ;;
     golem_control) POLICY=golem_control/policies/lmg_h12 LAUNCH=/home/code/lmg_evals/evals/deploy/golem/control_sim.launch.py ;;
@@ -97,7 +97,7 @@ COMPOSE+=(-f "$OUT/lmg_evals_compose.yml")
 {
     echo "golem_commit: $(git -C "$GOLEM" rev-parse HEAD)"
     echo "golem_branch: $(git -C "$GOLEM" rev-parse --abbrev-ref HEAD)"
-    echo "lmg_deploy_commit: $(git -C "$GOLEM/core_ws/src/lmg_deploy" log -1 --format=%H -- . 2>/dev/null)"
+    echo "controller_commit: $(git -C "$GOLEM" log -1 --format=%H -- "core_ws/src/${POLICY%%/*}" 2>/dev/null)"
     echo "export: $EXPORT"
     echo "part: $PART"
     echo "controller: $CONTROLLER"

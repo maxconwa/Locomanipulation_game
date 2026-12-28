@@ -1,7 +1,7 @@
 """The whole-body controllers the GOLEM runs can start (run.sh's CONTROLLER, gate.py --controller), and what the drivers call them by.
 
-lmg_deploy: marl_deploy_node, as golem_bringup's lmg_sim starts it. golem_control: whole_body_control_node, put in its place by
-control_sim.launch.py, with everything else of lmg_sim (the safety layer, SLAM, Nav2, the planner) unchanged. policy: where run.sh
+golem_control: whole_body_control_node, as golem_bringup's lmg_sim starts it since GOLEM #232; on a GOLEM just before that, put in
+the old node's place by control_sim.launch.py. lmg_deploy: marl_deploy_node, for a GOLEM whose lmg_sim starts it (46a8ce6d). policy: where run.sh
 mounts the export in the ros container. guard: how a line of launch.log about a stop by the arm guard is told; None: it has none."""
 import os
 
@@ -15,5 +15,5 @@ CONTROLLERS = {
 
 
 def chosen() -> dict:
-    """The names of the controller $CONTROLLER says (default: lmg_deploy)."""
-    return CONTROLLERS[os.environ.get("CONTROLLER") or "lmg_deploy"]
+    """The names of the controller $CONTROLLER says (default: golem_control)."""
+    return CONTROLLERS[os.environ.get("CONTROLLER") or "golem_control"]

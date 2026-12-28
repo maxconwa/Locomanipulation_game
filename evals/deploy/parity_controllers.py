@@ -7,8 +7,9 @@ Each class gives
                                       place of the networks' own: ({"legs", "arms"} observations, 12 leg targets, 15 upper targets,
                                       the arms' integral after the step (15,) rad), joints in the export's order
   engage(state, held) and
-  free(state, cmd, legs, arms)        an engage at state with the joint targets held until then, and each step after it, with nothing
-                                      written into the controller: its own start and its own memory. No arm goal
+  free(state, cmd, legs, arms)        an engage at state with the joint targets held until then (None: no blend from them, as training
+                                      starts an episode), and each step after it, with nothing written into the controller: its own
+                                      start and its own memory. No arm goal
   settled_command(cmd)                the velocity command the policies see once cmd has been asked for long enough
   wrist_poses(q)                      both wrists' poses (2, 7) in the pelvis frame, wxyz
   rest_pose, legs_net, arms_net, gyro_lowpass(hz)
@@ -133,7 +134,7 @@ class LmgDeploy:
         n = {a: int(self.cfg[a]["num_actions"]) for a in ("legs", "arms")}
         self.played = {a: _Played(n[a]) for a in n}
         self.ctrl.legs, self.ctrl.arms = self.played["legs"], self.played["arms"]
-        self.ctrl.reset(self._state(state), np.asarray(held, dtype=np.float64))
+        self.ctrl.reset(self._state(state), None if held is None else np.asarray(held, dtype=np.float64))
 
     def free(self, state: State, cmd, legs, arms):
         self.ctrl.set_velocity_command(np.asarray(cmd, dtype=np.float64))
@@ -268,8 +269,8 @@ class GolemControl:
         return {a: self.played[a].obs for a in ("legs", "arms")}, q[self.legs], q[self.upper], c.arm_pipeline.integral.copy()
 
     def engage(self, state: State, held):
-        _set(self.ctrl, engage_blend_s=self.blend_s)
-        self.ctrl.reset(self._state(state), held_legs=np.asarray(held, dtype=np.float64)[self.legs])
+        _set(self.ctrl, engage_blend_s=0.0 if held is None else self.blend_s)
+        self.ctrl.reset(self._state(state), held_legs=None if held is None else np.asarray(held, dtype=np.float64)[self.legs])
 
     def free(self, state: State, cmd, legs, arms):
         self.ctrl.set_velocity_command(*(float(v) for v in cmd))

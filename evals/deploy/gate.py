@@ -230,9 +230,9 @@ def main():
                     help="The stress check with GOLEM's hip-roll drive model (on) or rigid joints (off).")
     ap.add_argument("--imu_calibration_file", default=None,
                     help="The robot's torso-IMU calibration for the GOLEM run (default: GOLEM's"
-                         " lmg_deploy/config/imu_calibration.yaml, as the node reads it).")
-    ap.add_argument("--controller", default="lmg_deploy", choices=["lmg_deploy", "golem_control"],
-                    help="The whole-body controller the GOLEM runs start and parity compares.")
+                         " <controller>/config/imu_calibration.yaml, as the node reads it).")
+    ap.add_argument("--controller", default="golem_control", choices=["golem_control", "lmg_deploy"],
+                    help="The whole-body controller the GOLEM runs start and parity compares; lmg_deploy only for a GOLEM that has it (46a8ce6d).")
     ap.add_argument("--planned_rounds", type=int, default=0, help="Rounds of the planned moves (default: gate.yaml's).")
     COL.add_argument(ap)
     a = ap.parse_args()
