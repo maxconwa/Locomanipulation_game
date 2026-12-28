@@ -17,7 +17,7 @@ def made(canceled=False, seconds=12.0, follow=lambda t, x: x, **last):
            "usage": [[s, 30, 500.0] for s in range(int(seconds))]}
     if canceled:
         row["cancel_sent"] = row["t1"]
-    t = np.arange(10.0, row["t2"], 1 / HZ)
+    t = np.arange(8.0, row["t2"], 1 / HZ)   # at rest for 2 s first
     sent = np.array([g["sent"] for g in goals])
     x = np.interp(t, sent, [g["x"] for g in goals])
     hands = np.zeros((len(t), 7))
@@ -39,6 +39,14 @@ def test_a_hand_that_follows_passes():
     assert failed(row, hands) == []
     told = S.judge(row, hands, R.REACH_M)[1]
     assert abs(told["right_travel_m"] - R.REACH_M) < 0.02 and told["right_speed_median"] > 0.25 and told["behind_m"] < 0.03
+
+
+def test_a_hand_that_runs_behind_its_goals_passes():
+    """0.3 s behind, as golem_control's: it turns round where the goals are 0.09 m past their end, and is slow there."""
+    row, hands = made()
+    late = hands.copy()
+    late[:, 4] = np.interp(hands[:, 0] - 0.3, hands[:, 0], hands[:, 4])
+    assert failed(row, late) == [] and S.judge(row, late, R.REACH_M)[1]["behind_m"] > 0.07
 
 
 def test_each_fault_fails_its_own_check():
