@@ -21,9 +21,11 @@ KINDS = ("long", "turning", "short", "spot")
 SHARE = {"long": 100, "turning": 80, "short": 120, "spot": 100}      # of 400
 WAYS = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
 SETTLE_S, STOP_S, LATE_S = 2.0, 3.0, 1.5
+NAV2 = (0.3, 0.2, 0.5)      # what GOLEM's Nav2 asks of the H1-2 at most: m/s ahead, m/s sideways, rad/s
 
 
-def draw(run: Path, export: Path, seed: int, lag_ms=None) -> dict:
+def draw(run: Path, export: Path, seed: int, lag_ms=None, nav2=False) -> dict:
+    """nav2: only commands within NAV2's limits, long ways of 3 to 6 m at 60 to 100 % of them."""
     c = K.build(run, export, seed)
     n, r = len(c["test"]), np.random.default_rng([seed, 77])
     kind = np.repeat(np.arange(4), [SHARE[k] for k in KINDS])
@@ -35,13 +37,14 @@ def draw(run: Path, export: Path, seed: int, lag_ms=None) -> dict:
         way, sign = np.array(WAYS[j % 8], float), 1.0 if j % 2 else -1.0
         way /= np.linalg.norm(way)
         if name == "long":
-            speed = r.uniform(0.3, 0.5)
-            command[i, :2], hold[i] = speed * way, r.uniform(5.0, 10.0) / speed
+            top = 1.0 / max(abs(way[0]) / NAV2[0], abs(way[1]) / NAV2[1])
+            speed = top * r.uniform(0.6, 1.0) if nav2 else r.uniform(0.3, 0.5)
+            command[i, :2], hold[i] = speed * way, (r.uniform(3.0, 6.0) if nav2 else r.uniform(5.0, 10.0)) / speed
         elif name == "turning":
-            command[i, 2], hold[i] = sign * r.uniform(0.2, 1.0), 8.0
+            command[i, 2], hold[i] = sign * r.uniform(0.2, NAV2[2] if nav2 else 1.0), 8.0
             command[i, 0] = 0.3 if j % 4 >= 2 else 0.0
         elif name == "short":
-            speed = r.uniform(0.1, 0.3)
+            speed = r.uniform(0.1, min(0.3, 1.0 / max(abs(way[0]) / NAV2[0], abs(way[1]) / NAV2[1])) if nav2 else 0.3)
             command[i, :2], hold[i] = speed * way, r.uniform(0.05, 0.5) / speed
         else:
             rate = r.uniform(0.2, 0.5)
@@ -109,8 +112,8 @@ def score(rec: dict, c: dict) -> dict:
     return out
 
 
-ROWS = (("Falls, of 400", "falls", "{}"), ("5 to 10 m: share of the way", "long.share_of_way", "{:.2f}"), ("5 to 10 m: speed error (m/s)", "long.speed_error", "{:.3f}"),
-        ("5 to 10 m: off sideways, cm per m (90 %)", ("long.sideways_cm_per_m", "long.sideways_cm_per_m_p90"), "{:.1f} ({:.1f})"), ("5 to 10 m: heading off, deg per m", "long.heading_deg_per_m", "{:.1f}"),
+ROWS = (("Falls, of 400", "falls", "{}"), ("Long ways: share of the way", "long.share_of_way", "{:.2f}"), ("Long ways: speed error (m/s)", "long.speed_error", "{:.3f}"),
+        ("Long ways: off sideways, cm per m (90 %)", ("long.sideways_cm_per_m", "long.sideways_cm_per_m_p90"), "{:.1f} ({:.1f})"), ("Long ways: heading off, deg per m", "long.heading_deg_per_m", "{:.1f}"),
         ("Long turns: turned / asked, left / right", ("turning_left.share", "turning_right.share"), "{:.2f} / {:.2f}"),
         ("Moves of 5 to 50 cm: miss, cm (90 %)", ("short.miss_cm", "short.miss_cm_p90"), "{:.1f} ({:.1f})"), ("Moves of 5 to 50 cm: heading off, deg", "short.heading_deg", "{:.1f}"),
         ("Turns on the spot, 5 to 110 deg: miss, deg", "spot_miss_deg", "{:.1f}"), ("... turned / asked, left / right", ("spot_left.share", "spot_right.share"), "{:.2f} / {:.2f}"),
@@ -137,6 +140,7 @@ def main() -> int:
         d.add_argument(x, type=Path, required=True)
     d.add_argument("--seed", type=int, required=True)
     d.add_argument("--lag_ms", type=float, nargs=2)
+    d.add_argument("--nav2", action="store_true", help="Only commands that GOLEM's Nav2 gives.")
     q = s.add_parser("score")
     q.add_argument("--cases", type=Path, required=True)
     q.add_argument("--json", type=Path)
@@ -145,13 +149,13 @@ def main() -> int:
     if a.do == "draw":
         if a.out.exists():
             raise SystemExit(f"{a.out} exists")
-        np.savez_compressed(a.out, **draw(a.run, a.export, a.seed, a.lag_ms))
+        np.savez_compressed(a.out, **draw(a.run, a.export, a.seed, a.lag_ms, a.nav2))
         print(f"{a.out}: {K.digest(K.load(a.out))}")
         return 0
     c, results = K.load(a.cases), []
     for f in a.recordings:
         results.append(score(K.load(f), c))
-    print(table(results, [f.stem for f in a.recordings]))
+    print(table(results, [f.stem if len({g.stem for g in a.recordings}) > 1 else f.parent.name for f in a.recordings]))
     if a.json:
         a.json.write_text(json.dumps(dict(zip([str(f) for f in a.recordings], results)), indent=1))
     return 0
