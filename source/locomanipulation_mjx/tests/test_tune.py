@@ -99,3 +99,24 @@ def test_the_pull_to_a_low_goal():
     class L:
         zero_cmd_eps = 0.03
     assert np.allclose(rewards.low_goal_reach_linear(S, L, 0.3), [0.2, 0.0, 0.0, 0.0], atol=1e-6)
+
+
+def test_the_place_on_the_way():
+    class S:
+        pose_error = jp.array([0.0, 0.1, 5.0]), jp.array([0.0, 0.2, 3.0]), jp.array([True, False, False])
+        accel_scale = 1.0
+    assert np.allclose(rewards.path_place_linear(S, None, 0.3, 0.5, 0.4), [0.5, 0.2 + 0.4 * 0.3, 0.0], atol=1e-6)
+
+
+def test_the_target_moves_with_a_turn_and_stays_in_place():
+    """velocity.py's target, which path_place_linear reads: after a pure turn it lies where the turn began, turned by the command."""
+    from locomanipulation_mjx.velocity import VelocityCommand
+    v = VelocityCommand(CFG, 0.01)
+    s = v.init(1)
+    s["env"].update(raw=jp.array([[0.0, 0.0, 0.5]]), left=jp.array([100.0]), fresh=jp.ones(1, bool))
+    new = {"left": jp.array([100.0]), "raw": jp.zeros((1, 3)), "stand": jp.zeros(1, bool)}
+    pos, still = jp.array([[1.0, 2.0, 1.0]]), jp.array([[1.0, 0.0, 0.0, 0.0]])
+    for i in range(300):
+        s = v.step(s, pos, still, jp.zeros((1, 3)), jp.asarray(i), new)
+    dist, yaw, _ = v.pose_error(s, pos, still)
+    assert float(dist[0]) < 1e-5 and 1.2 < float(yaw[0]) < 1.5

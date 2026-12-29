@@ -259,6 +259,16 @@ def pose_target_linear(s, L, command_name, pos_cap, yaw_cap, yaw_scale, far=None
 
 
 @term
+def path_place_linear(s, L, pos_cap, yaw_cap, yaw_scale, ramped=True):
+    """Not main's. How near the pelvis is to where the command has led since it was given (velocity.py's target: the pose then, moved on by the command), for walks, turns
+    and stands alike: pos_cap (m) minus the distance, plus yaw_scale times yaw_cap (rad) minus the angle, each cut at 0. A drift while turning, a way walked too short
+    and a heading that slips all cost, from the first centimetre."""
+    dist, yaw, _ = s.pose_error
+    out = pos_cap - jp.minimum(dist, pos_cap) + yaw_scale * (yaw_cap - jp.minimum(yaw, yaw_cap))
+    return out * s.accel_scale if ramped else out
+
+
+@term
 def heading_hold_exp(s, L, command_name, std):
     error, active = s.heading_error
     return jp.exp(-sq(error / std)) * active
