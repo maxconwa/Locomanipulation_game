@@ -4,9 +4,16 @@
 adds a term. Nothing else is accepted, so that a misspelt name can't pass silently."""
 from .rewards import TERMS
 
+NEW = {"commands.arm_targets.low": {"share", "drops"}}   # arm_goals.py low_goals
+
 
 def apply(cfg: dict, changes: dict) -> dict:
     for path, value in changes.items():
+        if path in NEW:
+            if not isinstance(value, dict) or set(value) != NEW[path]:
+                raise ValueError(f"--set {path}: needs {sorted(NEW[path])}")
+            cfg["commands"]["arm_targets"]["low"] = value
+            continue
         *way, last = path.split(".")
         at = cfg
         for k in way:

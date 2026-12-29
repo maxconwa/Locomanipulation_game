@@ -1,9 +1,12 @@
 """tune.py's changes land where they say, wrong ones are refused; and its reward term."""
 import copy
+import os
 
+import jax
 import jax.numpy as jp
 import numpy as np
 import pytest
+import torch
 
 from locomanipulation_mjx import config, rewards, tune
 
@@ -35,3 +38,34 @@ def test_the_linear_error_is_of_the_cycles_means():
     p = {"command_name": "base_velocity", "component": "lin_xy", "cap": 1.0}
     m = {k: jp.broadcast_to(jp.asarray(v), (2, *np.shape(v))) for k, v in rewards.MEMORY["track_error_linear"](L, p).items()}
     assert np.allclose(rewards.track_error_linear(S, L, m, **p)[0], [0.0, 0.5], atol=1e-5)
+
+
+def test_a_bend_is_cheap_only_for_a_low_goal_while_standing():
+    class S:
+        gravity_b = jp.tile(jp.array([[0.3, 0.2, -0.93]]), (4, 1))
+        command = jp.array([[0.0] * 3, [0.3, 0.0, 0.0], [0.0] * 3, [0.0] * 3])
+        needs_legs, arm_mode = jp.array([True, True, False, True]), jp.array([True, True, True, False])
+
+    class L:
+        zero_cmd_eps = 0.03
+    assert np.allclose(rewards.flat_orientation_bend_l2(S, L, 0.1), [0.04 + 0.009, 0.13, 0.13, 0.13], atol=1e-6)
+
+
+def test_low_goals_come_at_level_1():
+    pool = os.environ.get("LMG_GOAL_POOL")
+    if not pool:
+        pytest.skip("LMG_GOAL_POOL: a run's arm_goal_pool.pt")
+    from locomanipulation_mjx.arm_goals import ArmGoals
+    from locomanipulation_mjx.env import Env  # noqa: F401  (its imports set up the config)
+    pool = torch.load(pool, map_location="cpu", weights_only=False)
+    got = {}
+    for name, change in (("off", {}), ("on", {"commands.arm_targets.low": {"share": 0.3, "drops": [0.05, 0.15]}})):
+        c = tune.apply(copy.deepcopy(CFG), change)
+        env = Env(pool, 4, seed=0, slots=4, cfg=c, soles="block")
+        assert isinstance(env.goals, ArmGoals)
+        got[name] = [np.asarray(x) for x in jax.jit(lambda k: env.goals.fresh(k, 2000, 1, 1.0))(jax.random.PRNGKey(3))]
+    assert (got["off"][2] == 0).all()
+    low = got["on"][2] > 1e-6
+    assert 0.22 < low.mean() < 0.34 and got["on"][2][low].min() > 0.049 and got["on"][2].max() < 0.151
+    same = ~low
+    assert np.allclose(got["on"][0][same], got["off"][0][same], atol=1e-6) or (np.abs(got["on"][0][same] - got["off"][0][same]).max(axis=(1, 2)) > 1e-6).mean() < 0.12

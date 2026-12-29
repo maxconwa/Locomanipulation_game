@@ -143,6 +143,16 @@ class ArmGoals:
         q = jp.asarray(post["joints"], p["joints"].dtype)[which] + post["noise"] * jax.random.normal(i[4], (k, m, 15), p["joints"].dtype)
         return r, u < post["share"], jp.clip(q, jp.asarray(self.low, q.dtype), jp.asarray(self.high, q.dtype))
 
+    def low_goals(self, key, level, scale, k, m, r, allowed):
+        """cfg["low"]: a fixed share of the fresh goals that no upright pelvis at standing height reaches, whatever the level says: pairs whose
+        smallest pelvis drop lies in `drops`. Only once the warm start's goals are at their full range. -> the pairs, (m,) the drops' bits."""
+        c, p, i = self.c["low"], self.pool, jax.random.split(jax.random.fold_in(key, 2), 2)
+        bits = int(((self.drops >= c["drops"][0] - 1e-6) & (self.drops <= c["drops"][1] + 1e-6)) @ (1 << np.arange(len(self.drops))))
+        upright = int((self.drops <= 1e-6) @ (1 << np.arange(len(self.drops))))
+        ok = ((p["mask"] & bits) != 0) & ((p["mask"] & upright) == 0) & (p["pinch_z"] >= self.c["unified_pinch_z"][0] - c["drops"][1] - 1e-6)
+        take = (jax.random.uniform(i[0], (m,)) < c["share"]) & (scale >= 1.0)
+        return jp.where(take, self.draw_pairs(i[1], ok, (k, m)), r), jp.where(take, bits, allowed)
+
     def fresh(self, key, m, level, scale):
         """m goals from the pool: poses in the stance frame (m, 2, 7), their joint solution (m, 15), pelvis drops (m,)."""
         ok, allowed = self.eligible(level, scale)
@@ -151,6 +161,8 @@ class ArmGoals:
         p, more = self.pool, self.c.get("more")
         if more:
             r, posture, own = self.special(key, ok, k, m, r)
+        if self.c.get("low"):
+            r, allowed = self.low_goals(key, level, scale, k, m, r, allowed)
         ja, jb = p["joints"][0][r[0]], p["joints"][1][r[1]]
         q = jp.concatenate([0.5 * (ja[..., :1] + jb[..., :1]), ja[..., 1:], jb[..., 1:]], -1)
         ma, mb = p["mask"][0][r[0]], p["mask"][1][r[1]]

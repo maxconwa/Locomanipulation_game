@@ -162,6 +162,14 @@ def flat_orientation_l2(s, L):
 
 
 @term
+def flat_orientation_bend_l2(s, L, pitch_scale):
+    """Not main's. flat_orientation_l2, but the pelvis's pitch costs only pitch_scale of it while the robot stands and holds a hand goal that an
+    upright pelvis at standing height can't reach. Roll, walking and every other goal cost what they did."""
+    free = standing(s, L) & s.needs_legs & s.arm_mode
+    return sq(s.gravity_b[:, 1]) + jp.where(free, pitch_scale, 1.0) * sq(s.gravity_b[:, 0])
+
+
+@term
 def lin_vel_z_l2(s, L):
     return sq(s.root_vel_b[:, 2])
 
