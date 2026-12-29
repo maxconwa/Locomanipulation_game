@@ -54,6 +54,7 @@ from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
 from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
+import locomanipulation_game.tasks.locomanip_marl.locomanip_marl_env_cfg as CFG  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.hip_roll_drive import reported_joint_state  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, read_run_env, replay_run  # noqa: E402
 
@@ -276,14 +277,20 @@ def main(env_cfg, agent_cfg: dict):
     imu_cfg, late = env_cfg.lowstate_imu, float(CASES["imu_lag_s"].max())
     imu_cfg.quat_lag_s = (imu_cfg.quat_lag_s[0], max(imu_cfg.quat_lag_s[1], late))
     # and the action history as long as their latest target: a longer delay reads past its end
-    low, high = env_cfg.action_delay_range
-    env_cfg.action_delay_range = (low, max(high, int(CASES["delay_steps"].max())))
+    # (sync_physics_rate writes the range again from this constant when the env is made)
+    low, high = CFG.ACTION_DELAY_RANGE_MS
+    CFG.ACTION_DELAY_RANGE_MS = (low, max(high, 1e3 * float(CASES["delay_s"].max())))
     short_move_inputs(env_cfg)
     env = SkrlVecEnvWrapper(gym.make(task, cfg=env_cfg))
     base = env.unwrapped
     if abs(base.step_dt - K.DT) > 1e-9:
         raise SystemExit(f"the cases are for a policy step of {K.DT} s, this run's is {base.step_dt}")
     check_order(base)
+    imu, depth = base.lowstate_imu, base._target_history[0].shape[0] if base._target_history else 0
+    need = (int(torch.round(tensor("imu_lag_s", base.device) / imu.dt).max()) + 1, int(torch.round(tensor("delay_s", base.device) / base.physics_dt).max()))
+    print(f"[policy tests] histories: IMU {imu.depth} (needs {need[0]}), targets {tuple(base._target_history[0].shape) if depth else 'none'} (latest target {need[1]} physics steps late)", flush=True)
+    if imu.depth < need[0]:
+        raise SystemExit("the IMU's history is shorter than the cases' lag")
     if args.lead_ms:
         lead_gravity(base.lowstate_imu, args.lead_ms / 1e3)
     runner = MarlRunner(env, agent_cfg)
