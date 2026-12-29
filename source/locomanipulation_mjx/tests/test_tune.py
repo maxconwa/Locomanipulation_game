@@ -35,6 +35,7 @@ def test_the_linear_error_is_of_the_cycles_means():
         S.root_omega_b = S.root_omega_b.at[:, 2].set(0.1 + (0.2 if i % 2 else -0.2))  # the wobble inside a cycle is free
         v, m = rewards.track_error_linear(S, L, m, **LINEAR["params"])
     assert np.allclose(v, [0.4, 1.0], atol=1e-6)
+    assert np.allclose(rewards.track_error_linear(S, L, m, **LINEAR["params"], earn=True)[0], 1.0 - rewards.track_error_linear(S, L, m, **LINEAR["params"])[0], atol=1e-6)
     p = {"command_name": "base_velocity", "component": "lin_xy", "cap": 1.0}
     m = {k: jp.broadcast_to(jp.asarray(v), (2, *np.shape(v))) for k, v in rewards.MEMORY["track_error_linear"](L, p).items()}
     assert np.allclose(rewards.track_error_linear(S, L, m, **p)[0], [0.0, 0.5], atol=1e-5)
