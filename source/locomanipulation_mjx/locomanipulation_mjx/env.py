@@ -107,6 +107,7 @@ class Env:
         self.com, self.njmax = f32(com), njmax
         self.start = resets.Resets(cfg, L, soft, self.fk, f32(fields["body_mass"].sum(1) * resets.GRAVITY))
         self.pushes = resets.Pushes(cfg, self.step_dt)
+        self.shoves = resets.Shoves(cfg["steady"]["shove"], self.step_dt) if "shove" in cfg.get("steady", {}) else None
         self.wrist = [frames.index(w) for w in rewards.WRISTS]
         self.torso, self.pelvis = frames.index("torso_link"), frames.index("pelvis")
         self.push_bodies = [m.body(w).id for w in rewards.WRISTS]
@@ -191,6 +192,7 @@ class Env:
                 "rigid": jax.random.uniform(k[6], (n,)) < 1.0 - ramps[0] * (1.0 - d["rigid_prob"]),
                 "smooth": jp.zeros((n, 27)), "smooth_prev": jp.zeros((n, 27)), "fresh": jp.ones(n, bool), "tripped": jp.zeros((n, 2), bool),
                 "share": jax.random.uniform(k[7], (n, 2)) * self._span()[1] + self._span()[0], "pushes": self.pushes.init(n),
+                **({"shoves": self.shoves.init(n)} if self.shoves else {}),
                 "episode_return": jp.zeros((n, 2)), **({"slipping": jp.zeros((n, 2), jp.int32)} if self.friction == "stickslip" else {})}
 
     def _span(self):
@@ -263,6 +265,8 @@ class Env:
             c, yaw = self.velocity.carried(s["velocity"]), yaw_of(links.quat[:, self.pelvis])
             cos, sin = jp.cos(yaw), jp.sin(yaw)
             xfrc = xfrc.at[:, self.m.body("pelvis").id, :2].set(self.start.weight[:, None] * jp.stack([cos * c[:, 0] - sin * c[:, 1], sin * c[:, 0] + cos * c[:, 1]], 1))
+        if self.shoves:
+            xfrc = xfrc.at[:, self.m.body("pelvis").id, :2].add(self.shoves.on_pelvis(e["shoves"]))
         for i, b in enumerate(self.push_bodies):
             xfrc = xfrc.at[:, b].set(hands[:, i])
         drive = {**s["drive"], **e["rotor"], "rigid": e["rigid"]}
@@ -377,6 +381,8 @@ class Env:
         goals = self.goals.reset(s["goals"], done)
         g = goals["env"]
         e["pushes"] = self.pushes.step(e["pushes"], k_push, g["arm_mode"] & ~g["rest"])
+        if self.shoves:
+            e["shoves"] = self.shoves.step(e["shoves"], jax.random.fold_in(k_push, 1), self.start.share(e["gantry"], e["t"] * self.step_dt) <= 0)
         # -- the commands of the state observed now
         links = self.fk(d.qpos, d.qvel, self.com)
         p, quat = links.pos[:, self.pelvis], links.quat[:, self.pelvis]

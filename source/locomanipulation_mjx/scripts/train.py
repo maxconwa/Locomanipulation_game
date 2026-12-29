@@ -168,6 +168,8 @@ if a.resume:
     s = ppo.from_torch(s, resumed["nets"])
     if adam.exists():
         s = ppo.with_adam(s, torch.load(adam, map_location="cpu", weights_only=False))
+        if a.steady.get("max_lr"):  # the scheduler only lowers a rate when the KL is high
+            s = {b: {**s[b], "lr": jp.minimum(s[b]["lr"], a.steady["max_lr"])} for b in AGENTS}
     else:
         s = {b: {**s[b], "lr": jp.full_like(s[b]["lr"], lr)} for b, lr in zip(AGENTS, a.resume_lr)}
     stage = S["velocity"]["all"]["stage"]

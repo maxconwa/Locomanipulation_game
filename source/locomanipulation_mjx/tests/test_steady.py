@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from locomanipulation_mjx import config, model, randomize, steady
+from locomanipulation_mjx import config, model, randomize, resets, steady
 from locomanipulation_mjx.env import Env
 from locomanipulation_mjx.shared import REPO
 
@@ -62,3 +62,39 @@ def test_a_long_stand_keeps_its_first_goals():
     S, out = env.step(S, jp.zeros((4, 27)), jp.zeros((4, 27)))
     stay = ~np.asarray(out["terminated"] | out["timeout"])
     assert stay.any() and np.allclose(np.asarray(S["goals"]["env"]["left"])[stay], np.asarray(S["velocity"]["env"]["left"])[stay])
+
+
+def test_shoves_come_as_often_and_as_hard_as_asked():
+    c = steady.apply(copy.deepcopy(CFG), shove=(60, 120), shoves_per_min=30.0)
+    s, dt, n = resets.Shoves(c["steady"]["shove"], 0.01), 0.01, 2000
+    x, free, seen, starts = s.init(n), jp.arange(n) >= 100, [], 0
+    step = jax.jit(s.step)
+    for i in range(1000):
+        before, x = x["left"], step(x, jax.random.PRNGKey(i), free)
+        starts += int((x["left"] > before).sum())
+        seen.append(np.asarray(s.on_pelvis(x)))
+    f = np.stack(seen); size = np.linalg.norm(f, axis=-1)
+    assert (size[:, :100] == 0).all(), "none on the rope"
+    on = size[size > 0]
+    assert 59.9 < on.min() < 62 and 118 < on.max() < 120.1
+    assert np.abs(f[size > 0].mean(0)).max() < 3, "from every side"
+    assert starts / (1900 * 10 / 60) == pytest.approx(30 * (1 - 30 / 60 * 0.25), rel=0.06)
+    assert (size > 0).sum() * dt / starts == pytest.approx(0.25, abs=0.02)
+
+
+def test_a_shove_moves_the_robot_and_max_lr_caps_both_agents():
+    pools = [Path(os.environ["LMG_GOAL_POOL"])] if "LMG_GOAL_POOL" in os.environ else sorted(REPO.glob("logs/skrl/locomanip_marl/PPO-*/arm_goal_pool.pt"))
+    if not pools:
+        pytest.skip("no arm goal pool")
+    c = steady.apply(copy.deepcopy(CFG), shove=(60, 120), max_lr=3e-4)
+    assert {k: v["max_lr"] for k, v in c["agent"]["agent"]["learning_rate_scheduler_kwargs"].items()} == {"legs": 3e-4, "arms": 3e-4}
+    with pytest.raises(ValueError):
+        steady.apply(copy.deepcopy(CFG), max_lr=1e-5)
+    c["events"]["prepose"]["params"]["prob"] = 0.0
+    env = Env(torch.load(pools[-1], map_location="cpu", weights_only=False), 4, seed=0, slots=4, cfg=c, soles="block")
+    S, _ = env.init(jax.random.PRNGKey(0), over=True)
+    pelvis = env.m.body("pelvis").id
+    S["env"]["shoves"] = {"left": jp.array([0.2, 0.2, 0.0, 0.0]), "force": jp.tile(jp.array([[100.0, 0.0]]), (4, 1))}
+    S, _ = env.step(S, jp.zeros((4, 27)), jp.zeros((4, 27)))
+    assert np.allclose(np.asarray(S["data"].xfrc_applied)[:, pelvis, :3], [[100, 0, 0], [100, 0, 0], [0, 0, 0], [0, 0, 0]])
+    assert np.allclose(np.asarray(S["env"]["shoves"]["left"])[:2], 0.19)

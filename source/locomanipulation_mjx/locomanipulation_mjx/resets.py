@@ -141,3 +141,27 @@ class Pushes:
         force = s["force"][:, None] * hit[..., None]
         at = lambda r: wrist_pos + quat_apply(wrist_quat, jp.broadcast_to(jp.asarray(r, wrist_pos.dtype), wrist_pos.shape))  # noqa: E731
         return wrench_at(force, at(jp.asarray(self.p["offset"])), at(com))
+
+
+class Shoves:
+    """steady.py's level pushes on the pelvis, from any side, in every episode past the pre-pose's rope."""
+
+    def __init__(self, own: dict, step_dt: float):
+        self.p, self.dt = own, step_dt
+
+    def init(self, n):
+        return {"left": jp.zeros(n), "force": jp.zeros((n, 2))}
+
+    def step(self, s, key, free):
+        """free: not on the rope."""
+        n, k = free.shape[0], jax.random.split(key, 4)
+        u = lambda i, lo=0.0, hi=1.0: jax.random.uniform(k[i], (n,), minval=lo, maxval=hi)  # noqa: E731
+        left = jp.where(free, jp.maximum(s["left"] - self.dt, 0.0), 0.0)
+        start = free & (left <= 0.0) & (u(0) < self.p["per_min"] / 60.0 * self.dt)
+        phi, size = u(1, 0.0, 2.0 * math.pi), u(2, *self.p["force"])
+        return {"left": jp.where(start, u(3, *self.p["seconds"]), left),
+                "force": jp.where(start[:, None], jp.stack([jp.cos(phi), jp.sin(phi)], 1) * size[:, None], s["force"])}
+
+    def on_pelvis(self, s):
+        """(N, 2) N, world, for this policy step."""
+        return s["force"] * (s["left"] > 0.0)[:, None]
