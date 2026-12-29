@@ -554,6 +554,16 @@ def arm_near_goal_velocity_l2(s, L, command_name, pos_tol, rot_tol, ang_weight=0
     return ((sq(v).sum(-1) + ang_weight * sq(w).sum(-1)) * _near(s, pos_tol, rot_tol)).sum(1)
 
 
+@term(memory=lambda L, p: {"prev": np.zeros((2, 3)), "fresh": np.ones((), bool)})
+def hand_shock_l2(s, L, m, scale, cap, settle_s, ramped=True):
+    """Not main's. How hard the hands are shaken: each wrist's squared acceleration in the world over scale (m/s^2), at most cap, from settle_s after a new goal.
+    For the legs: with the learned arm correction off, as deployed, nothing the arms' policy does reaches the hands."""
+    v = s.body_vel[:, L.b(WRISTS)]
+    a = (v - m["prev"]) / L.step_dt
+    cost = jp.minimum(sq(a).sum(-1) / scale**2, cap).sum(1) * (~m["fresh"] & (s.goal_age >= settle_s))
+    return cost * s.accel_scale if ramped else cost, {"prev": v, "fresh": jp.zeros_like(m["fresh"])}
+
+
 @term
 def arm_near_goal_action_rate_l2(s, L, command_name, action_name, pos_tol, rot_tol):
     return _rate(s, L.action(action_name)) * _near(s, pos_tol, rot_tol).all(1)

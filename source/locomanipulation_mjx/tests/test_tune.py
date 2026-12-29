@@ -69,3 +69,20 @@ def test_low_goals_come_at_level_1():
     assert 0.22 < low.mean() < 0.34 and got["on"][2][low].min() > 0.049 and got["on"][2].max() < 0.151
     same = ~low
     assert np.allclose(got["on"][0][same], got["off"][0][same], atol=1e-6) or (np.abs(got["on"][0][same] - got["off"][0][same]).max(axis=(1, 2)) > 1e-6).mean() < 0.12
+
+
+def test_hand_shock():
+    class L:
+        step_dt = 0.01
+        b = staticmethod(lambda names: np.array([0, 1]))
+
+    class S:
+        body_vel, goal_age, accel_scale = jp.zeros((3, 2, 3)), jp.array([2.0, 2.0, 0.5]), 0.5
+    p = {"scale": 5.0, "cap": 4.0, "settle_s": 1.0}
+    m = {k: jp.broadcast_to(jp.asarray(v), (3, *np.shape(v))) for k, v in rewards.MEMORY["hand_shock_l2"](L, p).items()}
+    S.body_vel = S.body_vel + 1.0
+    v, m = rewards.hand_shock_l2(S, L, m, **p)
+    assert (np.asarray(v) == 0).all(), "no shock at an episode's first step"
+    S.body_vel = S.body_vel.at[:, 0, 2].add(0.05).at[1, 1, 0].add(3.0)   # 5 m/s^2 on one hand; a blow on the other hand of robot 1
+    v, m = rewards.hand_shock_l2(S, L, m, **p)
+    assert np.allclose(v, [0.5 * 1.0, 0.5 * 5.0, 0.0], atol=1e-3)
