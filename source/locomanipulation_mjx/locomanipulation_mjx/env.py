@@ -85,7 +85,7 @@ class Env:
         self.rewards = {a: rewards.Rewards(cfg, a, L) for a in AGENTS}
         self.shared_terms = {a: [self.rewards[a].names.index(t) for t in cfg["reward_share_terms"][a]] for a in AGENTS}
         self.groups = {g: observations.Group(cfg, g, L) for g in (*AGENTS, "critic")}
-        self.imu = sensors.Imu(cfg["lowstate_imu"], cfg["gyro_lowpass_hz"], self.dt)
+        self.imu = sensors.Imu(cfg["lowstate_imu"], cfg["gyro_lowpass_hz"], self.dt, cfg.get("steady", {}).get("imu_lead", 0.0))
         self.dq_filter = sensors.butter2(cfg["joint_vel_lowpass_hz"], self.dt)
         self.slow = np.unique(L.j(cfg["joint_vel_lowpass_joints"]))
         self.estop, self.drive = safety.Estop(cfg, L), actuation.HipRollDrive(cfg)

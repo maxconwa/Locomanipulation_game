@@ -36,8 +36,9 @@ def lowpass(f, u, matrices):
 class Imu:
     """/lowstate's imu_state. sample() every physics step, gravity() once per policy step."""
 
-    def __init__(self, cfg: dict, gyro_lowpass_hz: float, physics_dt: float):
-        self.cfg, self.dt = cfg, physics_dt
+    def __init__(self, cfg: dict, gyro_lowpass_hz: float, physics_dt: float, lead: float = 0.0):
+        """lead: s, gravity's direction is turned on by the unfiltered gyro times this, as a deploy would for a late orientation."""
+        self.cfg, self.dt, self.lead = cfg, physics_dt, lead
         self.depth = int(math.ceil(cfg["quat_lag_s"][1] / physics_dt)) + 1
         self.filter = butter2(gyro_lowpass_hz, physics_dt)
 
@@ -51,7 +52,7 @@ class Imu:
         return {"bias_quat": quat_from_euler(*jp.moveaxis(u(0, low, high, 3), -1, 0)), "lag": lag,
                 "gyro_bias": u(2, center - limit, center + limit, 3), "vib_gain": u(3, *c["vibration_gain"]),
                 "vib_hz": u(4, *c["vibration_hz"]), "vib_phase": u(5, 0.0, 2.0 * math.pi, 3), "time": jp.zeros(n),
-                "hist": jp.zeros((n, self.depth, 4)), "gyro": lowpass_init(n, 3)}
+                "hist": jp.zeros((n, self.depth, 4)), "gyro": lowpass_init(n, 3), **({"raw": jp.zeros((n, 3))} if self.lead else {})}
 
     def sample(self, s, quat_w, omega_b, target_rate, noise):
         """quat_w, omega_b: imu_link's; target_rate: rms change of the legs' targets (rad); noise: (N, 3) std normal."""
@@ -62,11 +63,15 @@ class Imu:
         std = c["vibration_per_target_rate"] * s["vib_gain"] * target_rate
         gyro = (omega_b + s["gyro_bias"] + c["gyro_noise"] * noise
                 + math.sqrt(2.0) * std[:, None] * np.array(c["vibration_axes"]) * wave)
-        return {**s, "hist": hist, "gyro": lowpass(s["gyro"], gyro, self.filter), "time": s["time"] + self.dt}
+        return {**s, "hist": hist, "gyro": lowpass(s["gyro"], gyro, self.filter), "time": s["time"] + self.dt, **({"raw": gyro} if self.lead else {})}
 
     def gravity(self, s, noise):
         """Gravity's direction in the reported frame; noise: (N, 2) std normal."""
         q = quat_mul(s["hist"][jp.arange(noise.shape[0]), s["lag"]], s["bias_quat"])
         e = noise * math.radians(self.cfg["quat_noise_deg"])
         q = quat_mul(q, quat_from_euler(e[:, 0], e[:, 1], jp.zeros_like(e[:, 0])))
-        return quat_apply_inverse(q, jp.broadcast_to(jp.array([0.0, 0.0, -1.0]), (noise.shape[0], 3)))
+        g = quat_apply_inverse(q, jp.broadcast_to(jp.array([0.0, 0.0, -1.0]), (noise.shape[0], 3)))
+        if self.lead:
+            g = g - self.lead * jp.cross(s["raw"], g)
+            g = g / jp.linalg.norm(g, axis=1, keepdims=True)
+        return g

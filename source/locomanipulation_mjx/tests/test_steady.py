@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from locomanipulation_mjx import config, model, randomize, resets, steady
+from locomanipulation_mjx import config, model, randomize, resets, sensors, steady
 from locomanipulation_mjx.env import Env
 from locomanipulation_mjx.shared import REPO
 
@@ -98,3 +98,22 @@ def test_a_shove_moves_the_robot_and_max_lr_caps_both_agents():
     S, _ = env.step(S, jp.zeros((4, 27)), jp.zeros((4, 27)))
     assert np.allclose(np.asarray(S["data"].xfrc_applied)[:, pelvis, :3], [[100, 0, 0], [100, 0, 0], [0, 0, 0], [0, 0, 0]])
     assert np.allclose(np.asarray(S["env"]["shoves"]["left"])[:2], 0.19)
+
+
+def test_the_lead_undoes_a_late_orientation():
+    """A torso pitching at a constant rate, its orientation 30 ms late: with the lead gravity is read where it is now, without it 30 ms back."""
+    c = copy.deepcopy(CFG)["lowstate_imu"]
+    c.update(quat_lag_s=[0.03, 0.03], quat_noise_deg=0.0, gyro_noise=0.0, vibration_per_target_rate=0.0, gyro_bias=[0.0] * 3, gyro_bias_center=[0.0] * 3)
+    c["quat_bias_deg"] = {a: [0.0, 0.0] for a in ("roll", "pitch", "yaw")}
+    rate, dt, read = 0.5, 0.01, {}
+    for lead in (0.0, 0.03):
+        imu = sensors.Imu(c, 20.0, dt, lead)
+        s = imu.draw(jax.random.PRNGKey(0), 1)
+        for i in range(50):
+            half = rate * i * dt / 2
+            s = imu.sample(s, jp.array([[np.cos(half), 0.0, np.sin(half), 0.0]]), jp.array([[0.0, rate, 0.0]]), jp.zeros(1), jp.zeros((1, 3)))
+        g = np.asarray(imu.gravity(s, jp.zeros((1, 2))))[0]
+        read[lead] = np.arctan2(g[0], -g[2])
+    now = rate * 49 * dt
+    assert abs(read[0.03]) == pytest.approx(now, abs=2e-4) and abs(read[0.0]) == pytest.approx(now - 0.015, abs=2e-4)
+    assert steady.apply(copy.deepcopy(CFG), imu_lead=0.03)["steady"]["imu_lead"] == 0.03
