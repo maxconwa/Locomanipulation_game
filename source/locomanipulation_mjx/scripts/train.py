@@ -21,7 +21,7 @@ import torch
 import yaml
 from torch.utils.tensorboard import SummaryWriter
 
-from locomanipulation_mjx import actuation, config, ppo, short_moves, steady, target, waypoint
+from locomanipulation_mjx import actuation, config, ppo, short_moves, steady, target, tune, waypoint
 from locomanipulation_mjx.env import AGENTS, FORCE_BINS, FRICTIONS, Env
 from locomanipulation_mjx.shared import REPO
 
@@ -69,6 +69,7 @@ ap.add_argument("--measure", action="store_true", help="no update and no checkpo
 ap.add_argument("--short_start", type=int, default=None, help="for a smoke test: the short moves' (or every kind of target's) start in steps after the warm start's end; -1: from step 0")
 ap.add_argument("--after_warm", type=int, default=None, help="end this many steps after the warm start's end instead of at --steps, which stays the cap")
 ap.add_argument("--steady", type=json.loads, default={}, metavar="JSON", help="steady.py apply()'s options, against swaying while standing, e.g. '{\"pitch_bias\": 1.5, \"long_stands\": 0.4}'")
+ap.add_argument("--set", type=json.loads, default={}, metavar="JSON", help="tune.py: values of the task's configuration by path, and new reward terms, e.g. '{\"rewards.legs.orientation.weight\": -5}'")
 ap.add_argument("--family", default="PPO")
 ap.add_argument("--logs", type=Path, default=REPO / "logs/skrl/locomanip_marl")
 a = ap.parse_args()
@@ -95,6 +96,8 @@ if a.steady:
     if a.target or a.waypoint:
         raise SystemExit("--steady is for velocity commands")
     cfg = steady.apply(cfg, **a.steady)
+if a.set:
+    cfg = tune.apply(cfg, a.set)
 # the plant in main's words, for the evals that rebuild the run from params/env.yaml (config.OLDER is the port's default)
 cfg["feet"] = cfg["scene"]["robot"]["spawn"]["feet"] = "block" if a.soles == "block" else "mesh"
 cfg["one_friction"], cfg["one_joint_speed"] = a.friction == "static" and a.soles == "block", a.joint_speed == "movement"

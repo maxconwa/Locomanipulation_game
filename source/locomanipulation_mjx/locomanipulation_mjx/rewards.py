@@ -197,7 +197,7 @@ def joint_pos_limits(s, L, asset_cfg):
 
 def _track_memory(L, p):
     size = 2 if p["component"] == "lin_xy" else 1
-    return {"samples": np.zeros((L.window, size * (2 if "still" in p else 1))), "count": np.zeros(())}
+    return {"samples": np.zeros((L.window, size * (2 if "still" in p or "cap" in p else 1))), "count": np.zeros(())}
 
 
 @term(memory=_track_memory)
@@ -218,6 +218,16 @@ def track_velocity_cycle_exp(s, L, m, command_name, component, still=None):
     k, k0 = jp.exp(-sq(asked - mean).sum(1) / std**2), jp.exp(-sq(asked).sum(1) / std**2)
     new = jp.where(jp.linalg.norm(asked, axis=1) >= still["min_speed"], (k - k0) / jp.maximum(1.0 - k0, still["floor"]), old)
     return old + s.change * (new - old), m
+
+
+@term(memory=_track_memory)
+def track_error_linear(s, L, m, command_name, component, cap):
+    """Not main's. How far the gait cycle's mean velocity is off its mean command, up to cap (m/s or rad/s): track_velocity_cycle_exp's kernel is flat far from
+    the command (a robot that turns at 30 % earns 5 % of it), this one pulls as hard there as near it, and a small steady error costs too."""
+    v, c = (s.root_vel_b[:, :2], s.command[:, :2]) if component == "lin_xy" else (s.root_omega_b[:, 2:3], s.command[:, 2:3])
+    both, m = cycle_push(m, jp.concatenate([v, c], 1))
+    mean, asked = jp.split(both, 2, 1)
+    return jp.minimum(jp.sqrt(sq(asked - mean).sum(1) + 1e-12), cap), m
 
 
 @term
