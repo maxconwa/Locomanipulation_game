@@ -24,6 +24,8 @@ parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--correction", choices=["on", "off"], default="on", help="off: the learned arm correction at 0.")
 parser.add_argument("--colliders", choices=["full", "old"], default="full")
+parser.add_argument("--lead_ms", type=float, default=0.0, help="Gravity's direction turned on by the unfiltered gyro times this before the policies read it, "
+                    "as GOLEM's gravity_lead_s; for a late orientation.")
 import importlib.util
 if importlib.util.find_spec("isaaclab_newton"):
     raise SystemExit("not ported to Isaac Lab 3.x yet: run it under 2.3 (env_isaaclab)")
@@ -172,6 +174,34 @@ def write_sensors(base):
     imu.vib_hz[:], imu.vib_phase[:] = tensor("vib_hz", dev), tensor("vib_phase", dev)
 
 
+class RawGyro:
+    """The gyro's low-pass, which also keeps what went into it."""
+
+    def __init__(self, lowpass):
+        self.lowpass, self.raw = lowpass, None
+
+    def __call__(self, gyro):
+        self.raw = gyro.clone()
+        return self.lowpass(gyro)
+
+    def __getattr__(self, name):
+        return getattr(self.lowpass, name)
+
+
+def lead_gravity(imu, seconds: float):
+    """The deploy's correction of a late orientation: g - lead * cross(gyro, g), normalised (GOLEM sensors/imu.py lead_gravity)."""
+    keep, plain = RawGyro(imu.gyro_lowpass), imu.projected_gravity
+    imu.gyro_lowpass = keep
+
+    def corrected():
+        g = plain()
+        if keep.raw is None:
+            return g
+        g = g - seconds * torch.linalg.cross(keep.raw, g, dim=-1)
+        return g / g.norm(dim=-1, keepdim=True)
+    imu.projected_gravity = corrected
+
+
 ODOMETRY = {"model": None, "step": 0, "out": None}
 
 
@@ -242,12 +272,17 @@ def main(env_cfg, agent_cfg: dict):
     vel_cfg.resampling_time_range, vel_cfg.rel_standing_envs = (1.0e6, 1.0e6), 1.0
     arm_cfg.debug_vis = vel_cfg.debug_vis = False
 
+    # the IMU's history as long as the cases' latest reading: LowstateImu cuts a longer lag without a word
+    imu_cfg, late = env_cfg.lowstate_imu, float(CASES["imu_lag_s"].max())
+    imu_cfg.quat_lag_s = (imu_cfg.quat_lag_s[0], max(imu_cfg.quat_lag_s[1], late))
     short_move_inputs(env_cfg)
     env = SkrlVecEnvWrapper(gym.make(task, cfg=env_cfg))
     base = env.unwrapped
     if abs(base.step_dt - K.DT) > 1e-9:
         raise SystemExit(f"the cases are for a policy step of {K.DT} s, this run's is {base.step_dt}")
     check_order(base)
+    if args.lead_ms:
+        lead_gravity(base.lowstate_imu, args.lead_ms / 1e3)
     runner = MarlRunner(env, agent_cfg)
     for agent in base.possible_agents:
         E.check_agent_fits(base, agent, run_dir, checkpoint)
