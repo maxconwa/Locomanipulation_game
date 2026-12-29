@@ -120,3 +120,16 @@ def test_the_target_moves_with_a_turn_and_stays_in_place():
         s = v.step(s, pos, still, jp.zeros((1, 3)), jp.asarray(i), new)
     dist, yaw, _ = v.pose_error(s, pos, still)
     assert float(dist[0]) < 1e-5 and 1.2 < float(yaw[0]) < 1.5
+
+
+def test_standing_on_the_middle_of_the_feet():
+    class S:
+        tau = jp.array([[12.0, 11.0], [-12.0, -11.0], [-12.0, -11.0], [40.0, 40.0]])
+        foot_force = jp.tile(jp.array([0.0, 0.0, 350.0]), (4, 1, 2, 1))
+        command = jp.array([[0.0] * 3, [0.0] * 3, [0.3, 0.0, 0.0], [0.0] * 3])
+
+    class L:
+        zero_cmd_eps = 0.03
+        j = staticmethod(lambda names: np.array([0, 1]))
+    got = rewards.stand_on_middle(S, L, {"joint_names": [".*_ankle_pitch_joint"]}, 0.044, 0.02, 0.1)
+    assert np.allclose(got, [0.0, 0.044 + 23 / 700 - 0.02, 0.0, 80 / 700 - 0.044 - 0.02], atol=1e-6)

@@ -269,6 +269,16 @@ def path_place_linear(s, L, pos_cap, yaw_cap, yaw_scale, ramped=True):
 
 
 @term
+def stand_on_middle(s, L, asset_cfg, middle, free, cap):
+    """Not main's. While standing: how far (m, beyond `free`, at most cap) the floor's force lies from `middle`, metres ahead of the ankles (the sole reaches from -.086 to
+    .174). Read from the ankle pitch motors' torque over the load on the feet. Without it the policies that learnt to stand still stood on their heels, with
+    5 to 7 cm left behind them where BEST has 12, and a shove backwards or 20 N on a hand made them step back."""
+    load = jp.maximum(feet_fz(s).sum(1), 100.0)
+    ahead = s.tau[:, L.j(asset_cfg["joint_names"])].sum(1) / load
+    return jp.minimum(jp.maximum(jp.abs(ahead - middle) - free, 0.0), cap) * standing(s, L)
+
+
+@term
 def heading_hold_exp(s, L, command_name, std):
     error, active = s.heading_error
     return jp.exp(-sq(error / std)) * active
