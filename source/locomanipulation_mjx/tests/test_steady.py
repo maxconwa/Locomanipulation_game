@@ -118,3 +118,19 @@ def test_the_lead_undoes_a_late_orientation():
     now = rate * 49 * dt
     assert abs(read[0.03]) == pytest.approx(now, abs=2e-4) and abs(read[0.0]) == pytest.approx(now - 0.015, abs=2e-4)
     assert steady.apply(copy.deepcopy(CFG), imu_lead=0.03)["steady"]["imu_lead"] == 0.03
+
+
+def test_a_share_of_the_shoves_pushes_backwards():
+    c = steady.apply(copy.deepcopy(CFG), shove=(100, 100), shoves_per_min=60.0, shove_back=0.5)
+    s, n = resets.Shoves(c["steady"]["shove"], 0.01), 4000
+    yaw, x = jp.linspace(-3.0, 3.0, n), s.init(n)
+    got = []
+    for i in range(60):
+        was, x = x["left"], s.step(x, jax.random.PRNGKey(i), jp.ones(n, bool), yaw)
+        new = np.asarray(x["left"] > was)
+        f = np.asarray(x["force"])
+        got.append(np.stack([np.cos(yaw) * f[:, 0] + np.sin(yaw) * f[:, 1], -np.sin(yaw) * f[:, 0] + np.cos(yaw) * f[:, 1]], 1)[new])
+    f = np.concatenate(got)
+    back = f[:, 0] < -100 * np.cos(np.pi / 6) + 1e-3
+    assert len(f) > 1500 and abs(back.mean() - (0.5 + 0.5 / 6)) < 0.04, "half of them on purpose, and a sixth of the others by chance"
+    assert "back" not in steady.apply(copy.deepcopy(CFG), shove=(60, 120))["steady"]["shove"]

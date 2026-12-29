@@ -152,13 +152,16 @@ class Shoves:
     def init(self, n):
         return {"left": jp.zeros(n), "force": jp.zeros((n, 2))}
 
-    def step(self, s, key, free):
-        """free: not on the rope."""
+    def step(self, s, key, free, yaw=None):
+        """free: not on the rope. yaw: (N,) the pelvis's, for the share `back` of the shoves that push the robot backwards, within 30 deg."""
         n, k = free.shape[0], jax.random.split(key, 4)
         u = lambda i, lo=0.0, hi=1.0: jax.random.uniform(k[i], (n,), minval=lo, maxval=hi)  # noqa: E731
         left = jp.where(free, jp.maximum(s["left"] - self.dt, 0.0), 0.0)
         start = free & (left <= 0.0) & (u(0) < self.p["per_min"] / 60.0 * self.dt)
         phi, size = u(1, 0.0, 2.0 * math.pi), u(2, *self.p["force"])
+        if self.p.get("back"):
+            pick, off = jax.random.uniform(jax.random.fold_in(key, 9), (2, n))
+            phi = jp.where(pick < self.p["back"], yaw + math.pi + (2.0 * off - 1.0) * math.pi / 6.0, phi)
         return {"left": jp.where(start, u(3, *self.p["seconds"]), left),
                 "force": jp.where(start[:, None], jp.stack([jp.cos(phi), jp.sin(phi)], 1) * size[:, None], s["force"])}
 

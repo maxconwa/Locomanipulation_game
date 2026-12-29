@@ -382,7 +382,7 @@ class Env:
         g = goals["env"]
         e["pushes"] = self.pushes.step(e["pushes"], k_push, g["arm_mode"] & ~g["rest"])
         if self.shoves:
-            e["shoves"] = self.shoves.step(e["shoves"], jax.random.fold_in(k_push, 1), self.start.share(e["gantry"], e["t"] * self.step_dt) <= 0)
+            e["shoves"] = self.shoves.step(e["shoves"], jax.random.fold_in(k_push, 1), self.start.share(e["gantry"], e["t"] * self.step_dt) <= 0, yaw_of(d.qpos[:, 3:7]))
         # -- the commands of the state observed now
         links = self.fk(d.qpos, d.qvel, self.com)
         p, quat = links.pos[:, self.pelvis], links.quat[:, self.pelvis]
