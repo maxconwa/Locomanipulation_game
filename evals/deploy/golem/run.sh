@@ -15,7 +15,7 @@
 # Env: GOLEM (default ~/GOLEM), ROS_DOMAIN_ID (default 196), SIM_IMAGE, ROS_IMAGE (GOLEM's defaults),
 #   LMG_SIM_ARGS (golem_sim.py's scene, default "--task Blank --seed 42": the robot alone on an empty
 #   floor; PART=planned: GOLEM's stack tests' kitchen),
-#   GOLEM_SPAWN_BACKOFF (m, default unset), ARM_GOALS (default 40), SKILL_GOALS (skill_goals.npz),
+#   GOLEM_SPAWN_BACKOFF (m, default unset; only for a GOLEM without fixed starts, golem_robocasa/spawns.yaml), ARM_GOALS (default 40), SKILL_GOALS (skill_goals.npz),
 #   IMU_CALIBRATION_FILE: mounted over the controller's config/imu_calibration.yaml (default: GOLEM's own, as checked out),
 #   PART: program (default: the above), or planned: planned arm moves through golem_skills and golem_ompl instead of the
 #   program and the direct goals (planned.py, scored by planned_score.py),
@@ -78,11 +78,12 @@ source "$GOLEM/tests/sim/common.sh"
 [ "$PART" = planned ] && scene="--layout 9 --style 9 --seed 42" || scene="--task Blank --seed 42"
 LMG_SIM_ARGS=${LMG_SIM_ARGS:-$scene}
 start_sim_def=$(declare -f sim_test_start_sim)
-[[ $start_sim_def == *"--layout 9 --style 9 --seed 42"* ]] || {
-    echo "[lmg_evals] GOLEM's sim_test_start_sim no longer passes '--layout 9 --style 9 --seed 42'; update run.sh" >&2
+kitchen='--layout [^ ]+ --style [0-9]+ --seed [0-9]+'   # the layout is a number, or a variable with a default
+[[ $start_sim_def =~ $kitchen ]] || {
+    echo "[lmg_evals] GOLEM's sim_test_start_sim no longer passes '--layout … --style … --seed …'; update run.sh" >&2
     exit 2
 }
-eval "${start_sim_def//--layout 9 --style 9 --seed 42/\$LMG_SIM_ARGS}"
+eval "${start_sim_def//"${BASH_REMATCH[0]}"/\$LMG_SIM_ARGS}"
 sim_test_setup h12 sim lmg_evals lmg-evals program 196
 sim_test_log_load
 
