@@ -275,6 +275,9 @@ def main(env_cfg, agent_cfg: dict):
     # the IMU's history as long as the cases' latest reading: LowstateImu cuts a longer lag without a word
     imu_cfg, late = env_cfg.lowstate_imu, float(CASES["imu_lag_s"].max())
     imu_cfg.quat_lag_s = (imu_cfg.quat_lag_s[0], max(imu_cfg.quat_lag_s[1], late))
+    # and the action history as long as their latest target: a longer delay reads past its end
+    low, high = env_cfg.action_delay_range
+    env_cfg.action_delay_range = (low, max(high, int(CASES["delay_steps"].max())))
     short_move_inputs(env_cfg)
     env = SkrlVecEnvWrapper(gym.make(task, cfg=env_cfg))
     base = env.unwrapped
