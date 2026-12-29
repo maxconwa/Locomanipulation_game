@@ -103,11 +103,17 @@ class CaseSim(MarlMujoco):
         shake = math.sqrt(2.0) * i["vibration"] * c["vib_gain"] * self.target_rate * i["axes"] * wave
         return super()._raw_gyro() + c["gyro_bias"] + i["noise"] * self.rng.standard_normal(3) + shake
 
+    lead = 0.0    # s: --lead_ms
+
     def imu(self):
         now = self.d.site_xmat[self.imu_site].copy()
         self.d.site_xmat[self.imu_site] = self.mats[0]
         out = super().imu()
         self.d.site_xmat[self.imu_site] = now
+        if self.lead:   # the deploy's correction of a late orientation (GOLEM sensors/imu.py lead_gravity), as isaac.py's
+            gyro, g = out
+            g = g - self.lead * np.cross(self._raw_gyro(), g)
+            out = gyro, g / np.linalg.norm(g)
         return out
 
     def _update_integral(self, arrived, R_pelvis):
@@ -194,7 +200,7 @@ def job(spec):
     from evals.mujoco import runner as R
     from evals.mujoco.policy import actor, combined_settings
     torch.set_num_threads(1)
-    i, path, export, correction = spec
+    i, path, export, correction, CaseSim.lead = spec
     every = K.load(path)
     n = len(every["test"])
     c = {k: (v[i] if v.ndim and len(v) == n else v) for k, v in every.items()}
@@ -245,13 +251,14 @@ def main() -> int:
     p.add_argument("--export", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--correction", choices=["on", "off"], default="on", help="off: the learned arm correction at 0.")
+    p.add_argument("--lead_ms", type=float, default=0.0, help="Gravity's direction turned on by the unfiltered gyro times this before the policies read it, as GOLEM's gravity_lead_s.")
     p.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
     p.add_argument("--only", help="A trial: these cases only (score.py refuses the result).")
     COL.add_argument(p)
     a = p.parse_args()
     c = K.load(a.cases)
     which = [int(x) for x in a.only.split(",")] if a.only else list(range(len(c["test"])))
-    specs = [(i, str(a.cases), str(a.export.resolve()), a.correction == "on") for i in which]
+    specs = [(i, str(a.cases), str(a.export.resolve()), a.correction == "on", a.lead_ms / 1e3) for i in which]
     with Pool(a.workers) as pool:
         got = sorted(pool.imap_unordered(job, specs), key=lambda x: x[0])
     rec = {k: np.stack([g[1][k] for g in got]) for k in got[0][1]}
