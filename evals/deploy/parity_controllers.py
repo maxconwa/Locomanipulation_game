@@ -198,7 +198,7 @@ def _packages_from(src: Path):
         packages.PackageNotFoundError = type("PackageNotFoundError", (KeyError,), {})
         top.packages = packages
         sys.modules.update({"ament_index_python": top, "ament_index_python.packages": packages})
-    for name in ("golem_control", "golem_ros2_models"):
+    for name in ("golem_control", "golem_ros2_models", "golem_safety"):   # the arm guard is golem_safety's
         sys.path.insert(0, str(src / name))
 
 
