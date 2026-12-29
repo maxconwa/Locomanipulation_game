@@ -88,3 +88,14 @@ def test_hand_shock():
     S.body_vel = S.body_vel.at[:, 0, 2].add(0.05).at[1, 1, 0].add(3.0)   # 5 m/s^2 on one hand; a blow on the other hand of robot 1
     v, m = rewards.hand_shock_l2(S, L, m, **p)
     assert np.allclose(v, [0.5 * 1.0, 0.5 * 5.0, 0.0], atol=1e-3)
+
+
+def test_the_pull_to_a_low_goal():
+    class S:
+        command = jp.array([[0.0] * 3, [0.3, 0.0, 0.0], [0.0] * 3, [0.0] * 3])
+        needs_legs, arm_mode, rest_goal = jp.array([True, True, False, True]), jp.ones(4, bool), jp.array([False, False, False, True])
+        pos_error = jp.tile(jp.array([[0.1, 0.5]]), (4, 1))
+
+    class L:
+        zero_cmd_eps = 0.03
+    assert np.allclose(rewards.low_goal_reach_linear(S, L, 0.3), [0.2, 0.0, 0.0, 0.0], atol=1e-6)
