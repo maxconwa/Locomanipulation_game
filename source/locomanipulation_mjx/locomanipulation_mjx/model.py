@@ -13,12 +13,13 @@ import mujoco
 import numpy as np
 
 from .config import DATA
-from .shared import CL_ASSETS, REPO, asset
+from .shared import CL_ASSETS, REPO, asset, literal
 
 MJCF = CL_ASSETS / "mujoco_assets" / "h1_2_magpie.xml"
 COLLIDERS = ("full", "isaac", "mjcf")
 OF_CFG = {"full": "full", "old": "isaac"}  # main's env cfg colliders -> the set here
 URDF = CL_ASSETS / "ros_assets" / "h1_2_magpie.urdf"  # the USD Isaac trains with was converted from it
+SOLES = ("mesh", "points", "block")  # what the floor meets under the feet; block: main's flat foot, for the other links too
 GRIPPERS = ("mjcf", "isaac")  # whose masses the grippers have: the MJCF's (its meshes at 1000 kg/m^3, visual and collision both) or the URDF's, as the USD
 # the USD's names for the links the MJCF names differently
 MJCF_NAME = {"lg_left_finger": "leftg_left_finger_combined", "lg_right_finger": "leftg_right_finger_combined",
@@ -92,7 +93,22 @@ SOLE = [(0.1316, 0.038, -0.045), (0.1316, -0.038, -0.045), (-0.0759, 0.038, -0.0
         (0.1708, 0.022, -0.0443), (0.1708, -0.022, -0.0443)]  # the foot collider's lowest corners and its toe, ankle_roll frame
 
 
-def points_under_soles(s: mujoco.MjSpec, radius: float = 0.005):
+def sole_block():
+    """main's flat foot (lab/usd.py block_feet): the sole's outline in the ankle_roll frame, and its bottom's height."""
+    outline = literal("../../lab/usd", "OUTLINE")
+    return outline, literal("../../lab/usd", "SOLE")[0][2]
+
+
+def block_feet(s: mujoco.MjSpec):
+    """main's feet="block": a flat block of the sole's outline, 3 cm high, in place of each foot's mesh."""
+    outline, z = sole_block()
+    for side in ("left", "right"):
+        foot = next(g for g in s.geoms if g.name == f"col_{side}_ankle_roll_link")
+        mesh = s.add_mesh(name=f"block_{side}", uservert=np.array([(x, y, h) for h in (z, z + 0.03) for x, y in outline]).ravel())
+        foot.meshname = mesh.name
+
+
+def points_under_soles(s: mujoco.MjSpec, radius: float = 0.005, sole=SOLE):
     """The floor meets six small spheres on each sole, not the foot's mesh: MuJoCo Warp's plane-mesh contact keeps only the
     vertices within 1 mm of the deepest, so a sole tilted 0.3 deg loses its far edge. The mesh still meets the other links."""
     for g in s.geoms:
@@ -102,7 +118,7 @@ def points_under_soles(s: mujoco.MjSpec, radius: float = 0.005):
             foot = g.parent.name.endswith("ankle_roll_link")
             g.contype, g.conaffinity = (2, 2) if foot else (1, 3)
     for side in ("left", "right"):
-        for i, (x, y, z) in enumerate(SOLE):
+        for i, (x, y, z) in enumerate(sole):
             s.body(f"{side}_ankle_roll_link").add_geom(name=f"sole_{side}_{i}", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[radius, 0, 0],
                                                        pos=[x, y, z + radius], contype=4, conaffinity=0, mass=0.0, group=3, priority=1)
 
@@ -158,10 +174,14 @@ def training_spec(cfg: dict, colliders: str | None = None, soles: str = "mesh", 
             g.priority = 1  # the robot's friction, not the floor's (Isaac multiplies by the floor's 1.0)
     if not any(g.type == mujoco.mjtGeom.mjGEOM_PLANE for g in s.geoms):
         s.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05])
-    if soles not in ("mesh", "points"):
-        raise ValueError(f"unknown soles {soles!r}: mesh or points")
+    if soles not in SOLES:
+        raise ValueError(f"unknown soles {soles!r}: one of {SOLES}")
     if soles == "points":
         points_under_soles(s)
+    if soles == "block":  # a flat block touches a flat floor with its corners only, so the points are the block, at any tilt
+        block_feet(s)
+        outline, z = sole_block()
+        points_under_soles(s, sole=[(x, y, z) for x, y in outline])
     s.option.timestep = cfg["sim"]["dt"]
     s.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     return s

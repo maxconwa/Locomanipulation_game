@@ -1,0 +1,38 @@
+"""Training options against the real robot's standing sway (2026-12-28), each off by default: wider draws of what may cause it, and long stands.
+
+The paper task replaces every velocity command and every pair of hand goals after 4 to 8 s, so a rocking of .7 to 1.1 Hz that lasts for a minute never
+gets the time to show. A long stand keeps the zero command for `long_s`, and the first pair of hand goals drawn in it until the stand ends."""
+LONG_S = (15.0, 30.0)
+
+
+def apply(cfg: dict, pitch_bias: float = 0.0, imu_lag: float = 0.0, delay=None, ankle_friction=None, leg_friction=None, contact_tc=None, ankle_spring=None, ankle_spring_share: float = 0.5,
+          long_stands: float = 0.0, sway_cost: float = 1.0) -> dict:
+    """pitch_bias: deg, how far off the reported pitch may be either way. imu_lag: s, the IMU's orientation is up to this late. delay: (low, high) physics
+    steps from the policy to the motors. *_friction: (low, high) times the measured Coulomb friction, on top of the task's scale. contact_tc: (low, high) s,
+    how soft the feet's contacts are (MuJoCo's solref; its default .02). ankle_spring: (low, high) N m/rad between the ankle pitch motor, whose encoder
+    reads its side, and the foot, for ankle_spring_share of the robots. long_stands: this share of the stands. sway_cost: times ang_vel_xy_standing's weight."""
+    imu, own = cfg["lowstate_imu"], {}
+    if pitch_bias:
+        low, high = imu["quat_bias_deg"]["pitch"]
+        imu["quat_bias_deg"]["pitch"] = [min(low, -pitch_bias), max(high, pitch_bias)]
+    if imu_lag:
+        imu["quat_lag_s"] = [imu["quat_lag_s"][0], max(imu["quat_lag_s"][1], imu_lag)]
+    if delay:
+        cfg["action_delay_range"] = [int(x) for x in delay]
+    for name, value in (("ankle_friction", ankle_friction), ("leg_friction", leg_friction), ("contact_tc", contact_tc), ("ankle_spring", ankle_spring)):
+        if value:
+            if not 0 <= value[0] <= value[1]:
+                raise ValueError(f"{name}: a low and a high value")
+            own[name] = [float(x) for x in value]
+    if ankle_spring:
+        raise NotImplementedError("the ankle on a spring: not in env.py yet")
+        own["ankle_spring_share"] = float(ankle_spring_share)
+    if long_stands:
+        if not 0.0 < long_stands <= 1.0:
+            raise ValueError("long_stands: a share of the stands")
+        own["long_stands"], own["long_s"] = float(long_stands), list(LONG_S)
+    if sway_cost != 1.0:
+        cfg["rewards"]["legs"]["ang_vel_xy_standing"]["weight"] *= sway_cost
+    if own:
+        cfg["steady"] = own
+    return cfg

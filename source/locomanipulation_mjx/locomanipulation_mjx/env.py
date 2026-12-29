@@ -22,6 +22,7 @@ FEET = ["left_ankle_roll_link", "right_ankle_roll_link"]
 AGENTS = ("legs", "arms")
 FORCE_BINS = np.r_[0.0, np.arange(1.0, 3002.0, 25.0), 1e9]  # N, for the log's percentiles
 FRICTIONS = ("static", "dynamic", "stickslip")
+SPEEDS = ("engine", "movement")
 OTHER = {"legs": "arms", "arms": "legs"}
 
 
@@ -35,7 +36,11 @@ class Env:
     def __init__(self, pool: dict, n: int = 4096, seed: int = 42, hz: int = 100, colliders: str | None = None, slots: int = 96,
                  iterations: int = 20, ls_iterations: int = 30, ncon: int = 32, nccd: int = 32, njmax: int = 400, cfg: dict | None = None,
                  friction: str = "static", cone: str = "elliptic", impratio: float = 20.0, inner: int = 1, soles: str = "mesh",
-                 speed_cap: bool = False, grippers: str = "mjcf"):
+                 speed_cap: bool = False, grippers: str = "mjcf", joint_speed: str = "engine"):
+        # joint_speed: what motors, encoders, rewards, critic and safety check read. "movement" (main's one_joint_speed): how far the joint
+        # moved in the last physics step over its time; "engine": MuJoCo's speed after the last of its `inner` steps
+        assert joint_speed in SPEEDS
+        self.moves = joint_speed == "movement"
         # friction: which of Isaac's two coefficients holds a foot. "stickslip": the static one until it slips, then the dynamic
         assert friction in FRICTIONS and (friction != "stickslip" or cone == "elliptic"), "stickslip reads the elliptic cone's state"
         self.friction = friction
@@ -182,6 +187,7 @@ class Env:
                 "encoder": self.offset * jax.random.uniform(k[5], (n, len(self.offset)), minval=-1.0, maxval=1.0),
                 "legs_target": q[:, self.legs.i], "arm": self.arm.init(q[:, self.arm.i]), "prev_dq": dq,
                 "rotor": {"pos": q[:, self.hips], "vel": dq[:, self.hips]},
+                **({"moved": dq} if self.moves else {}),
                 "rigid": jax.random.uniform(k[6], (n,)) < 1.0 - ramps[0] * (1.0 - d["rigid_prob"]),
                 "smooth": jp.zeros((n, 27)), "smooth_prev": jp.zeros((n, 27)), "fresh": jp.ones(n, bool), "tripped": jp.zeros((n, 2), bool),
                 "share": jax.random.uniform(k[7], (n, 2)) * self._span()[1] + self._span()[0], "pushes": self.pushes.init(n),
@@ -241,7 +247,8 @@ class Env:
         ramp, accel = self._ramps(w)
         clip = cfg["clip_actions"]
         a = jp.clip(action, -clip, clip)
-        q, dq = d.qpos[:, 7:], d.qvel[:, 6:]
+        moved = e.get("moved")
+        q, dq = d.qpos[:, 7:], self._speed(d, moved)
         down = jp.broadcast_to(jp.array([0.0, 0.0, -1.0]), (n, 3))
         legs, beyond = self.legs(a[:, :12], q, dq)
         arm, arms = self.arm(e["arm"], a[:, 12:], s["goals"]["env"], q, dq, quat_apply_inverse(d.qpos[:, 3:7], down), ramp)
@@ -264,9 +271,9 @@ class Env:
         trips, feet, pairs, rows = {b: jp.zeros(n, bool) for b in AGENTS}, [], 0.0, 0
         cuts = []
         for k in range(self.dec):
-            q, dq = d.qpos[:, 7:], d.qvel[:, 6:]
+            q, dq = d.qpos[:, 7:], self._speed(d, moved)
             if k > 0:
-                imu, dq_filter = self._sample(imu, dq_filter, d, drive, rate, jax.random.fold_in(k_imu, k))
+                imu, dq_filter = self._sample(imu, dq_filter, d, moved, drive, rate, jax.random.fold_in(k_imu, k))
             target = actuation.delayed(history, e["delay"], k, self.dec) - e["encoder"]
             tau = actuation.pd(target, q, dq, mo["kp"], mo["kd"], mo["effort"])
             h = self.hips
@@ -288,9 +295,11 @@ class Env:
                 seen.append(self.contacts(d, n))
                 rows = jp.maximum(rows, d._impl.nefc.max())  # counts on past njmax, where the solver drops the rest
             foot, ground, pair = (sum(x) / self.inner for x in zip(*seen))
+            if self.moves:
+                moved = (d.qpos[:, 7:] - q) / self.dt
             feet.append(foot)
             pairs = jp.maximum(pairs, pair)
-            hit = self.estop(d.qpos[:, 7:], d.qvel[:, 6:], target, e["fresh"] & (k == 0))
+            hit = self.estop(d.qpos[:, 7:], self._speed(d, moved), target, e["fresh"] & (k == 0))
             trips = {b: trips[b] | hit[b] for b in AGENTS}
         # -- after the physics
         w, t = {**w, "step": w["step"] + 1}, e["t"] + 1
@@ -304,7 +313,7 @@ class Env:
         ramp, accel = self._ramps(w)
         smooth = jp.concatenate([jp.clip(mean[:, :12], -clip, clip), a[:, 12:]], 1)
         assert cfg["smoothness_on_mean_action"] == ["legs"]
-        e = {**e, "arm": arm, "t": t, "imu": imu, "dq_filter": dq_filter}
+        e = {**e, "arm": arm, "t": t, "imu": imu, "dq_filter": dq_filter, **({"moved": moved} if self.moves else {})}
         state = self._state(d, e, s["velocity"], s["goals"], tau, target, jp.stack(feet, 1), pairs, t, accel, action, smooth, beyond, legs, w)
         own, track, terms, memory, new_trips, floor, v_sum = {}, {}, {}, {}, {}, {}, {}
         for i, b in enumerate(AGENTS):
@@ -355,7 +364,7 @@ class Env:
         qpos, qvel = fresh.pop("qpos"), fresh.pop("qvel")
         bad = done[:, None]
         d = d.replace(qpos=jp.where(bad, qpos, d.qpos), qvel=jp.where(bad, qvel, d.qvel), qacc_warmstart=jp.where(bad, 0.0, d.qacc_warmstart))
-        e = {**e, "history": history, "legs_target": legs, "prev_dq": d.qvel[:, 6:], "rotor": {x: drive[x] for x in ("pos", "vel")},
+        e = {**e, "history": history, "legs_target": legs, "prev_dq": self._speed(d, e.get("moved")), "rotor": {x: drive[x] for x in ("pos", "vel")},
              "smooth": smooth, "smooth_prev": e["smooth"], "fresh": jp.zeros(n, bool), "tripped": jp.stack([trips[b] for b in AGENTS], 1),
              "episode_return": e["episode_return"] + jp.stack([reward[b] for b in AGENTS], 1)}
         if self.friction == "stickslip":
@@ -396,6 +405,9 @@ class Env:
         wrists = jp.concatenate([links.pos[:, self.wrist], links.quat[:, self.wrist]], -1)
         hung = self.start.share(e["gantry"], e["t"] * self.step_dt) > 0
         goals = self.goals.step(goals, k_goal, p, quat, jp.zeros(n), wrists, still, hung, w["enabled"], ramp)
+        if self.velocity.long:  # steady.py: the first goals drawn in a long stand last until it ends
+            g, v = goals["env"], velocity["env"]
+            goals = {**goals, "env": {**g, "left": jp.where(v["long"] & (g["age"] <= 0.0) & ~g["waiting"] & ~g["held"], jp.maximum(g["left"], v["left"]), g["left"])}}
         g = goals["env"]
         late = g["waiting"] | (g["left"] <= 0.0)
         log.update(waiting=late.mean(), waiting_new=g["waiting"].mean(), waiting_max_s=(-jp.minimum(g["left"], 0.0)).max(where=late, initial=0.0),
@@ -410,21 +422,24 @@ class Env:
         ramped = self.cfg["reward_share_ramp_agents"]
         return {a: share[:, i] * (ramp if a in ramped else 1.0) for i, a in enumerate(AGENTS)}
 
-    def _reported(self, d, drive):
+    def _speed(self, d, moved):
+        return moved if self.moves else d.qvel[:, 6:]
+
+    def _reported(self, d, moved, drive):
         """The joints as the encoders read them, before their offsets: the rotors on the hip rolls."""
-        q, dq, h = d.qpos[:, 7:], d.qvel[:, 6:], self.hips
+        q, dq, h = d.qpos[:, 7:], self._speed(d, moved), self.hips
         pos, vel = self.drive.reported(drive, q[:, h], dq[:, h])
         return q.at[:, h].set(pos), dq.at[:, h].set(vel)
 
-    def _sample(self, imu, dq_filter, d, rotor, rate, key):
+    def _sample(self, imu, dq_filter, d, moved, rotor, rate, key):
         links = self.fk(d.qpos, d.qvel, self.com)
         quat = links.quat[:, self.torso]
         imu = self.imu.sample(imu, quat, quat_apply_inverse(quat, links.omega[:, self.torso]), rate, jax.random.normal(key, (self.n, 3)))
-        return imu, sensors.lowpass(dq_filter, self._reported(d, rotor)[1][:, self.slow], self.dq_filter)
+        return imu, sensors.lowpass(dq_filter, self._reported(d, moved, rotor)[1][:, self.slow], self.dq_filter)
 
     def _state(self, d, e, velocity, goals, tau, target, feet, pairs, t, accel, action, smooth, beyond, legs, w):
         """What the reward terms and the observations read."""
-        n, p, links = self.n, self.pelvis, self.fk(d.qpos, d.qvel, self.com)
+        n, p, links, dq = self.n, self.pelvis, self.fk(d.qpos, d.qvel, self.com), self._speed(d, e.get("moved"))
         quat, zero = links.quat[:, p], jp.zeros(n)
         g = goals["env"]
         wrists = jp.concatenate([links.pos[:, self.wrist], links.quat[:, self.wrist]], -1)
@@ -433,7 +448,7 @@ class Env:
         more = {"change": self._practice(w)[1], "target_error": self.velocity.target_error(velocity, links.pos[:, p], quat)} if self.velocity.short or self.targets else {}
         return rewards.State(
             **more,
-            q=d.qpos[:, 7:], dq=d.qvel[:, 6:], ddq=(d.qvel[:, 6:] - e["prev_dq"]) / self.step_dt, tau=tau, q_target=target,
+            q=d.qpos[:, 7:], dq=dq, ddq=(dq - e["prev_dq"]) / self.step_dt, tau=tau, q_target=target,
             root_pos=links.pos[:, p], root_quat=quat, root_vel_w=links.vel[:, p], root_omega_w=links.omega[:, p], root_vel_b=rel(links.vel[:, p]),
             root_omega_b=rel(links.omega[:, p]), gravity_b=rel(jp.broadcast_to(jp.array([0.0, 0.0, -1.0]), (n, 3))),
             body_pos=links.pos, body_quat=links.quat, body_vel=links.vel, body_omega=links.omega, foot_force=feet, pair_force=pairs,
@@ -448,12 +463,12 @@ class Env:
         d, e, n, L = s["data"], s["env"], self.n, self.L
         k = jax.random.split(jax.random.fold_in(s["key"], 1), 5)
         rotor = {**e["rotor"], "rigid": e["rigid"]}
-        imu, dq_filter = self._sample(e["imu"], e["dq_filter"], d, rotor, s.get("rate", jp.zeros(n)), k[0])
+        imu, dq_filter = self._sample(e["imu"], e["dq_filter"], d, e.get("moved"), rotor, s.get("rate", jp.zeros(n)), k[0])
         s = {**s, "env": {**e, "imu": imu, "dq_filter": dq_filter}, "rate": s.get("rate", jp.zeros(n))}
         ramp, _ = self._ramps(s["warm"])
         zero, none = jp.zeros((n, 27)), jp.zeros((n, 1, 2, 3))
         state = self._state(d, e, s["velocity"], s["goals"], zero, zero, none, jp.zeros((n, len(L.pairs))), e["t"], 0.0, zero, zero, zero[:, :12], zero[:, :12], s["warm"])
-        q, dq = self._reported(d, rotor)
+        q, dq = self._reported(d, e.get("moved"), rotor)
         p, quat, g = state.root_pos, state.root_quat, s["goals"]["env"]
         o = observations.Readings(
             gyro=imu["gyro"]["y"], gravity=self.imu.gravity(imu, jax.random.normal(k[1], (n, 2))), joint_pos=q + e["encoder"],

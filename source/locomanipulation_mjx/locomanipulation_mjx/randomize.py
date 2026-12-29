@@ -63,7 +63,18 @@ def startup(cfg: dict, m: mujoco.MjModel, n: int, seed: int, coefficient: str = 
         dof = m.joint(name).dofadr[0]
         loss[:, dof] = coulomb * rng.uniform(*p["scale_range"], n)
         damping[:, dof] = p["viscous_nms"].get(name, 0.0) * rng.uniform(*p["scale_range"], n)
-    out = {"body_mass": mass, "body_inertia": inertia, "body_ipos": ipos, "geom_friction": friction,
+    more, own = {}, cfg.get("steady", {})  # steady.py: a generator of its own, so that the draws above stay what they were
+    if own:
+        r = np.random.default_rng([seed, 1228])
+        for key, joints in (("ankle_friction", ("ankle_pitch",)), ("leg_friction", ("hip", "knee"))):
+            if key in own:
+                dofs = [m.jnt_dofadr[j] for j in range(1, m.njnt) if any(x in m.joint(j).name for x in joints)]
+                loss[:, dofs] *= r.uniform(*own[key], (n, 1))
+        if "contact_tc" in own:
+            feet = [g for g in range(m.ngeom) if bodies[m.geom_bodyid[g]].endswith("ankle_roll_link")]
+            more["geom_solref"] = np.repeat(m.geom_solref[None], n, 0)
+            more["geom_solref"][:, feet, 0] = r.uniform(*own["contact_tc"], (n, 1))
+    out = {**more, "body_mass": mass, "body_inertia": inertia, "body_ipos": ipos, "geom_friction": friction,
            "dof_frictionloss": loss, "dof_damping": damping}
     # what MuJoCo derives from the masses, and scales its constraints with
     derived = {k: [] for k in FIELDS[-3:]}

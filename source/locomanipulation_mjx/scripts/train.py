@@ -21,7 +21,7 @@ import torch
 import yaml
 from torch.utils.tensorboard import SummaryWriter
 
-from locomanipulation_mjx import actuation, config, ppo, short_moves, target, waypoint
+from locomanipulation_mjx import actuation, config, ppo, short_moves, steady, target, waypoint
 from locomanipulation_mjx.env import AGENTS, FORCE_BINS, FRICTIONS, Env
 from locomanipulation_mjx.shared import REPO
 
@@ -37,7 +37,8 @@ ap.add_argument("--minutes", type=float, default=None, help="stop after this lon
 ap.add_argument("--until", default=None, help="stop at this local time, 2026-12-22T05:40, with a checkpoint")
 ap.add_argument("--note", default="", help="what a reader of the run must know; goes into its README.md")
 ap.add_argument("--inner", type=int, default=1, help="MuJoCo steps per physics step, the torques held")
-ap.add_argument("--soles", default="mesh", choices=["mesh", "points"], help="what the floor meets under the feet")
+ap.add_argument("--soles", default="mesh", choices=["mesh", "points", "block"], help="what the floor meets under the feet; block: main's flat foot")
+ap.add_argument("--joint_speed", default="engine", choices=["engine", "movement"], help="what motors, encoders, rewards and critic read; movement: main's one_joint_speed")
 ap.add_argument("--speed_cap", action="store_true", help=SPEED_CAP + ": ankles 9, knees 14, hips 23 rad/s; without it no limits")
 ap.add_argument("--grippers", default="mjcf", choices=["mjcf", "isaac"], help="whose gripper masses: the MJCF's, 0.51 kg a hand, or the ones Isaac trains with, 0.45")
 ap.add_argument("--resume", type=Path, default=None, help="continue from this run's checkpoints/agent_<step>.pt, in a new run folder: --steps stays the total. "
@@ -67,6 +68,7 @@ ap.add_argument("--fade", action="store_true", help="stop, with a checkpoint, if
 ap.add_argument("--measure", action="store_true", help="no update and no checkpoint: only what the policy does here, exploration noise included")
 ap.add_argument("--short_start", type=int, default=None, help="for a smoke test: the short moves' (or every kind of target's) start in steps after the warm start's end; -1: from step 0")
 ap.add_argument("--after_warm", type=int, default=None, help="end this many steps after the warm start's end instead of at --steps, which stays the cap")
+ap.add_argument("--steady", type=json.loads, default={}, metavar="JSON", help="steady.py apply()'s options, against swaying while standing, e.g. '{\"pitch_bias\": 1.5, \"long_stands\": 0.4}'")
 ap.add_argument("--family", default="PPO")
 ap.add_argument("--logs", type=Path, default=REPO / "logs/skrl/locomanip_marl")
 a = ap.parse_args()
@@ -89,6 +91,13 @@ if a.waypoint:
     cfg = waypoint.apply(cfg, not a.no_carry, wide=a.wide_kernel, hand_goals=a.hand_goals, lost=a.lost_targets, slow=a.slow_readings, plain_speeds=a.plain_speeds, critic_only_steps=a.critic_only_steps, legs_lr=a.legs_lr, max_lr=a.max_lr)
 elif a.start_from:
     raise SystemExit("--start_from is for --waypoint")
+if a.steady:
+    if a.target or a.waypoint:
+        raise SystemExit("--steady is for velocity commands")
+    cfg = steady.apply(cfg, **a.steady)
+# the plant in main's words, for the evals that rebuild the run from params/env.yaml (config.OLDER is the port's default)
+cfg["feet"] = cfg["scene"]["robot"]["spawn"]["feet"] = "block" if a.soles == "block" else "mesh"
+cfg["one_friction"], cfg["one_joint_speed"] = a.friction == "static" and a.soles == "block", a.joint_speed == "movement"
 agent, rollout = cfg["agent"]["agent"], cfg["agent"]["agent"]["rollouts"]
 steps = a.steps or cfg["agent"]["trainer"]["timesteps"]
 every = a.checkpoint_every or agent["experiment"]["checkpoint_interval"]
@@ -108,10 +117,10 @@ if a.start_from:
     resumed = {"nets": torch.load(a.start_from, map_location="cpu", weights_only=False),
                "env": torch.load(a.start_from.parents[1] / f"curriculum/state_{old}.pt", map_location="cpu", weights_only=False)["env_state"]}
     clock = waypoint.clock_of(resumed["env"].get("clock", {}))
-env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap, grippers=a.grippers, friction=a.friction, njmax=a.njmax)
+env = Env(torch.load(a.pool, map_location="cpu", weights_only=False), a.envs, seed=a.seed, cfg=cfg, inner=a.inner, soles=a.soles, speed_cap=a.speed_cap, grippers=a.grippers, friction=a.friction, njmax=a.njmax, joint_speed=a.joint_speed)
 o = env.m.opt
 physics = (f"physics {1 / env.dt:.0f} Hz, MuJoCo steps in each {env.inner}, soles {a.soles}, friction {env.friction}, {SPEED_CAP if a.speed_cap else 'no joint speed limits'}, gripper masses {a.grippers}, decimation {env.dec}, solver iterations {o.iterations} / {o.ls_iterations}, cone {'elliptic' if o.cone else 'pyramidal'},"
-           f" impratio {o.impratio:g}, arm goal slots {env.goals.slots}, constraint rows {env.njmax}\n")
+           f" impratio {o.impratio:g}{', joint speed from the movement' if env.moves else ''}, arm goal slots {env.goals.slots}, constraint rows {env.njmax}\n")
 source = a.resume or a.start_from
 if source:
     before = waypoint.physics_of(source.parents[1] / "params/backend.txt")

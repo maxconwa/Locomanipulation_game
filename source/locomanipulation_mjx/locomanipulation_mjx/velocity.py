@@ -47,6 +47,7 @@ class VelocityCommand:
         self.alpha = lowpass_gain(c["command_filter_tau"], step_dt)
         self.settle = int(round(c["sport_settle_s"] / step_dt))
         self.short = cfg.get("short_moves")
+        self.long = cfg.get("steady", {}).get("long_stands") and cfg["steady"]  # steady.py
         self.follows, self.fixed = None, False  # fixed: the kernels' stages stay (waypoint.py)
         self.stds = {"lin": np.array(c["lin_vel_stds"]), "ang": np.array(c["ang_vel_stds"])}
 
@@ -55,7 +56,7 @@ class VelocityCommand:
         ring = lambda: {"data": jp.zeros((self.c["sport_metric_samples"], 2)), "slot": jp.zeros((), jp.int32),  # noqa: E731
                         "filled": jp.zeros((), jp.int32)}
         cycle = lambda: {"samples": z(self.window, 3), "count": z()}  # noqa: E731
-        more = {}
+        more = {"long": jp.zeros(n, bool)} if self.long else {}
         if self.short:  # short: this command is a short move; hold: it is the stop after one, which keeps the move's target
             more = {"short": jp.zeros(n, bool), "hold": jp.zeros(n, bool)}
             if self.short["odometry"]:
@@ -135,6 +136,11 @@ class VelocityCommand:
         left = jp.where(stop, jax.random.uniform(k[7], (n,), minval=lo, maxval=hi), left)
         stand = stand | stop
         out = {"left": left, "raw": jp.where(stand[:, None], 0.0, raw), "stand": stand}
+        if self.long:
+            pick, size = jax.random.uniform(jax.random.fold_in(key, 1228), (2, n))
+            lo, hi = self.long["long_s"]
+            out["long"] = stand & (pick < self.long["long_stands"])
+            out["left"] = jp.where(out["long"], lo + size * (hi - lo), left)
         return {**out, "short": self.draw_short(jax.random.fold_in(key, 77), n)} if self.short else out
 
     def draw_short(self, key, n):
