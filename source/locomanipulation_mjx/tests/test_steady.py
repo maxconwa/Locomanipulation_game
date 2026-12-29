@@ -25,6 +25,7 @@ def test_ranges_only_widen_and_wrong_ones_are_refused():
     assert c["lowstate_imu"]["quat_bias_deg"]["pitch"] == [-1.5, 1.5] and c["lowstate_imu"]["quat_bias_deg"]["roll"] == [-1.0, 1.0]
     assert c["lowstate_imu"]["quat_lag_s"] == [0.0, 0.03] and c["action_delay_range"] == [1, 5]
     assert c["rewards"]["legs"]["ang_vel_xy_standing"]["weight"] == 4.0 * CFG["rewards"]["legs"]["ang_vel_xy_standing"]["weight"]
+    assert config.differences(CFG, steady.apply(copy.deepcopy(CFG), tremble_cost=4.0)) and steady.apply(copy.deepcopy(CFG), tremble_cost=4.0)["rewards"]["legs"]["standing_action_rate"]["weight"] == 4.0 * CFG["rewards"]["legs"]["standing_action_rate"]["weight"]
     assert steady.apply(copy.deepcopy(CFG), pitch_bias=0.5)["lowstate_imu"]["quat_bias_deg"]["pitch"] == [-1.0, 1.0]
     for wrong in (dict(ankle_friction=(3, 1)), dict(long_stands=1.5)):
         with pytest.raises(ValueError):

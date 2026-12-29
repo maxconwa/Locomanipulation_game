@@ -8,13 +8,14 @@ SHOVE_S = (0.1, 0.4)
 
 def apply(cfg: dict, pitch_bias: float = 0.0, imu_lag: float = 0.0, delay=None, ankle_friction=None, leg_friction=None, contact_tc=None, ankle_spring=None, ankle_spring_share: float = 0.5,
           long_stands: float = 0.0, sway_cost: float = 1.0, shove=None, shoves_per_min: float = 4.0, max_lr: float = 0.0,
-          imu_lead: float = 0.0) -> dict:
+          imu_lead: float = 0.0, tremble_cost: float = 1.0) -> dict:
     """pitch_bias: deg, how far off the reported pitch may be either way. imu_lag: s, the IMU's orientation is up to this late. delay: (low, high) physics
     steps from the policy to the motors. *_friction: (low, high) times the measured Coulomb friction, on top of the task's scale. contact_tc: (low, high) s,
     how soft the feet's contacts are (MuJoCo's solref; its default .02). ankle_spring: (low, high) N m/rad between the ankle pitch motor, whose encoder
     reads its side, and the foot, for ankle_spring_share of the robots. long_stands: this share of the stands. sway_cost: times ang_vel_xy_standing's weight.
     shove: (low, high) N, a level push on the pelvis from any side for SHOVE_S, shoves_per_min times a minute, standing or walking. max_lr: no agent learns faster.
-    imu_lead: s, the policy reads gravity's direction turned on by the unfiltered gyro times this: a policy that needs the same in its deploy."""
+    imu_lead: s, the policy reads gravity's direction turned on by the unfiltered gyro times this: a policy that needs the same in its deploy.
+    tremble_cost: times standing_action_rate's weight, which is charged on the legs' mean action, so without the exploration noise."""
     imu, own = cfg["lowstate_imu"], {}
     if pitch_bias:
         low, high = imu["quat_bias_deg"]["pitch"]
@@ -35,6 +36,8 @@ def apply(cfg: dict, pitch_bias: float = 0.0, imu_lag: float = 0.0, delay=None, 
         if not 0.0 < long_stands <= 1.0:
             raise ValueError("long_stands: a share of the stands")
         own["long_stands"], own["long_s"] = float(long_stands), list(LONG_S)
+    if tremble_cost != 1.0:
+        cfg["rewards"]["legs"]["standing_action_rate"]["weight"] *= tremble_cost
     if sway_cost != 1.0:
         cfg["rewards"]["legs"]["ang_vel_xy_standing"]["weight"] *= sway_cost
     if shove:
