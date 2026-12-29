@@ -229,15 +229,17 @@ def track_velocity_cycle_exp(s, L, m, command_name, component, still=None):
 
 
 @term(memory=_track_memory)
-def track_error_linear(s, L, m, command_name, component, cap, earn=False):
+def track_error_linear(s, L, m, command_name, component, cap, earn=False, ramped=False):
     """Not main's. How far the gait cycle's mean velocity is off its mean command, up to cap (m/s or rad/s): track_velocity_cycle_exp's kernel is flat far from
     the command (a robot that turns at 30 % earns 5 % of it), this one pulls as hard there as near it, and a small steady error costs too.
-    earn: cap minus the error, for a positive weight: the same pull, without pushing the body's reward under the floor at 0, where nothing is learnt."""
+    earn: cap minus the error, for a positive weight: the same pull, without pushing the body's reward under the floor at 0, where nothing is learnt.
+    ramped: only after the warm start, in over the same steps as the other ramped terms. From step 0 it kept a run from learning to walk: standing earns part of it."""
     v, c = (s.root_vel_b[:, :2], s.command[:, :2]) if component == "lin_xy" else (s.root_omega_b[:, 2:3], s.command[:, 2:3])
     both, m = cycle_push(m, jp.concatenate([v, c], 1))
     mean, asked = jp.split(both, 2, 1)
     off = jp.minimum(jp.sqrt(sq(asked - mean).sum(1) + 1e-12), cap)
-    return cap - off if earn else off, m
+    out = cap - off if earn else off
+    return out * s.accel_scale if ramped else out, m
 
 
 @term

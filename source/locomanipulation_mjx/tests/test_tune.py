@@ -26,7 +26,7 @@ def test_changes():
 def test_the_linear_error_is_of_the_cycles_means():
     class S:
         root_vel_b, root_omega_b = jp.zeros((2, 3)), jp.array([[0.0, 0.0, 0.1], [0.0, 0.0, 0.1]])
-        command = jp.array([[0.0, 0.0, 0.5], [0.3, 0.4, 3.0]])
+        command, accel_scale = jp.array([[0.0, 0.0, 0.5], [0.3, 0.4, 3.0]]), 0.0
 
     class L:
         window = 4
@@ -36,6 +36,7 @@ def test_the_linear_error_is_of_the_cycles_means():
         v, m = rewards.track_error_linear(S, L, m, **LINEAR["params"])
     assert np.allclose(v, [0.4, 1.0], atol=1e-6)
     assert np.allclose(rewards.track_error_linear(S, L, m, **LINEAR["params"], earn=True)[0], 1.0 - rewards.track_error_linear(S, L, m, **LINEAR["params"])[0], atol=1e-6)
+    assert (np.asarray(rewards.track_error_linear(S, L, m, **LINEAR["params"], earn=True, ramped=True)[0]) == 0).all(), "nothing during the warm start"
     p = {"command_name": "base_velocity", "component": "lin_xy", "cap": 1.0}
     m = {k: jp.broadcast_to(jp.asarray(v), (2, *np.shape(v))) for k, v in rewards.MEMORY["track_error_linear"](L, p).items()}
     assert np.allclose(rewards.track_error_linear(S, L, m, **p)[0], [0.0, 0.5], atol=1e-5)
