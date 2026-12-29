@@ -166,6 +166,12 @@ def test(n=300, seed=2912):
     return out
 
 
+def backward(n=200, seed=3106):
+    """test()'s robots, every one shoved backwards, 70 to 115 N."""
+    r = np.random.default_rng(seed + 1)
+    return [{**x, "kick": "push", "push_n": -float(r.uniform(70, 115))} for x in test(n, seed)]
+
+
 def judge(rec, fell, kick_end):
     """-> pitch peak to peak (deg) from 10 s after the kick, over the last 10 s, its frequency (Hz), share of that peak, pelvis peak to peak (cm) along its main axis."""
     if fell >= 0:
@@ -224,7 +230,7 @@ def judge_recording(path, cases):
 
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--export", type=Path); p.add_argument("--out", type=Path); p.add_argument("--write_cases", type=Path); p.add_argument("--chain", type=Path); p.add_argument("--judge", type=Path); p.add_argument("--cases_file", type=Path)
-    p.add_argument("--grid", action="store_true"); p.add_argument("--focus", action="store_true"); p.add_argument("--late", action="store_true"); p.add_argument("--test", action="store_true"); p.add_argument("--wide", type=int, default=0); p.add_argument("--random", type=int, default=0); p.add_argument("--cases", type=Path); p.add_argument("--only_sways", action="store_true")
+    p.add_argument("--grid", action="store_true"); p.add_argument("--focus", action="store_true"); p.add_argument("--late", action="store_true"); p.add_argument("--test", action="store_true"); p.add_argument("--backward", action="store_true", help="200 shoves backwards"); p.add_argument("--wide", type=int, default=0); p.add_argument("--random", type=int, default=0); p.add_argument("--cases", type=Path); p.add_argument("--only_sways", action="store_true")
     p.add_argument("--seed", type=int, default=1); p.add_argument("--workers", type=int, default=20); p.add_argument("--correction", default="off", choices=("on", "off")); p.add_argument("--first", type=int); p.add_argument("--lead_ms", type=float, default=0.0, help="correct the pitch reading by the gyro times this"); p.add_argument("--gyro_lag_ms", type=float, default=0.0)
     a = p.parse_args()
     if a.judge: return judge_recording(a.judge, a.cases_file)
@@ -232,7 +238,7 @@ def main():
         z = np.load(a.cases, allow_pickle=False); spec = json.loads(str(z["spec"]))
         if a.only_sways: spec = [s for s, r in zip(spec, json.loads(str(z["judged"]))) if r["sways"]]
     else:
-        spec = grid() if a.grid else focus() if a.focus else late() if a.late else test(seed=a.seed) if a.test else wide(a.wide, a.seed) if a.wide else draw(a.random, a.seed)
+        spec = grid() if a.grid else focus() if a.focus else late() if a.late else backward(seed=a.seed) if a.backward else test(seed=a.seed) if a.test else wide(a.wide, a.seed) if a.wide else draw(a.random, a.seed)
     spec = spec[:a.first] if a.first else spec
     if a.write_cases: return write_cases(spec, a.chain, a.write_cases)
     e = json.load(open(REPO / "source/locomanipulation_mjx/locomanipulation_mjx/data/paper_v0_100hz.json"))["events"]["joint_friction"]["params"]
