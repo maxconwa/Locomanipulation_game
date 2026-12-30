@@ -16,7 +16,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from evals.deploy import parity_controllers as PC  # noqa: E402
-from evals.mujoco.common import load_deploy_cfg  # noqa: E402
+from evals.deploy.export_cfg import load_deploy_cfg  # noqa: E402
 
 TOLERANCE = 2.0e-3   # gate.yaml's parity.tolerance
 CALIBRATION = {"roll_deg": 0.3, "pitch_deg": -2.4, "yaw_deg": 0.5, "rotate_gyro": False}

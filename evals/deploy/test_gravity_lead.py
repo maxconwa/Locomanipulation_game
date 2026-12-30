@@ -16,7 +16,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from evals.deploy import stress_mujoco as S  # noqa: E402
-from evals.mujoco.common import gravity_lead_s, lead_gravity, load_deploy_cfg  # noqa: E402
+from evals.deploy.export_cfg import gravity_lead_s, lead_gravity, load_deploy_cfg  # noqa: E402
 
 TOLERANCE = 1e-12
 

@@ -11,7 +11,7 @@ made by hand there is not overwritten; or a candidate folder under logs/):
   export.yaml          what the run trained with, which the node loads over the template: rest_pose (each wrist's
                        pose at the default joint angles, pelvis frame, x y z qw qx qy qz), target_limits (joint ->
                        [low, high], the run's clip of every joint target into GOLEM's position e-stop range), imu,
-                       everything evals.mujoco.common.read_deploy_settings reads from params/env.yaml, arm_ik.solve's
+                       everything evals.deploy.export_cfg.read_deploy_settings reads from params/env.yaml, arm_ik.solve's
                        joint limits (low, high: 14 values, the arms' joint order) and the source files.
   arm_goal_pool.npz    the run's arm goals (mdp.ArmTargetsCommand's pool): per arm the wrist poses (poses_<arm>,
                        stance frame, x y z qw qx qy qz), a joint solution of each (joints_<arm>), the pelvis
@@ -36,7 +36,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-from evals.mujoco.common import (  # noqa: E402  (standard library and yaml only)
+from evals.deploy.export_cfg import (  # noqa: E402  (standard library and yaml only)
     _yaml_load_any,
     read_deploy_settings,
     read_imu,

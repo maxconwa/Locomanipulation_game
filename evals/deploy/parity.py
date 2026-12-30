@@ -108,7 +108,7 @@ from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs
 from locomanipulation_game.tasks.locomanip_marl.symmetry import LegsMirrorSpec  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from evals.mujoco.common import gravity_lead_s, lead_gravity, load_deploy_cfg  # noqa: E402
+from evals.deploy.export_cfg import gravity_lead_s, lead_gravity, load_deploy_cfg  # noqa: E402
 
 from evals.deploy.parity_controllers import CONTROLLERS, State, Sync, command_limit_error  # noqa: E402
 

@@ -75,7 +75,7 @@ import torch
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from evals.mujoco import colliders as COL  # noqa: E402
-from evals.mujoco.common import lead_gravity, load_deploy_cfg  # noqa: E402
+from evals.deploy.export_cfg import lead_gravity, load_deploy_cfg  # noqa: E402
 from evals.mujoco.drive import load_params as drive_params  # noqa: E402
 from evals.mujoco.policy import Recurrent  # noqa: E402
 from evals.mujoco.sim import (  # noqa: E402
