@@ -103,6 +103,8 @@ class Learner:
         spec[1] += last
         self.mirror, self.sym_weight = [np.array(x) for x in spec], cfg["legs_symmetry_loss_scale"]
         self.sym_memory = cfg.get("steady", {}).get("sym_memory", False)  # steady.py: the left-right loss with the memories the episode built up
+        self.sym_moving = cfg.get("steady", {}).get("sym_moving", False)  # and only while a velocity is asked for
+        assert not self.sym_moving or names[:3] == ["base_ang_vel", "projected_gravity", "velocity_commands"]  # raw[..., 6:9]
         self.start = cfg.get("waypoint")  # waypoint.py: the arms' actor and all scalers stay, the critics have a rate of their own
         self.length, self.batches = self.c["rollouts"], self.c["mini_batches"]
         assert num_envs % self.batches == 0
@@ -220,7 +222,10 @@ class Learner:
         mean = self.actor_sequence(policy, jp.concatenate([x, flipped], 1), begin, jp.concatenate([keep, keep], 1))
         here, there = jp.split(mean, 2, 1)
         std = policy["log_std"]
-        return self.sym_weight * (jp.square(there - here[..., act_perm] * act_sign).mean() + 0.5 * jp.square(std - std[act_perm]).mean())
+        off = jp.square(there - here[..., act_perm] * act_sign)
+        if self.sym_moving:
+            off = off * (jp.abs(raw[..., 6:9]).max(-1, keepdims=True) > 0.02)
+        return self.sym_weight * (off.mean() + 0.5 * jp.square(std - std[act_perm]).mean())
 
     def _loss(self, params, agent, x, states, b, frozen, obs_scaler):
         """The total loss, and (KL, parts). x, states: scaled, (T, B, ·)."""

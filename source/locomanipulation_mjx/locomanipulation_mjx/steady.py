@@ -8,7 +8,7 @@ SHOVE_S = (0.1, 0.4)
 
 def apply(cfg: dict, pitch_bias: float = 0.0, imu_lag: float = 0.0, delay=None, ankle_friction=None, leg_friction=None, contact_tc=None, ankle_spring=None, ankle_spring_share: float = 0.5,
           long_stands: float = 0.0, sway_cost: float = 1.0, shove=None, shoves_per_min: float = 4.0, max_lr: float = 0.0,
-          imu_lead: float = 0.0, tremble_cost: float = 1.0, shove_back: float = 0.0, foot_shape=None, sym_memory: bool = False) -> dict:
+          imu_lead: float = 0.0, tremble_cost: float = 1.0, shove_back: float = 0.0, foot_shape=None, sym_memory: bool = False, sym_moving: bool = False) -> dict:
     """pitch_bias: deg, how far off the reported pitch may be either way. imu_lag: s, the IMU's orientation is up to this late. delay: (low, high) physics
     steps from the policy to the motors. *_friction: (low, high) times the measured Coulomb friction, on top of the task's scale. contact_tc: (low, high) s,
     how soft the feet's contacts are (MuJoCo's solref; its default .02). ankle_spring: (low, high) N m/rad between the ankle pitch motor, whose encoder
@@ -20,7 +20,9 @@ def apply(cfg: dict, pitch_bias: float = 0.0, imu_lag: float = 0.0, delay=None, 
     foot_shape: (shift, lift) m: each robot's sole points up to `shift` off in x and y and up to `lift` higher, so that no policy fits one foot: what stood
     still on its place in turns here slid 4 cm/s in C MuJoCo and 7 cm/s in PhysX.
     sym_memory: the legs' left-right loss compares the robot and its mirror image with the memories their whole episode built up; main starts both empty
-    every 48 steps, so a lean to one side that grows in the memory over a long walk or turn costs nothing there."""
+    every 48 steps, so a lean to one side that grows in the memory over a long walk or turn costs nothing there.
+    sym_moving: that loss counts only while a velocity is asked for. A standing robot must be free to prefer a foot: alike on both sides it steps 1.4 s
+    after a shove from the front instead of .5 s, and falls."""
     imu, own = cfg["lowstate_imu"], {}
     if pitch_bias:
         low, high = imu["quat_bias_deg"]["pitch"]
@@ -69,6 +71,8 @@ def apply(cfg: dict, pitch_bias: float = 0.0, imu_lag: float = 0.0, delay=None, 
         cfg["agent"]["agent"]["learning_rate"] = min(cfg["agent"]["agent"]["learning_rate"], float(max_lr))
     if sym_memory:
         own["sym_memory"] = True
+    if sym_moving:
+        own["sym_moving"] = True
     if own:
         cfg["steady"] = own
     return cfg

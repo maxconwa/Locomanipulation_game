@@ -208,3 +208,17 @@ def test_the_mirrored_memory():
     empty = learner.memory()
     none, zero, full = (float(learner._symmetry(p, s["legs"]["obs"], raw, x, keep, z)) for z in (None, (empty["legs"], empty["mirror"]), (m["legs"], m["mirror"])))
     assert none == zero != full and none == float(plain._symmetry(p, s["legs"]["obs"], raw, x, keep))
+
+
+def test_the_left_right_loss_only_while_moving():
+    """steady.py's sym_moving: the steps without a velocity command cost nothing, the others what they did."""
+    from locomanipulation_mjx import steady
+    rng = np.random.default_rng(3)
+    every, moving = (ppo.Learner(steady.apply(config.load(100), sym_moving=x), SIZES, ACTIONS, N) for x in (False, True))
+    s = every.init(jax.random.PRNGKey(0))["legs"]
+    raw, keep = rng.normal(0, 1, (5, N, 94)), jp.ones((5, N))
+    loss = lambda learner, raw: float(learner._symmetry(s["params"]["policy"], s["obs"], jp.asarray(raw), ppo.scale(s["obs"], jp.asarray(raw)), keep))  # noqa: E731
+    raw[..., 6:9] = 0.0
+    assert loss(moving, raw) == 0.0 < loss(every, raw)
+    raw[..., 6:9] = [0.0, 0.0, -0.1]
+    assert loss(moving, raw) == loss(every, raw) > 0.0
