@@ -335,7 +335,7 @@ for it in range(first_it, -(-steps // rollout)):
         put(f"Speed_cap/{k}", v)
     for k, v in force.items():
         put(f"Foot_force/{k}", v)
-    for k in ("fell", "timeout", "broken", "episode_s", "ended", "pos_error", "rot_error", "contacts", "waiting", "waiting_new", "level", "enabled", "ramp", "command_speed"):
+    for k in ("fell", "timeout", "broken", "episode_s", "ended", "pos_error", "pos_error_standing", "pos_error_walking", "rot_error", "contacts", "waiting", "waiting_new", "level", "enabled", "ramp", "command_speed"):
         put(f"Env/{k}", log[k])
     for group in ("sport", "stage", "peaks"):
         for k, v in log[group].items():
@@ -371,7 +371,7 @@ for it in range(first_it, -(-steps // rollout)):
     if it % 10 == 0 or it < first_it + 3:
         m = log["sport"]
         print(f"[TRAIN] {at:7d} {ms:5.1f} ms/step  reward {log['reward']['legs']:+.4f} {log['reward']['arms']:+.4f}  episode {log['episode_s']:6.1f} s  falls {100 * log['fell']:.3f} %/step"
-              f"  lin_err {m['lin_err']:.2f} cos {m['cos']:.2f} ang_err {m['ang_err']:.2f} turn {m['turn_sense']:.2f}  wrist {100 * log['pos_error']:.1f} cm  foot p99 {force['p99']:.0f} N"
+              f"  lin_err {m['lin_err']:.2f} cos {m['cos']:.2f} ang_err {m['ang_err']:.2f} turn {m['turn_sense']:.2f}  wrist standing {100 * log['pos_error_standing']:.1f} walking {100 * log['pos_error_walking']:.1f} cm  foot p99 {force['p99']:.0f} N"
               f"  speed {m['speed_ratio']:.2f} steps/s {log['feet']['steps_per_s']:.2f} floor {100 * log['floor']['legs']:.0f} %  warm {int(not log['enabled'])}"
               f"  kl {log['learned']['legs']['kl']:.4f} lr {log['learned']['legs']['lr']:.1e} std {log['learned']['legs']['std']:.2f}  rows {log['peaks']['rows_max']}  waiting {100 * log['waiting']:.2f} %"
               f"  broken {log['broken']:.2f}"

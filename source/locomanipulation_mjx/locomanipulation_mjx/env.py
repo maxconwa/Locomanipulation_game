@@ -354,7 +354,9 @@ class Env:
         lam = self._lambdas(e["share"], ramp)
         reward = {b: own[b] + lam[b] * track[OTHER[b]] for b in AGENTS}
         size = jp.linalg.norm(state.foot_force, axis=-1).max(1)  # per foot, the step's peak
-        log = {"terms": terms, "floor": floor, "down": size > 5.0, "fell": fell.mean(), "timeout": timeout.mean(), "broken": broken.sum(), "episode_s": (t * done).sum() * self.step_dt / jp.maximum(done.sum(), 1),
+        walks = jp.linalg.norm(state.command, axis=1) >= L.zero_cmd_eps  # rewards.py standing()
+        hands = lambda which: (state.pos_error.mean(1) * which).sum() / jp.maximum(which.sum(), 1)  # noqa: E731
+        log = {"pos_error_standing": hands(~walks), "pos_error_walking": hands(walks), "terms": terms, "floor": floor, "down": size > 5.0, "fell": fell.mean(), "timeout": timeout.mean(), "broken": broken.sum(), "episode_s": (t * done).sum() * self.step_dt / jp.maximum(done.sum(), 1),
                "ended": done.sum(), "trip": {b: new_trips[b].mean() for b in AGENTS}, "reward": {b: reward[b].mean() for b in AGENTS},
                "pos_error": state.pos_error.mean(), "rot_error": state.rot_error.mean(), "contacts": d._impl.nacon.reshape(-1)[0] / n,
                "rows_max": rows, "foot_force_max": size.max(),
