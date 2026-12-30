@@ -6,7 +6,6 @@ terms here are restricted to one agent.
 
 from __future__ import annotations
 
-import numpy as np
 import re
 import torch
 from typing import TYPE_CHECKING
@@ -264,51 +263,11 @@ def joint_power_l1(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.T
                      dim=1)
 
 
-class sport_gait_exp(_CycleMean):
-    """exp(-|s - s_ref|^2 / std^2) over asset_cfg's joints (the legs, in LOWER_JOINT_NAMES's order): sport mode's
-    swing. s is each joint's angle less its gait-cycle mean; s_ref is sport mode's at this gait phase (leg_phase's
-    left leg) and velocity command (clamped to the recordings' range), as scripts/fit_sport_gait.py fitted it
-    (reference_file), less its cycle mean, and zero while standing is commanded. The swing alone, not the pose: on the
-    whole pose, standing still in the stance earns most of the term. std narrows linearly to std_end by std_steps env
-    steps (std_end None: fixed), so a small early swing already pays."""
-
-    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
-        asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
-        self._ids = env.scene[asset_cfg.name].find_joints(asset_cfg.joint_names, preserve_order=True)[0]
-        super().__init__(cfg, env, len(self._ids))
-        ref = np.load(cfg.params["reference_file"])
-        self._harmonics = int(ref["harmonics"])
-        # (features, basis, joints) without the constant basis function: the fit's cycle mean dropped
-        coef = torch.tensor(ref["coef"], device=env.device).view(-1, 1 + 2 * self._harmonics, len(self._ids))
-        self._coef = coef[:, 1:].flatten(0, 1)
-        self._low = torch.tensor(ref["v_low"], device=env.device)
-        self._high = torch.tensor(ref["v_high"], device=env.device)
-
-    def swing(self, env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
-        """Sport mode's joint angles less their cycle mean, for each env's phase and command, (num_envs, joints)."""
-        cmd = env.command_manager.get_term(command_name).command[:, :3]
-        v = torch.maximum(torch.minimum(cmd, self._high), self._low)
-        features = torch.cat([torch.ones_like(v[:, :1]), v, v.abs()], dim=1)
-        angle = 2.0 * torch.pi * leg_phase(env, command_name)[:, :1]
-        basis = torch.cat([f(h * angle) for h in range(1, self._harmonics + 1) for f in (torch.cos, torch.sin)], dim=1)
-        x = (features.unsqueeze(2) * basis.unsqueeze(1)).flatten(1)
-        return torch.where(standing_command(env, cmd).unsqueeze(1), 0.0, x @ self._coef)
-
-    def __call__(self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, command_name: str, std: float,
-                 reference_file: str, std_end: float | None = None, std_steps: int = 0) -> torch.Tensor:
-        q = lab_data(env.scene[asset_cfg.name]).joint_pos[:, self._ids]
-        swing = q - self._push(q)
-        error = torch.sum(torch.square(swing - self.swing(env, command_name)), dim=1)
-        if std_end is not None:
-            std += (std_end - std) * min(env.common_step_counter / max(std_steps, 1), 1.0)
-        return torch.exp(-error / std**2)
-
-
 class feet_pass_cycle(_CycleMean):
     """In [0, 1] while walking forward or backward (|v_x command| at least min_speed; 0 otherwise): how far each foot
     got ahead of the other over the last gait cycle, the lesser of the two, over target. The feet's fore-aft offset
     dx (left less right, forward in the pelvis heading frame) swings to both sides of 0 in a step-through gait and
-    stays on one side in a step-to gait, which sport_gait's swing (less its cycle mean) does not tell apart. The
+    stays on one side in a step-to gait. The
     unfilled slots after a reset read 0, which pays nothing."""
 
     def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):

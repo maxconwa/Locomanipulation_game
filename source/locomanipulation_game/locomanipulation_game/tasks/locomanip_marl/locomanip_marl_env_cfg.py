@@ -132,9 +132,6 @@ EXPLICIT_PD_MAX_DT = {".*_wrist_roll_joint": 0.0064}
 # 2026-12-19 (Max): the 10 Hz filter of PR #6 is known bad. The jitter screen and the 0218 bag put the buzz in the leg
 # joint-velocity observations (mostly the ankles), not in the targets; the smoothness terms and damped gains stay.
 LEG_ACTION_LOWPASS_HZ = 0.0
-# Sport mode's leg-joint motion by gait phase and velocity (scripts/fit_sport_gait.py, the legs' sport_gait term)
-SPORT_GAIT_REFERENCE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data",
-                                                     "sport_gait_reference.npz"))
 CLIP_ACTIONS = 10.0       # the env clamps every raw policy action to +-this
 TORQUE_HEADROOM = 0.85    # targets ask for at most this share of a joint's effort limit (the e-stop trips at 0.9)
 # The velocity command's box: vx, vy (m/s), yaw rate (rad/s)
@@ -436,12 +433,6 @@ class LegsRewardsCfg:
     # each foot's contact at the clock's stance or swing
     contact = RewTerm(func=mdp.contact_matches_phase, weight=0.5,
                       params={"sensor_cfg": _FEET_CONTACT, "command_name": "base_velocity"})
-    # sport mode's joint swing (its bags' fit, less its cycle mean) at the gait phase and command; std narrows
-    # 0.3 -> 0.17 rad over the first 96k steps. Off (0): it also charged leg motion while standing, crouching included
-    sport_gait = RewTerm(func=mdp.sport_gait_exp, weight=0.0, params={
-        "asset_cfg": SceneEntityCfg("robot", joint_names=LOWER_JOINT_NAMES, preserve_order=True),
-        "command_name": "base_velocity", "std": 0.3, "std_end": 0.17, "std_steps": 96000,
-        "reference_file": SPORT_GAIT_REFERENCE})
     # walking forward or backward, each foot ahead of the other by 5 cm once a cycle (step-through, not step-to)
     feet_pass = RewTerm(func=mdp.feet_pass_cycle, weight=1.0, params={
         "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_LINK_NAMES, preserve_order=True),
@@ -977,7 +968,7 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     joint_friction_scale_range: tuple[float, float] | None = JOINT_FRICTION_SCALE_RANGE
     """Each env's and joint's Coulomb & viscous friction x U(this), drawn independently at startup; None: nominal."""
     gait_period: float = 0.7
-    """s per full stride of the gait clock (mdp.leg_phase); the gait-cycle means of the tracking terms, sport_gait
+    """s per full stride of the gait clock (mdp.leg_phase); the gait-cycle means of the tracking terms
     and the velocity command's metrics span one."""
     # "full": every link collides (assets/h1_2_colliders.py), for all training (Max, 2026-12-22). "old": the USD's own
     # colliders; a run from before then is rebuilt with them (run_files.run_colliders)

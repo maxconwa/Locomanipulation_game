@@ -44,7 +44,7 @@ after a change to the task's code or config its `tests/test_drift.py` fails unti
   decaying 1 s from the goal's change, so sooner pays more) and, within 3 cm / 0.3 rad of the goal, charges the
   wrists' speed, the residual's rate, the torso's speed and the residual itself (more the longer the goal is held,
   up to 4x).
-- **Legs.** Joint targets about the standing pose. No gait-template (sport_gait) term, a light pelvis-tilt cost, and
+- **Legs.** Joint targets about the standing pose, a light pelvis-tilt cost, and
   they see the wrist goals. Standing, a band pays for knees within 0.15 rad of the standing pose (`knee_standing`)
   while the goal is within the standing reach, and pays in full whatever the knee angle while the goal needs the
   pelvis lowered: the legs stand for the one and are free to crouch for the other. Standing for a goal within the
@@ -141,8 +141,6 @@ the arms' std bounds, initial std and entropy bonus carry over per action dimens
 
 - `source/locomanipulation_game/locomanipulation_game/`
   - `assets/h1_2.py`: the robot: names, stance, PD actuators and their matched action scales.
-  - `data/sport_gait_reference.npz`: the built-in controller's leg swing by gait phase and command (the legs'
-    sport_gait term, off in the paper task).
   - `tasks/locomanip_marl/`: the four tasks, on one env.
     - `locomanip_marl_env_cfg.py`: the paper task, everything configurable; `legs_only_env_cfg.py`,
       `arms_only_env_cfg.py`: its two halves; `whole_body_env_cfg.py`: the whole-body baseline;
@@ -156,9 +154,7 @@ the arms' std bounds, initial std and entropy bonus carry over per action dimens
       models and the policy's gyro low-pass; `hip_roll_drive.py`: the hip rolls' series-elastic drive (GOLEM sim's
       model; on in the paper task, `env.hip_roll_drive.enabled=false` for rigid hip rolls); `terrain.py`: the ground's height under the robot;
       `run_files.py`: a run's saved state, task and overrides.
-- `scripts/skrl/`: `train.py`, `play.py`, `export_marl.py`. `scripts/train_candidate.sh`: train, score, export and
-  check seeds. `scripts/fit_sport_gait.py`: builds the gait reference from its source recordings.
-  `scripts/list_envs.py`: the registered tasks.
+- `scripts/skrl/`: `train.py`, `play.py`, `export_marl.py`. `scripts/list_envs.py`: the registered tasks.
 - `evals/`: every evaluation (`evals/README.md`): Isaac and MuJoCo scorecards, plots and videos for the legs and the
   arms, the crouch test, the paper's suite with its tables and figures (`evals/paper/`), and the deploy gate.
 - `paper_results/`: the training runs kept for the paper, each run's whole folder with a README (its `*.pt` files
