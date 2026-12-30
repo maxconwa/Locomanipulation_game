@@ -22,6 +22,7 @@ from before #227 (lmg_deploy follows the path itself) is measured alike."""
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import subprocess
@@ -155,13 +156,16 @@ def skills(out, ros_args):
             raise RuntimeError(f"golem_skills is not ready after {READY_S:.0f} s: {'; '.join(missing)}")
         time.sleep(0.2)
     again = []
-    fallback = node._posture_fallback
+    fallback = getattr(node, "_posture_fallback", None)   # gone since GOLEM #299: without a plan the hands stay where they are
 
     def climb_and_plan_again(*args, **kwargs):
         """goto_posture's second try, after a refused plan: counted, then made."""
         again.append(1)
         return fallback(*args, **kwargs)
-    node._posture_fallback = climb_and_plan_again
+    if fallback is not None:
+        node._posture_fallback = climb_and_plan_again
+    # a GOLEM that still has unplanned moves is asked for a planned one; a newer one plans every posture
+    planned = {"plan": True} if "plan" in inspect.signature(node.goto_posture).parameters else {}
 
     def go(move, role):
         """One planned move by golem_skills' goto_posture; its record."""
@@ -169,7 +173,7 @@ def skills(out, ros_args):
         posture = {a: (*p[:3], p[4], p[5], p[6], p[3]) for a, p in move[role].items()}   # its order is x y z qx qy qz qw
         again.clear()
         t0 = node.robot_now()
-        ok = node.goto_posture(f"{move['name']} ({role})", posture, plan=True)
+        ok = node.goto_posture(f"{move['name']} ({role})", posture, **planned)
         halt = node._arm_halt_reason
         rest(REST_S)
         record["moves"].append({"name": move["name"], "role": role, "arms": sorted(move[role]), "cube": None, "t0": t0,
