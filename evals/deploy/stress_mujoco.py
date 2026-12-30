@@ -75,7 +75,7 @@ import torch
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from evals.mujoco import colliders as COL  # noqa: E402
-from evals.mujoco.common import load_deploy_cfg  # noqa: E402
+from evals.mujoco.common import lead_gravity, load_deploy_cfg  # noqa: E402
 from evals.mujoco.drive import load_params as drive_params  # noqa: E402
 from evals.mujoco.policy import Recurrent  # noqa: E402
 from evals.mujoco.sim import (  # noqa: E402
@@ -317,13 +317,15 @@ class StressMujoco(MarlMujoco):
             mujoco.mj_forward(self.m, self.d)
         self.R_hist.clear()
         self.R_hist.append(self.d.site_xmat[self.imu_site].reshape(3, 3).copy())
+        self.reported_gyro = self._raw_gyro()
 
     def imu(self):
         R = self.R_hist[0] @ self.R_bias  # lag substeps old once the deque is full
         n = np.radians(LOWSTATE_QUAT_NOISE_DEG) * self.rng.standard_normal(2)
         cr, sr, cp, sp = math.cos(n[0]), math.sin(n[0]), math.cos(n[1]), math.sin(n[1])
         R = R @ (np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]]) @ np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]]))
-        return self._gyro.copy(), R.T @ np.array([0.0, 0.0, -1.0])
+        g = R.T @ np.array([0.0, 0.0, -1.0])
+        return self._gyro.copy(), lead_gravity(g, self.reported_gyro, self.gravity_lead_s) if self.gravity_lead_s else g
 
     def rope(self):
         """The pre-pose's rope on the pelvis: rope_share of the weight up and a soft horizontal tether."""
@@ -375,6 +377,7 @@ class StressMujoco(MarlMujoco):
             self.R_hist.append(d.site_xmat[self.imu_site].reshape(3, 3).copy())
             u = self._raw_gyro() + self.gyro_bias + LOWSTATE_GYRO_NOISE * self.rng.standard_normal(3)
             u += self.f["vib_k"] * TORSO_GYRO_PER_DQ * math.sqrt(2) * self.leg_rms * wave * TORSO_GYRO_AXES
+            self.reported_gyro = u  # as /lowstate gives it, before the deploy's low-pass: what the gravity lead turns by
             self._gyro = self.gyro_lowpass(u, m.opt.timestep)
         self.last_tau = self.pd_torque(self.applied)
 

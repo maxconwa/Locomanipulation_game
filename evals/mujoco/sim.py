@@ -185,8 +185,8 @@ def pose_error(target, current):
 
 def imu_bias_ranges(imu: dict) -> dict:
     """The torso IMU's trained orientation bias ranges in an export's imu block (deg, roll / pitch / yaw: [lo, hi]):
-    the calibration's error for imu.orientation calibrated (residual_deg), the raw offset otherwise (quat_bias_deg)."""
-    return {k: tuple(v) for k, v in imu["residual_deg" if imu["orientation"] == "calibrated" else "quat_bias_deg"].items()}
+    the calibration's error for imu.orientation calibrated and calibrated_lead (residual_deg), the raw offset otherwise (quat_bias_deg)."""
+    return {k: tuple(v) for k, v in imu["residual_deg" if imu["orientation"].startswith("calibrated") else "quat_bias_deg"].items()}
 
 
 class GyroLowpass:
@@ -424,6 +424,7 @@ class MarlMujoco:
         self.rest_b = np.array(settings["rest_pose"], float)
         self.rng = np.random.default_rng(0)
         self.gyro_lowpass = GyroLowpass(imu["gyro_lowpass_hz"])
+        self.gravity_lead_s = C.gravity_lead_s(imu)
         self._gyro = None
         # the reported joint velocities' low-pass the run trained with (export joint_vel_lowpass; absent: none)
         self.set_dq_lowpass(settings.get("joint_vel_lowpass"))
@@ -737,7 +738,8 @@ class MarlMujoco:
             ry = np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]])
             rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
             R = R @ (rz @ ry @ rx)
-        return self._gyro.copy(), R.T @ np.array([0.0, 0.0, -1.0])
+        g = R.T @ np.array([0.0, 0.0, -1.0])
+        return self._gyro.copy(), C.lead_gravity(g, self._raw_gyro(), self.gravity_lead_s) if self.gravity_lead_s else g
 
     def reported_q(self) -> np.ndarray:
         """The joint angles the encoders read: the links', the rotors' on the drive's joints."""

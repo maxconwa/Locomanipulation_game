@@ -39,7 +39,9 @@ A controller that refuses the export (a format it does not run) is recorded with
 and its comparisons listed as not made ("not_compared"): parity fails.
 For an export on the calibrated torso IMU (export.yaml imu.orientation: calibrated) the controller gets an IMU
 calibration (--imu_calibration_deg) and the quaternion the robot would report with that offset, so the observations
-also check the controller's calibration against the level quaternion the env reads.
+also check the controller's calibration against the level quaternion the env reads. For one with a gravity lead
+(calibrated_lead, gravity_lead_s) the env's projected gravity is turned on by its unfiltered gyro too, by evals/mujoco/common.py's
+lead_gravity: training has none, the deploy's controller adds it.
 Writes the worst differences to <out>/parity.json. Exits 1 when any is over --tolerance or the controller refused.
 
     python -m evals.deploy.parity --checkpoint <run>/checkpoints/agent_<N>.pt --export <export dir> \
@@ -102,7 +104,7 @@ from locomanipulation_game.tasks.locomanip_marl.mdp.arm_kinematics import (  # n
 from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, replay_run  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from evals.mujoco.common import load_deploy_cfg  # noqa: E402
+from evals.mujoco.common import gravity_lead_s, lead_gravity, load_deploy_cfg  # noqa: E402
 
 from evals.deploy.parity_controllers import CONTROLLERS, State, Sync, command_limit_error  # noqa: E402
 
@@ -119,7 +121,8 @@ def main(env_cfg, agent_cfg: dict):
     names = cfg["joint_names"]
     urdf = args.urdf or str(CL_ASSETS_DIR / "ros_assets" / "h1_2_magpie.urdf")
     # a calibrated export: the robot's quaternion carries an offset the controller's calibration takes back out
-    calibrated = cfg["imu"]["orientation"] == "calibrated"
+    calibrated = cfg["imu"]["orientation"].startswith("calibrated")
+    lead = gravity_lead_s(cfg["imu"])
     roll, pitch, yaw = (float(v) for v in args.imu_calibration_deg.split(","))
     calibration = {"roll_deg": roll, "pitch_deg": pitch, "yaw_deg": yaw, "rotate_gyro": False} if calibrated else None
     if calibrated:
@@ -185,6 +188,7 @@ def main(env_cfg, agent_cfg: dict):
             self.inner = env_filter
             self.deploy = ctrl.gyro_lowpass(env_cfg.gyro_lowpass_hz)
             self.value = None
+            self.raw = [None] * base.num_envs   # each env's last unfiltered sample
 
         @property
         def output(self):
@@ -192,18 +196,34 @@ def main(env_cfg, agent_cfg: dict):
 
         def reset(self, env_ids=None):
             self.inner.reset(env_ids)
+            for i in range(base.num_envs) if env_ids is None else torch.as_tensor(env_ids).tolist():
+                self.raw[i] = None
             if env_ids is None or 0 in torch.as_tensor(env_ids).tolist():
                 self.deploy._x = None  # restarts at (u, 0) on the next sample, as after a dropout
                 self.value = None
 
         def __call__(self, u):
             out = self.inner(u)
+            self.raw = list(u.double().cpu().numpy())
             self.value = self.deploy(u[0].double().cpu().numpy(), base.physics_dt)
             worst["imu/gyro_lowpass"] = max(worst["imu/gyro_lowpass"],
                                             float(np.abs(self.value - out[0].double().cpu().numpy()).max()))
             return out
 
     base.lowstate_imu.gyro_lowpass = deploy_gyro = DeployGyro(base.lowstate_imu.gyro_lowpass)
+
+    def raw_gyro(i: int) -> np.ndarray:
+        return deploy_gyro.raw[i] if deploy_gyro.raw[i] is not None else imu.data.ang_vel_b[i].double().cpu().numpy()
+
+    if lead:
+        plain = base.lowstate_imu.projected_gravity
+
+        def led_gravity():
+            g = plain()
+            ahead = lead_gravity(g.double().cpu().numpy(), np.stack([raw_gyro(i) for i in range(base.num_envs)]), lead)
+            return torch.as_tensor(ahead, dtype=g.dtype, device=g.device)
+        base.lowstate_imu.projected_gravity = led_gravity
+        print(f"[INFO] gravity lead: the env's projected gravity is turned {1000 * lead:g} ms on by its unfiltered gyro")
 
     def env_state(i: int = 0) -> State:
         d = robot.data
@@ -216,7 +236,7 @@ def main(env_cfg, agent_cfg: dict):
         if base.joint_vel_lowpass is not None:
             dq[base.joint_vel_lowpass_ids] = base.joint_vel_lowpass.output[i].to(dq.dtype)
         return State(q=q[ids].double().cpu().numpy(), dq=dq[ids].double().cpu().numpy(),
-                     quat=reported_quat(imu.data.quat_w[i]), gyro=gyro)
+                     quat=reported_quat(imu.data.quat_w[i]), gyro=gyro, gyro_raw=raw_gyro(i) if lead else None)
 
     def reported_quat(quat_w: torch.Tensor) -> np.ndarray:
         """The quaternion /lowstate would give: the true one, times the calibration's offset for a calibrated export."""
@@ -361,7 +381,7 @@ def main(env_cfg, agent_cfg: dict):
         raise RuntimeError(f"the engages show nothing: {engage_steps} steps, the arms at most {start_off:.3f} rad off the default pose at a start")
 
     result = {"controller": args.controller, "not_checked": ctrl.not_checked, "checkpoint": args.checkpoint, "export": args.export, "steps": args.steps,
-              "physics": {"dt": env_cfg.sim.dt, "decimation": env_cfg.decimation},
+              "physics": {"dt": env_cfg.sim.dt, "decimation": env_cfg.decimation}, "gravity_lead_s": lead,
               "controller_refused": refused, "not_compared": not_compared,
               "worst_abs_diff": {k: float(f"{v:.3g}") for k, v in worst.items() if k != "kin/arm_solve"},
               "info": {"env_solve_float32": float(f"{env_solve_float32:.3g}"),

@@ -35,12 +35,14 @@ class ControllerChanged(RuntimeError):
 
 @dataclasses.dataclass
 class State:
-    """What /lowstate gives: joints in the export's order (rad, rad/s), the IMU's quaternion (wxyz) and low-passed gyro (rad/s)."""
+    """What /lowstate gives: joints in the export's order (rad, rad/s), the IMU's quaternion (wxyz) and low-passed gyro (rad/s);
+    gyro_raw: the same sample unfiltered, only for an export with a gravity lead."""
 
     q: np.ndarray
     dq: np.ndarray
     quat: np.ndarray
     gyro: np.ndarray
+    gyro_raw: np.ndarray | None = None
 
 
 @dataclasses.dataclass
@@ -242,7 +244,8 @@ class GolemControl:
         return np.asarray(self.ctrl.rest_pose, dtype=np.float64)
 
     def _state(self, s: State):
-        return self.W.WholeBodyState(q=s.q, dq=s.dq, quat=s.quat, gyro=s.gyro)
+        raw = {} if s.gyro_raw is None else {"gyro_raw": s.gyro_raw}
+        return self.W.WholeBodyState(q=s.q, dq=s.dq, quat=s.quat, gyro=s.gyro, **raw)
 
     def reset(self, state: State):
         self.ctrl.reset(self._state(state))
@@ -283,7 +286,7 @@ class GolemControl:
     def settled_command(self, cmd):
         """Through step(), from the observation the legs' network gets."""
         still = State(np.asarray(self.cfg["default_joint_pos"], dtype=np.float64), np.zeros(len(self.cfg["joint_names"])),
-                      np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3))
+                      np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.zeros(3) if (self.cfg.get("imu") or {}).get("gravity_lead_s") else None)
         self.reset(still)
         self.ctrl.set_velocity_command(*(float(v) for v in cmd))
         for p in self.played.values():

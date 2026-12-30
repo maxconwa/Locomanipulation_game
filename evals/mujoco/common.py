@@ -34,6 +34,23 @@ def _yaml_load_any(text: str):
     return yaml.load(text, Loader=Loader)
 
 
+def gravity_lead_s(imu: dict) -> float:
+    """How far ahead (s) the deploy turns the policy's projected gravity: an export's imu.gravity_lead_s, which goes with
+    imu.orientation calibrated_lead and only with it (GOLEM sensors/imu.py resolve_calibration); 0: not at all."""
+    lead = float(imu.get("gravity_lead_s", 0.0))
+    if (imu["orientation"] == "calibrated_lead") != (lead > 0.0):
+        raise ValueError(f"imu.orientation {imu['orientation']!r} with gravity_lead_s {lead:g}: calibrated_lead needs one, any other none")
+    return lead
+
+
+def lead_gravity(g, gyro, lead_s: float):
+    """Gravity's direction g (..., 3) lead_s seconds on, turned by the unfiltered gyro (rad/s, g's frame): GOLEM's
+    sensors/imu.py lead_gravity (evals/deploy/test_gravity_lead.py holds the two together)."""
+    import numpy as np
+    ahead = g - lead_s * np.cross(gyro, g)
+    return ahead / np.linalg.norm(ahead, axis=-1, keepdims=True)
+
+
 def read_imu(run_dir: Path) -> dict:
     """The torso IMU a run trained with, as /lowstate reports it (env cfg lowstate_imu, lowstate_imu.py): {"source":
     "lowstate", "frame": the robot frame it sits on, "offset": [x, y, z] in it (m), "orientation", its trained bias
