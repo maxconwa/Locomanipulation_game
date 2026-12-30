@@ -24,6 +24,7 @@ parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--correction", choices=["on", "off"], default="on", help="off: the learned arm correction at 0.")
 parser.add_argument("--colliders", choices=["full", "old"], default="full")
+parser.add_argument("--legs_file", type=str, default=None, help="An exported legs.pt that acts instead of the checkpoint's legs (which still give the task, the inputs and the arms).")
 parser.add_argument("--lead_ms", type=float, default=0.0, help="Gravity's direction turned on by the unfiltered gyro times this before the policies read it, "
                     "as GOLEM's gravity_lead_s; for a late orientation.")
 import importlib.util
@@ -299,6 +300,8 @@ def main(env_cfg, agent_cfg: dict):
     runner.agent.load(checkpoint)
     runner.agent.enable_training_mode(False, apply_to_models=True)
     robot, dev = base.scene["robot"], base.device
+    legs = torch.jit.load(args.legs_file, map_location=dev).eval() if args.legs_file else None
+    legs_state = [torch.zeros(legs.num_layers, n, legs.hidden_size, device=dev) for _ in range(2)] if legs else None
     arm, vel = base.command_manager.get_term("arm_targets"), base.command_manager.get_term("base_velocity")
     contact = base.event_manager.get_term_cfg("wrist_contact").func
     joints = robot.find_joints(NAMES, preserve_order=True)[0]
@@ -366,6 +369,8 @@ def main(env_cfg, agent_cfg: dict):
             contact.force_w[:], contact.time_left[:] = push_n, 1.0e6
             outputs = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
             actions = {a: outputs[-1][a].get("mean_actions", outputs[0][a]) for a in base.possible_agents}
+            if legs:
+                actions["legs"], *legs_state = legs(obs["legs"], *legs_state)
             if args.correction == "off":
                 actions["arms"] = torch.zeros_like(actions["arms"])
             worst.fill_(-torch.inf)
@@ -378,6 +383,8 @@ def main(env_cfg, agent_cfg: dict):
             states = base.state()
             done = terminated["legs"] | truncated["legs"]
             runner.agent.reset_rnn(done)
+            if legs:
+                legs_state = [x * ~done.view(1, -1, 1) for x in legs_state]
             done = done.cpu().numpy()
             fell[alive & done & (k < end)] = k
             alive &= ~done
@@ -401,7 +408,7 @@ def main(env_cfg, agent_cfg: dict):
     print(f"[policy tests] colliders {args.colliders}: {shapes}")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(args.out, **rec, fell=fell, case=np.arange(n), mass=mass, cases=K.digest(CASES), simulator="isaac",
-                        policy=checkpoint, correction=args.correction, colliders=args.colliders, shapes=shapes,
+                        policy=args.legs_file or checkpoint, correction=args.correction, colliders=args.colliders, shapes=shapes,
                         commit=str(C.commit()), sees_distance=ODOMETRY["model"] is not None)
     print(f"[policy tests] {n} cases, {int((fell >= 0).sum())} ended early -> {args.out}", flush=True)
 
