@@ -183,3 +183,28 @@ def test_a_saved_learner_goes_on_the_same(tmp_path):
     far = lambda x: max(float(jp.abs(p - q).max()) for a in AGENTS for p, q in zip(jax.tree.leaves(x[a]["params"]), jax.tree.leaves(want[a]["params"])))  # noqa: E731
     assert float(want["legs"]["t"]["policy"]) == float(full["legs"]["t"]["policy"]) > float(fresh["legs"]["t"]["policy"])
     assert far(full) < 1e-4 < far(fresh), (far(full), far(fresh))
+
+
+def test_the_mirrored_memory():
+    """steady.py's sym_memory: a robot and its mirror image, seen from the start of an episode, keep each other's memories; the loss reads them, and
+    without the option it is main's."""
+    from locomanipulation_mjx import steady
+    rng, key = np.random.default_rng(2), jax.random.PRNGKey(0)
+    plain, learner = ppo.Learner(config.load(100), SIZES, ACTIONS, N), ppo.Learner(steady.apply(config.load(100), sym_memory=True), SIZES, ACTIONS, N)
+    s, m, mm = learner.init(key), learner.memory(), learner.memory()
+    assert set(plain.memory()) == set(AGENTS) and set(m) == {*AGENTS, "mirror"}
+    s["legs"]["obs"] = ppo.fit(s["legs"]["obs"], jp.asarray(rng.normal(0.3, 2, (500, 94))))  # a scaler that is not symmetric
+    act, raws = jax.jit(learner.act), []
+    for _ in range(5):
+        obs = {k: jp.asarray(rng.normal(0, 1, (N, n))) for k, n in SIZES.items()}
+        raws.append(obs["legs"])
+        _, m = act(s, obs, m)
+        _, mm = act(s, {**obs, "legs": learner.flip(obs["legs"])}, mm)
+    for a, b in ((m["mirror"], mm["legs"]), (m["legs"], mm["mirror"])):
+        assert all(np.allclose(x, y, atol=1e-12) for x, y in zip(a, b))
+    assert np.allclose(learner.flip(learner.flip(raws[0])), raws[0])
+    raw, p, keep = jp.stack(raws), s["legs"]["params"]["policy"], jp.ones((5, N))
+    x = ppo.scale(s["legs"]["obs"], raw)
+    empty = learner.memory()
+    none, zero, full = (float(learner._symmetry(p, s["legs"]["obs"], raw, x, keep, z)) for z in (None, (empty["legs"], empty["mirror"]), (m["legs"], m["mirror"])))
+    assert none == zero != full and none == float(plain._symmetry(p, s["legs"]["obs"], raw, x, keep))

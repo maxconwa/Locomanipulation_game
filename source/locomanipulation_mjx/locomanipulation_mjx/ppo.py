@@ -102,6 +102,7 @@ class Learner:
         spec[0] += [len(spec[0]) + i for i in range(len(last))]
         spec[1] += last
         self.mirror, self.sym_weight = [np.array(x) for x in spec], cfg["legs_symmetry_loss_scale"]
+        self.sym_memory = cfg.get("steady", {}).get("sym_memory", False)  # steady.py: the left-right loss with the memories the episode built up
         self.start = cfg.get("waypoint")  # waypoint.py: the arms' actor and all scalers stay, the critics have a rate of their own
         self.length, self.batches = self.c["rollouts"], self.c["mini_batches"]
         assert num_envs % self.batches == 0
@@ -133,7 +134,11 @@ class Learner:
 
     def memory(self):
         """The actors' LSTM states."""
-        return {a: (jp.zeros((self.n, self.hidden)), jp.zeros((self.n, self.hidden))) for a in AGENTS}
+        return {a: (jp.zeros((self.n, self.hidden)), jp.zeros((self.n, self.hidden))) for a in (*AGENTS, *(["mirror"] if self.sym_memory else []))}
+
+    def flip(self, raw):
+        """The legs' raw observations of the mirrored robot."""
+        return raw[..., self.mirror[0]] * self.mirror[1]
 
     # ------------------------------------------------------------ the models
 
@@ -171,6 +176,9 @@ class Learner:
             out["mean"].append(mean)
             out["log_prob"][a] = self.log_prob(mean, std, x)
             out["value"][a] = self.value(s, a, obs["critic"])
+        if self.sym_memory:  # what the legs would remember had all of it happened to the mirrored robot
+            p = s["legs"]["params"]["policy"]["lstm"]
+            new["mirror"] = lstm_step(p, lstm_gates(p, scale(s["legs"]["obs"], self.flip(obs["legs"]))), *memory["mirror"], self.cap)
         return {**out, "action": jp.concatenate(out["action"], 1), "mean": jp.concatenate(out["mean"], 1)}, new
 
     def value(self, s, agent, states):
@@ -203,11 +211,13 @@ class Learner:
 
     # ------------------------------------------------------------ the update
 
-    def _symmetry(self, policy, obs_scaler, raw, x, keep):
-        obs_perm, obs_sign, act_perm, act_sign = self.mirror
-        flipped = scale(obs_scaler, raw[..., obs_perm] * obs_sign)
+    def _symmetry(self, policy, obs_scaler, raw, x, keep, memories=None):
+        """memories: the legs' and the mirrored legs' at the first step; None: both empty, as in main."""
+        _, _, act_perm, act_sign = self.mirror
+        flipped = scale(obs_scaler, self.flip(raw))
         zero = jp.zeros((2 * x.shape[1], self.hidden), x.dtype)
-        mean = self.actor_sequence(policy, jp.concatenate([x, flipped], 1), (zero, zero), jp.concatenate([keep, keep], 1))
+        begin = jax.tree.map(lambda a, b: jp.concatenate([a, b]), *memories) if memories else (zero, zero)
+        mean = self.actor_sequence(policy, jp.concatenate([x, flipped], 1), begin, jp.concatenate([keep, keep], 1))
         here, there = jp.split(mean, 2, 1)
         std = policy["log_std"]
         return self.sym_weight * (jp.square(there - here[..., act_perm] * act_sign).mean() + 0.5 * jp.square(std - std[act_perm]).mean())
@@ -222,7 +232,7 @@ class Learner:
         kl = (ratio - 1.0 - diff).mean()
         surrogate = -jp.minimum(b["advantage"] * ratio, b["advantage"] * jp.clip(ratio, 1 - clip, 1 + clip)).mean()
         entropy = -self.of("entropy_loss_scale", agent) * (0.5 + 0.5 * math.log(2 * math.pi) + std).sum()
-        sym = self._symmetry(policy, obs_scaler, b["obs"], x, keep) if agent == "legs" and self.sym_weight > 0 else 0.0
+        sym = self._symmetry(policy, obs_scaler, b["obs"], x, keep, (b["memory"], b["mirror"]) if self.sym_memory else None) if agent == "legs" and self.sym_weight > 0 else 0.0
         v, vc = mlp(params["value"], states), self.of("value_clip", agent)
         v = b["value"] + jp.clip(v - b["value"], -vc, vc)
         heads = jp.square(b["returns"] - v).mean((0, 1))
@@ -252,7 +262,7 @@ class Learner:
         size, stop_at = self.n // self.batches, self.of("kl_threshold", agent)
         rate = self.of("learning_rate_scheduler_kwargs", agent)
         cut = lambda x, axis: jp.moveaxis(x.reshape(*x.shape[:axis], self.batches, size, *x.shape[axis + 1:]), axis, 0)  # noqa: E731
-        groups = {k: jax.tree.map(lambda x: cut(x, 0 if k == "memory" else 1), v) for k, v in data.items()}
+        groups = {k: jax.tree.map(lambda x: cut(x, 0 if k in ("memory", "mirror") else 1), v) for k, v in data.items()}
 
         def batch(carry, b):
             s, stopped, first = carry
@@ -290,6 +300,8 @@ class Learner:
             data = {"obs": roll["obs"][a], "state": roll["obs"]["critic"], "action": roll["action"][a], "log_prob": roll["log_prob"][a],
                     "value": roll["value"][a], "returns": returns, "advantage": advantage, "terminated": roll["terminated"],
                     "truncated": roll["truncated"], "memory": roll["memory"][a]}
+            if a == "legs" and self.sym_memory:
+                data["mirror"] = roll["memory"]["mirror"]
             frozen = jp.asarray(warm) & (a in self.frozen_first)
             if self.start:
                 frozen = jp.ones((), bool) if a == "arms" else jp.asarray(hold)
