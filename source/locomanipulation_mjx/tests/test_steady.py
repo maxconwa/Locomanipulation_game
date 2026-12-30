@@ -134,3 +134,20 @@ def test_a_share_of_the_shoves_pushes_backwards():
     back = f[:, 0] < -100 * np.cos(np.pi / 6) + 1e-3
     assert len(f) > 1500 and abs(back.mean() - (0.5 + 0.5 / 6)) < 0.04, "half of them on purpose, and a sixth of the others by chance"
     assert "back" not in steady.apply(copy.deepcopy(CFG), shove=(60, 120))["steady"]["shove"]
+
+
+def test_every_robot_has_its_own_soles():
+    m = model.training_spec(CFG, soles="block").compile()
+    out, _ = randomize.startup(steady.apply(copy.deepcopy(CFG), foot_shape=(0.012, 0.004)), m, 50, seed=0)
+    side = {s: [g for g in range(m.ngeom) if m.geom(g).name.startswith(f"sole_{s}_")] for s in ("left", "right")}
+    move = out["geom_pos"] - m.geom_pos
+    rest = np.setdiff1d(np.arange(m.ngeom), side["left"] + side["right"])
+    assert (move[:, rest] == 0).all()
+    for s in side.values():
+        assert 0.0115 < np.abs(move[:, s, :2]).max() <= 0.012 and move[:, s, 2].min() >= 0 and 0.003 < move[:, s, 2].max() <= 0.004
+    a, b = (np.sort((out["geom_pos"][:, side[s]] * [1, k, 1]).reshape(50, -1), 1) for s, k in (("left", 1), ("right", -1)))
+    assert np.allclose(a, b, atol=1e-6), "both feet are mirror images"
+    with pytest.raises(ValueError):
+        randomize.startup(steady.apply(copy.deepcopy(CFG), foot_shape=(0.012, 0.004)), model.training_spec(CFG, soles="mesh").compile(), 2, seed=0)
+    with pytest.raises(ValueError):
+        steady.apply(copy.deepcopy(CFG), foot_shape=(0.1, 0.0))

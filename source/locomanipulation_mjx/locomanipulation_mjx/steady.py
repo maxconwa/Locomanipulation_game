@@ -8,7 +8,7 @@ SHOVE_S = (0.1, 0.4)
 
 def apply(cfg: dict, pitch_bias: float = 0.0, imu_lag: float = 0.0, delay=None, ankle_friction=None, leg_friction=None, contact_tc=None, ankle_spring=None, ankle_spring_share: float = 0.5,
           long_stands: float = 0.0, sway_cost: float = 1.0, shove=None, shoves_per_min: float = 4.0, max_lr: float = 0.0,
-          imu_lead: float = 0.0, tremble_cost: float = 1.0, shove_back: float = 0.0) -> dict:
+          imu_lead: float = 0.0, tremble_cost: float = 1.0, shove_back: float = 0.0, foot_shape=None) -> dict:
     """pitch_bias: deg, how far off the reported pitch may be either way. imu_lag: s, the IMU's orientation is up to this late. delay: (low, high) physics
     steps from the policy to the motors. *_friction: (low, high) times the measured Coulomb friction, on top of the task's scale. contact_tc: (low, high) s,
     how soft the feet's contacts are (MuJoCo's solref; its default .02). ankle_spring: (low, high) N m/rad between the ankle pitch motor, whose encoder
@@ -16,7 +16,9 @@ def apply(cfg: dict, pitch_bias: float = 0.0, imu_lag: float = 0.0, delay=None, 
     shove: (low, high) N, a level push on the pelvis from any side for SHOVE_S, shoves_per_min times a minute, standing or walking. max_lr: no agent learns faster.
     imu_lead: s, the policy reads gravity's direction turned on by the unfiltered gyro times this: a policy that needs the same in its deploy.
     tremble_cost: times standing_action_rate's weight, which is charged on the legs' mean action, so without the exploration noise.
-    shove_back: this share of the shoves push the robot backwards (within 30 deg), the others come from any side."""
+    shove_back: this share of the shoves push the robot backwards (within 30 deg), the others come from any side.
+    foot_shape: (shift, lift) m: each robot's sole points up to `shift` off in x and y and up to `lift` higher, so that no policy fits one foot: what stood
+    still on its place in turns here slid 4 cm/s in C MuJoCo and 7 cm/s in PhysX."""
     imu, own = cfg["lowstate_imu"], {}
     if pitch_bias:
         low, high = imu["quat_bias_deg"]["pitch"]
@@ -30,6 +32,10 @@ def apply(cfg: dict, pitch_bias: float = 0.0, imu_lag: float = 0.0, delay=None, 
             if not 0 <= value[0] <= value[1]:
                 raise ValueError(f"{name}: a low and a high value")
             own[name] = [float(x) for x in value]
+    if foot_shape:
+        if not (len(foot_shape) == 2 and 0 <= foot_shape[0] <= 0.03 and 0 <= foot_shape[1] <= 0.01):
+            raise ValueError("foot_shape: (shift, lift) in metres, at most .03 and .01")
+        own["foot_shape"] = [float(x) for x in foot_shape]
     if ankle_spring:
         raise NotImplementedError("the ankle on a spring: not in env.py yet")
         own["ankle_spring_share"] = float(ankle_spring_share)

@@ -74,6 +74,19 @@ def startup(cfg: dict, m: mujoco.MjModel, n: int, seed: int, coefficient: str = 
             feet = [g for g in range(m.ngeom) if bodies[m.geom_bodyid[g]].endswith("ankle_roll_link")]
             more["geom_solref"] = np.repeat(m.geom_solref[None], n, 0)
             more["geom_solref"][:, feet, 0] = r.uniform(*own["contact_tc"], (n, 1))
+        if "foot_shape" in own:   # each robot's soles: their points moved in the sole's plane and lifted, the same for both feet, mirrored
+            shift, lift = own["foot_shape"]
+            points = {s: sorted((m.geom(g).name, g) for g in range(m.ngeom) if m.geom(g).name.startswith(f"sole_{s}_")) for s in ("left", "right")}
+            if not points["left"] or len(points["left"]) != len(points["right"]):
+                raise ValueError("foot_shape needs soles of points: --soles block or points")
+            k = len(points["left"])
+            left, right = (np.array([g for _, g in points[s]]) for s in ("left", "right"))
+            mirror = [int(np.argmin(np.linalg.norm(m.geom_pos[right] * [1, -1, 1] - p, axis=1))) for p in m.geom_pos[left]]
+            move = np.concatenate([r.uniform(-shift, shift, (n, k, 2)), r.uniform(0, 1, (n, k, 1)) * r.uniform(0, lift, (n, 1, 1))], -1)
+            pos = np.repeat(m.geom_pos[None], n, 0)
+            pos[:, left] += move
+            pos[:, right[mirror]] += move * [1, -1, 1]
+            more["geom_pos"] = pos
     out = {**more, "body_mass": mass, "body_inertia": inertia, "body_ipos": ipos, "geom_friction": friction,
            "dof_frictionloss": loss, "dof_damping": damping}
     # what MuJoCo derives from the masses, and scales its constraints with
