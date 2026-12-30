@@ -122,7 +122,7 @@ def check_parity(a, g, d: Path, export: Path):
     log = d / "parity.log"
     code = run([a.isaac_python, "-m", "evals.deploy.parity", "--checkpoint", a.checkpoint, "--export", export,
                 "--controller", a.controller, "--deploy_pkg", Path(a.golem) / "core_ws/src" / a.controller, "--tolerance", g["parity"]["tolerance"],
-                "--solve_fail_share", g["parity"]["solve_fail_share"], "--out", out, *as_exported(export)], log)
+                "--solve_fail_share", g["parity"]["solve_fail_share"], "--out", out, *as_exported(export), *(["--mirrored_legs"] if a.mirrored_legs else [])], log)
     pj = out / "parity.json"
     if not pj.is_file():
         return NOT_RUN, f"parity did not finish (exit {code}): {tail(log)}", {}
@@ -245,6 +245,8 @@ def main():
                          " <controller>/config/imu_calibration.yaml, as the node reads it).")
     ap.add_argument("--controller", default="golem_control", choices=["golem_control", "lmg_deploy"],
                     help="The whole-body controller the GOLEM runs start and parity compares; lmg_deploy only for a GOLEM that has it (46a8ce6d).")
+    ap.add_argument("--mirrored_legs", action="store_true", help="The export's legs are the mean of the checkpoint's legs and their mirror image: parity"
+                    " mirrors the checkpoint's legs the same way (parity.py).")
     ap.add_argument("--planned_rounds", type=int, default=0, help="Rounds of the planned moves (default: gate.yaml's).")
     COL.add_argument(ap)
     a = ap.parse_args()

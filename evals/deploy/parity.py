@@ -76,6 +76,9 @@ parser.add_argument("--solve_fail_share", type=float, default=0.01,
 parser.add_argument("--arm_goal_prob", type=float, default=None, help="Share of events that are arm goals; default: the task's.")
 parser.add_argument("--imu_calibration_deg", default="0.3,-2.4,0.5",
                     help="roll,pitch,yaw: the offset a calibrated export's robot is given (its quaternion reads this level)")
+parser.add_argument("--mirrored_legs", action="store_true",
+                    help="The export's legs are the mean of the checkpoint's legs and their mirror image, each with a memory of its own: the"
+                    " checkpoint's legs act that way here (symmetry.py), for net/legs and to move the robot.")
 parser.add_argument("--out", default=None)
 AppLauncher.add_app_launcher_args(parser)
 args, hydra_args = parser.parse_known_args()
@@ -102,6 +105,7 @@ from locomanipulation_game.tasks.locomanip_marl.mdp.actions import torque_bounds
 from locomanipulation_game.tasks.locomanip_marl.mdp.arm_kinematics import (  # noqa: E402
     ArmKinematics as EnvArmKinematics)
 from locomanipulation_game.tasks.locomanip_marl.run_files import evaluation_cfgs, replay_run  # noqa: E402
+from locomanipulation_game.tasks.locomanip_marl.symmetry import LegsMirrorSpec  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from evals.mujoco.common import gravity_lead_s, lead_gravity, load_deploy_cfg  # noqa: E402
@@ -266,9 +270,26 @@ def main(env_cfg, agent_cfg: dict):
             worst[f"{prefix}/{name}"] = max(worst.get(f"{prefix}/{name}", 0.0), diff)
             k += size
 
+    mirror = LegsMirrorSpec([n for n, _ in LEGS], base.device) if args.mirrored_legs else None
+    twin = [torch.zeros_like(s) for s in runner.agent._rnn_states["legs"]] if mirror else None   # the mirrored legs' own memory
+
     def act(obs, states):
+        nonlocal twin
         outputs = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
-        return {a: outputs[-1][a].get("mean_actions", outputs[0][a]) for a in base.possible_agents}
+        actions = {a: outputs[-1][a].get("mean_actions", outputs[0][a]) for a in base.possible_agents}
+        if mirror:
+            seen = runner.agent._observation_preprocessor["legs"](mirror.mirror_obs(obs["legs"]))
+            _, out = runner.agent.policies["legs"].act({"observations": seen, "rnn": twin}, role="policy")
+            twin = out["rnn"]
+            actions["legs"] = 0.5 * (actions["legs"] + mirror.mirror_act(out["mean_actions"]))
+        return actions
+
+    def reset_rnn(done):
+        """The checkpoint's networks' memory, zeroed for the envs that are done."""
+        nonlocal twin
+        runner.agent.reset_rnn(done)
+        if mirror:
+            twin = [s * ~done.view(1, -1, 1) for s in twin]
 
     obs, _ = base.reset()
     states = base.state()
@@ -327,7 +348,7 @@ def main(env_cfg, agent_cfg: dict):
         if done:
             legs_net.reset(), arms_net.reset()
             started = False
-        runner.agent.reset_rnn(terminated["legs"] | truncated["legs"])  # every env's, as training zeroed them
+        reset_rnn(terminated["legs"] | truncated["legs"])  # every env's, as training zeroed them
 
     # the engages: the controller on its own from training's pre-pose resets
     base.event_manager.get_term_cfg("prepose").params["prob"] = 1.0
@@ -344,7 +365,7 @@ def main(env_cfg, agent_cfg: dict):
     for _ in range(0 if refused else args.engages):
         obs, _ = base.reset()
         states = base.state()
-        runner.agent.reset_rnn(torch.ones(args.num_envs, dtype=torch.bool, device=base.device))
+        reset_rnn(torch.ones(args.num_envs, dtype=torch.bool, device=base.device))
         state = env_state()
         start_off = max(start_off, float(np.abs(state.q - default_q)[upper:].max()))
         ctrl.engage(state, None)
@@ -376,12 +397,12 @@ def main(env_cfg, agent_cfg: dict):
             compare("engage/target", [("legs", n_legs), ("arms", len(names) - upper)],
                     np.concatenate([np.where(free, target_legs, 0.0), target_arms]), np.concatenate([np.where(free, applied[:n_legs], 0.0), applied[upper:]]))
             engage_steps += 1
-            runner.agent.reset_rnn(terminated["legs"] | truncated["legs"])
+            reset_rnn(terminated["legs"] | truncated["legs"])
     if not refused and args.engages and (engage_steps < args.engages * args.engage_steps // 2 or start_off < 0.02):
         raise RuntimeError(f"the engages show nothing: {engage_steps} steps, the arms at most {start_off:.3f} rad off the default pose at a start")
 
     result = {"controller": args.controller, "not_checked": ctrl.not_checked, "checkpoint": args.checkpoint, "export": args.export, "steps": args.steps,
-              "physics": {"dt": env_cfg.sim.dt, "decimation": env_cfg.decimation}, "gravity_lead_s": lead,
+              "physics": {"dt": env_cfg.sim.dt, "decimation": env_cfg.decimation}, "gravity_lead_s": lead, "mirrored_legs": args.mirrored_legs,
               "controller_refused": refused, "not_compared": not_compared,
               "worst_abs_diff": {k: float(f"{v:.3g}") for k, v in worst.items() if k != "kin/arm_solve"},
               "info": {"env_solve_float32": float(f"{env_solve_float32:.3g}"),

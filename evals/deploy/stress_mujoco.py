@@ -563,9 +563,10 @@ def run_job(job):
     DT = sim.policy_dt
     obs = sim.observations()
     for a, net in actors.items():
-        if net.net.mean.numel() != len(obs[a]):
+        takes = int(deploy[a]["num_obs"])
+        if takes != len(obs[a]):
             # not SystemExit: in a pool worker it would end the worker and leave the pool waiting
-            raise ValueError(f"{a}: the network takes {net.net.mean.numel()} inputs, the sim gives {len(obs[a])}")
+            raise ValueError(f"{a}: the network takes {takes} inputs, the sim gives {len(obs[a])}")
     steps = int(seconds / DT)
     lower = sim.lower[ANKLE_IDX]
     rec = {k: [] for k in ("target", "dq", "q_knee", "tau_knee", "fz", "roll", "z", "tilt", "lstm")}

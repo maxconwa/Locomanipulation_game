@@ -35,7 +35,7 @@ def judge(d: Path, check: str, code: int, writes: bool):
     was, G.run = G.run, program
     try:
         a = argparse.Namespace(checkpoint="c", golem="g", isaac_python="p", workers=1, drive="off", imu_calibration_file=None,
-                               controller="lmg_deploy")
+                               controller="lmg_deploy", mirrored_legs=False)
         return CHECKS[check](a, CFG, d, Path("export"))[:2]
     finally:
         G.run = was
