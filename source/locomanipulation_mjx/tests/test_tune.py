@@ -133,3 +133,16 @@ def test_standing_on_the_middle_of_the_feet():
         j = staticmethod(lambda names: np.array([0, 1]))
     got = rewards.stand_on_middle(S, L, {"joint_names": [".*_ankle_pitch_joint"]}, 0.044, 0.02, 0.1)
     assert np.allclose(got, [0.0, 0.044 + 23 / 700 - 0.02, 0.0, 80 / 700 - 0.044 - 0.02], atol=1e-6)
+
+
+def test_a_lean_costs_while_standing_on_either_side_alike():
+    deg = np.radians([0.0, 0.4, 3.0, -3.0, 20.0, -3.0])
+
+    class S:
+        gravity_b = jp.stack([jp.zeros(6), -jp.sin(deg), -jp.cos(deg)], 1)
+        command = jp.zeros((6, 3)).at[5, 0].set(0.3)
+
+    class L:
+        zero_cmd_eps = 0.03
+    got = np.asarray(rewards.stand_level(S, L, free=np.radians(0.5), cap=0.1))
+    assert np.allclose(got, [0.0, 0.0, np.radians(2.5), np.radians(2.5), 0.1, 0.0], atol=1e-5)

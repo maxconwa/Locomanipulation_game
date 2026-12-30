@@ -279,6 +279,14 @@ def stand_on_middle(s, L, asset_cfg, middle, free, cap):
 
 
 @term
+def stand_level(s, L, free, cap):
+    """Not main's. While standing: the pelvis's roll to either side, rad, beyond `free` and at most cap. The square cost on the orientation hardly pulls at 3 deg, and with
+    the left-right loss off in the stand (sym_moving) a policy came to stand 3 deg to the left. This asks for a level pelvis, not for the same action left and right."""
+    roll = jp.abs(jp.arcsin(jp.clip(s.gravity_b[:, 1], -1.0, 1.0)))
+    return jp.minimum(jp.maximum(roll - free, 0.0), cap) * standing(s, L)
+
+
+@term
 def heading_hold_exp(s, L, command_name, std):
     error, active = s.heading_error
     return jp.exp(-sq(error / std)) * active

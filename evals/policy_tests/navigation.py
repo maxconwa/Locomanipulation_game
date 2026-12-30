@@ -63,6 +63,23 @@ def draw(run: Path, export: Path, seed: int, lag_ms=None, nav2=False) -> dict:
     return {k: np.asarray(v) for k, v in c.items()}
 
 
+def roll(q):
+    """deg, of quaternions (..., 4), w first; minus: leaning to the left."""
+    w, x, y, z = np.moveaxis(np.asarray(q, float), -1, 0)
+    return np.degrees(np.arctan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)))
+
+
+def toes(feet):
+    """deg between the feet (..., 2, 7), left and right: plus with the toes apart."""
+    w, x, y, z = np.moveaxis(np.asarray(feet, float)[..., 3:], -1, 0)
+    yaw = np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    return np.degrees((yaw[..., 0] - yaw[..., 1] + math.pi) % (2 * math.pi) - math.pi)
+
+
+def spread(x):
+    return "not measured" if not len(x) or np.isnan(x).all() else "{:+.1f} [{:+.1f}, {:+.1f}]".format(*np.percentile(x, [50, 2.5, 97.5]))
+
+
 def heading(q):
     return np.unwrap(np.arctan2(2 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1 - 2 * (q[:, 2] ** 2 + q[:, 3] ** 2)))
 
@@ -109,6 +126,12 @@ def score(rec: dict, c: dict) -> dict:
         out[f"spot_{name}"] = {"miss_deg": med(np.abs(np.degrees(got - asked))), "share": med(got / asked), "wrong_way": int((got * asked < 0).sum()), "of": len(which),
                                "drift_cm": 100 * med([np.linalg.norm(rows[i]["rest"]) for i in which])}
     out["spot_miss_deg"] = med([abs(math.degrees(rows[i]["yaw_rest"] - c["command"][i, 2] * T[i])) for i in pick("spot")])
+    # how it stands: over half a second before the first command, and 2 s after the stop
+    up = np.flatnonzero(~fell)
+    before, after = (lambda i: slice(int(c["on"][i]) - 50, int(c["on"][i]))), (lambda i: slice(int(c["off"][i]) + 175, int(c["off"][i]) + 225))
+    for name, when in (("before", before), ("after", after)):
+        out[f"roll_{name}"] = spread([roll(rec["pelvis"][i, when(i), 3:]).mean() for i in up])
+        out[f"toes_{name}"] = spread([toes(rec["feet"][i, when(i)]).mean() for i in up] if "feet" in rec else [])
     return out
 
 
@@ -117,7 +140,9 @@ ROWS = (("Falls, of 400", "falls", "{}"), ("Long ways: share of the way", "long.
         ("Long turns: turned / asked, left / right", ("turning_left.share", "turning_right.share"), "{:.2f} / {:.2f}"),
         ("Moves of 5 to 50 cm: miss, cm (90 %)", ("short.miss_cm", "short.miss_cm_p90"), "{:.1f} ({:.1f})"), ("Moves of 5 to 50 cm: heading off, deg", "short.heading_deg", "{:.1f}"),
         ("Turns on the spot, 5 to 110 deg: miss, deg", "spot_miss_deg", "{:.1f}"), ("... turned / asked, left / right", ("spot_left.share", "spot_right.share"), "{:.2f} / {:.2f}"),
-        ("... the wrong way, left / right", ("spot_left.wrong_way", "spot_right.wrong_way"), "{} / {}"), ("... drift, cm, left / right", ("spot_left.drift_cm", "spot_right.drift_cm"), "{:.1f} / {:.1f}"))
+        ("... the wrong way, left / right", ("spot_left.wrong_way", "spot_right.wrong_way"), "{} / {}"), ("... drift, cm, left / right", ("spot_left.drift_cm", "spot_right.drift_cm"), "{:.1f} / {:.1f}"),
+        ("Standing, never walked: pelvis roll, deg, minus = left, median [95 %]", "roll_before", "{}"), ("... 2 s after a stop", "roll_after", "{}"),
+        ("Standing, never walked: angle between the feet, deg, plus = toes apart", "toes_before", "{}"), ("... 2 s after a stop", "toes_after", "{}"))
 
 
 def table(results: list[dict], names: list[str]) -> str:

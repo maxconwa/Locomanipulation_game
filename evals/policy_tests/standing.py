@@ -14,7 +14,8 @@ from pathlib import Path
 import numpy as np
 REPO = Path(__file__).resolve().parents[2]; sys.path.insert(0, str(REPO))
 HZ, STAND = 100, 40.0
-KEEP = ("pitch", "roll", "x", "y", "z", "tau_l", "tau_r", "q_l", "q_r", "foot_l", "foot_r", "leg_speed", "target_change", "load_l", "load_r", "fx_l", "fy_l", "fx_r", "fy_r")
+KEEP = ("pitch", "roll", "x", "y", "z", "tau_l", "tau_r", "q_l", "q_r", "foot_l", "foot_r", "leg_speed", "target_change", "load_l", "load_r", "fx_l", "fy_l", "fx_r", "fy_r",
+        "pelvis_roll", "toes")   # minus: leaning to the left; plus: toes apart (deg)
 
 # suspect: (middling value, the grid's other values, the random range)
 S = {"pitch_bias": (0.0, (-1.25, .5, 1.0, 1.25, 1.5, 2.0), (-1.5, 1.5)),       # deg, the IMU's
@@ -86,7 +87,7 @@ def job(a):
     from evals.mujoco import runner as R
     from evals.mujoco.policy import actor, combined_settings
     from evals.mujoco.sim import ALL_NAMES
-    from evals.policy_tests import cases as K, mujoco as P
+    from evals.policy_tests import cases as K, mujoco as P, navigation as V
     torch.set_num_threads(1); t0 = time.time()
     every = K.load(REPO / "evals/policy_tests/cases.npz"); n = len(every["test"])
     stands = np.flatnonzero(every["test"] == K.TESTS.index("moves"))   # goals within standing reach
@@ -139,7 +140,8 @@ def job(a):
         Rt = d.site_xmat[sim.imu_site].reshape(3, 3); f = [d.xmat[b].reshape(3, 3) for b in feet]
         rec[k] = [math.degrees(math.atan2(-Rt[2, 0], Rt[2, 2])), math.degrees(math.atan2(Rt[2, 1], Rt[2, 2])), *p, sim.last_tau[ank[0]], sim.last_tau[ank[1]],
                   *np.degrees(sim.measured_q_now()[ank]), *(math.degrees(math.asin(np.clip(-x[2, 0], -1, 1))) for x in f),
-                  float(np.sqrt((d.qvel[sim.vadr[:12]] ** 2).mean())), sim.target_rate, *foot_loads(m, d, feet), *(v for b in feet for v in d.xpos[b][:2])]
+                  float(np.sqrt((d.qvel[sim.vadr[:12]] ** 2).mean())), sim.target_rate, *foot_loads(m, d, feet), *(v for b in feet for v in d.xpos[b][:2]),
+                  float(V.roll(q)), float(V.toes(np.stack([np.r_[d.xpos[b], d.xquat[b]] for b in feet])))]
         if p[2] < P.FALL_HEIGHT or up[2] < math.cos(P.FALL_TILT):
             fell = k; break
     full = np.full((700 + int(STAND * HZ), len(KEEP)), np.nan, np.float32); full[:len(rec)] = rec

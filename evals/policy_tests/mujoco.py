@@ -213,8 +213,8 @@ def job(spec):
     T, end = int(every["end"].max()), int(c["end"])
     rec = {k: np.full((T, *s), np.nan, np.float32) for k, s in
            (("pelvis", (7,)), ("vel", (3,)), ("seen", (3,)), ("wrist", (2, 7)), ("target", (2, 7)), ("trip", (3,)), ("trip_joint", (3,)),
-            ("knee_q", (2,)), ("knee_tau", (2,)))}
-    obs, fell, now = sim.observations(), -1, mujoco.MjData(sim.m)
+            ("knee_q", (2,)), ("knee_tau", (2,)), ("feet", (2, 7)))}
+    obs, fell, now, feet = sim.observations(), -1, mujoco.MjData(sim.m), [sim.m.body(f).id for f in FEET]
     for k in range(end):
         sim.vel_cmd = c["command"] if c["on"] <= k < c["off"] else np.zeros(3)
         if k == c["goal_at"]:
@@ -229,6 +229,7 @@ def job(spec):
         mujoco.mj_kinematics(sim.m, now)
         rec["wrist"][k] = [np.r_[now.xpos[w], now.xquat[w]] for w in sim.wrists]
         rec["target"][k] = sim.targets_w()
+        rec["feet"][k] = [np.r_[now.xpos[b], now.xquat[b]] for b in feet]
         rec["trip"][k], rec["trip_joint"][k] = sim.worst, sim.worst_joint
         rec["knee_q"][k], rec["knee_tau"][k] = sim.measured_q_now()[KNEES], sim.knee_tau
         if p[2] < FALL_HEIGHT or qrot(q, np.array([0.0, 0.0, 1.0]))[2] < math.cos(FALL_TILT):
