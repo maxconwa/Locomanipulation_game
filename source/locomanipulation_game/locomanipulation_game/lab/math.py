@@ -514,23 +514,3 @@ def compute_pose_error(
         return pos_error, axis_angle_error
     else:
         raise ValueError(f"Unsupported orientation error type: {rot_error_type}. Valid: 'quat', 'axis_angle'.")
-
-
-def _originals():
-    """Under 2.3, Isaac Lab's own functions take the copies' place. TorchScript fuses a function after a few calls of it, and rounds
-    the last digit differently from then on: a second copy gets there at another step than the one Isaac Lab's code calls too, so a
-    training with the copies was not the same to the last bit."""
-    import importlib.util
-
-    try:
-        if importlib.util.find_spec("isaaclab_newton") is not None:  # 3.x: other quaternions
-            return
-        from isaaclab.utils import math as theirs
-
-        theirs = {name: getattr(theirs, name) for name in __all__}
-    except (ImportError, AttributeError, ValueError):  # no Isaac Lab, or a stand-in for it: the tests
-        return
-    globals().update(theirs)
-
-
-_originals()

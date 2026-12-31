@@ -51,7 +51,7 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
 sys.path.insert(0, os.path.join(sys.path[0], "scripts", "skrl"))
-import launch  # noqa: E402  (scripts/skrl/launch.py: 2.3 or 3.x)
+import launch  # noqa: E402  (scripts/skrl/launch.py)
 from evals.common import conditions as C  # noqa: E402
 from evals.common import dispatch, outputs, runs  # noqa: E402
 
@@ -124,7 +124,7 @@ if __name__ == "__main__" and "--run" in sys.argv:
     sys.exit(code)
 
 sys.argv.append("--headless")
-args_cli, hydra_args, simulation_app = launch.start(parser)
+args_cli, hydra_args = launch.start(parser)
 if args_cli.checkpoint is None:
     parser.error("--checkpoint or --run is required")
 
@@ -320,5 +320,3 @@ def main(env_cfg, agent_cfg: dict):
 
 if __name__ == "__main__":
     main()
-    if simulation_app is not None:
-        simulation_app.close()

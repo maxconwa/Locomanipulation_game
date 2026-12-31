@@ -53,10 +53,8 @@ import json
 import os
 import sys
 
-import importlib.util
-if importlib.util.find_spec("isaaclab_newton"):
-    raise SystemExit("not ported to Isaac Lab 3.x yet: run it under 2.3 (env_isaaclab)")
-from isaaclab.app import AppLauncher
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "skrl")))
+import launch  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", required=True)
@@ -80,12 +78,10 @@ parser.add_argument("--mirrored_legs", action="store_true",
                     help="The export's legs are the mean of the checkpoint's legs and their mirror image, each with a memory of its own: the"
                     " checkpoint's legs act that way here (symmetry.py), for net/legs and to move the robot.")
 parser.add_argument("--out", default=None)
-AppLauncher.add_app_launcher_args(parser)
-args, hydra_args = parser.parse_known_args()
+args, hydra_args = launch.start(parser, default_engine="physx")
 args.headless = True
 if args.controller == "golem_control":
     import pinocchio  # noqa: F401  before Isaac loads its own copy: with that one first, golem_control's calls find types missing
-app = AppLauncher(args).app
 
 import math  # noqa: E402
 
@@ -94,9 +90,8 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # noqa: E402
 
-from isaaclab.utils.math import quat_from_euler_xyz, quat_mul  # noqa: E402
+from locomanipulation_game.lab.math import quat_from_euler_xyz, quat_mul  # noqa: E402
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
-from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.assets.h1_2 import CL_ASSETS_DIR  # noqa: E402
@@ -119,7 +114,7 @@ torch.backends.cuda.matmul.allow_tf32 = False
 torch.backends.cudnn.allow_tf32 = False
 
 
-@hydra_task_config(args.task, "skrl_mappo_cfg_entry_point")
+@launch.task_config(args.task, "skrl_mappo_cfg_entry_point", args)
 def main(env_cfg, agent_cfg: dict):
     cfg = load_deploy_cfg(args.export, args.config)
     names = cfg["joint_names"]

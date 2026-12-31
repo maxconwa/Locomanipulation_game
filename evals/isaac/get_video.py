@@ -46,19 +46,15 @@ parser.add_argument("--squat_offset", type=float, default=-0.3,
                     help="Legs and arms: the pelvis drop (m, as a negative offset) the closing squat goal needs at"
                          " least; 0 = no squat goal.")
 parser.add_argument("--program", help="A MuJoCo video's program (.program.json) to run exactly.")
-import importlib.util
-if importlib.util.find_spec("isaaclab_newton"):
-    raise SystemExit("not ported to Isaac Lab 3.x yet: run it under 2.3 (env_isaaclab)")
-from isaaclab.app import AppLauncher  # noqa: E402
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "skrl")))
+import launch  # noqa: E402
 
-AppLauncher.add_app_launcher_args(parser)
-args_cli, hydra_args = parser.parse_known_args()
+args_cli, hydra_args = launch.start(parser, default_engine="physx")
 if not (args_cli.legs or args_cli.arms):
     parser.error("--legs and/or --arms")
 if args_cli.program and not (args_cli.legs and args_cli.arms):
     parser.error("--program needs --legs and --arms")
-args_cli.headless, args_cli.enable_cameras = True, True
-simulation_app = AppLauncher(args_cli).app
+args_cli.headless = True
 
 import cv2  # noqa: E402
 import gymnasium as gym  # noqa: E402
@@ -68,7 +64,6 @@ import torch  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # noqa: E402
 
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
-from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
 from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
@@ -109,7 +104,7 @@ def hoist_params(params: dict) -> dict:
     return params
 
 
-@hydra_task_config(task, "skrl_mappo_cfg_entry_point")
+@launch.task_config(task, "skrl_mappo_cfg_entry_point", args_cli)
 def main(env_cfg, agent_cfg: dict):
     env_cfg.scene.num_envs = 1
     env_cfg.sim.device = args_cli.device
@@ -290,4 +285,3 @@ def main(env_cfg, agent_cfg: dict):
 
 if __name__ == "__main__":
     main()
-    simulation_app.close()

@@ -1,11 +1,12 @@
-"""An asset's or a sensor's state as Isaac Lab 2.3 gives it: torch tensors, quaternions w, x, y, z.
+"""Read-only view over an Isaac Lab 3.1+ asset's or sensor's state: unwrapped torch tensors, quaternions w, x, y, z,
+and normal-only contact forces.
 
-    d = data(env.scene["robot"])      # 2.3: the asset's own data; 3.x: a view of it
-    d.root_quat_w, d.net_forces_w     # the same meaning under both
+    d = data(env.scene["robot"])
+    d.root_quat_w, d.net_forces_w
 
-Written back through `pose_to_sim`: a pose holds a quaternion, 3.x's own functions want it x, y, z, w."""
+Written back through `pose_to_sim`, which converts w, x, y, z -> x, y, z, w for Isaac Lab 3.1+."""
 
-# The same name with another meaning: 2.3's contact forces are the normal forces alone, 3.x's include friction.
+# Contact forces: expose normal-only forces (net_forces_w in 3.1+ includes friction).
 RENAMED = {"net_forces_w": "net_normal_forces_w", "net_forces_w_history": "net_normal_forces_w_history",
            "force_matrix_w": "normal_force_matrix_w", "force_matrix_w_history": "normal_force_matrix_w_history"}
 WXYZ, XYZW = [3, 0, 1, 2], [1, 2, 3, 0]
@@ -25,15 +26,14 @@ def _pose_columns(n, order):
     return [0, 1, 2, *(3 + i for i in order), *range(7, n)]
 
 
-# 2.3 stores these when the asset is made; 3.x copies the simulator's values of the moment somebody first asks, which the startup events
-# may have changed by then
+# Isaac Lab 3.1+ copies these from the simulator on first read, after startup events may have mutated them
 COPIED_LATE = {"default_mass", "default_inertia", "default_joint_friction_coeff", "default_joint_viscous_friction_coeff",
                "default_joint_pos_limits"}
 
 
 def nominal_gains(asset):
-    """{"stiffness", "damping"}: (N, joints), the motors' configured gains, before any randomization: 2.3's default_joint_stiffness and
-    default_joint_damping. 3.x's own hold the SIMULATOR's drive gains, 0 for every motor model that computes its torque itself."""
+    """{"stiffness", "damping"}: (N, joints), the motors' configured gains before randomization. Isaac Lab 3.1+'s
+    default_joint_stiffness/damping hold the simulator's drive gains, which are 0 for explicit motor models."""
     if not hasattr(asset, "_nominal_gains"):
         from isaaclab.actuators import resolve_joint_parameter
 
@@ -48,7 +48,7 @@ def nominal_gains(asset):
 
 
 class View:
-    """Read-only. A name of 2.3's that 3.x hasn't, or has with another meaning, raises AttributeError: nothing is guessed."""
+    """Read-only view over an Isaac Lab 3.1+ ArticulationData or SensorData."""
 
     def __init__(self, source, asset=None):
         object.__setattr__(self, "_source", source)
@@ -59,7 +59,7 @@ class View:
 
     def __getattr__(self, name):
         if name in COPIED_LATE:
-            raise AttributeError(f"{name}: 3.x copies it at the first read, after the startup events; keep a copy of your own")
+            raise AttributeError(f"{name}: Isaac Lab 3.1+ copies it at first read, after startup events; keep a copy of your own")
         if name.startswith(("root_link_vel", "root_link_lin_vel", "root_link_state")):
             raise AttributeError(f"{name}: PhysX 3.1 gives the centre of mass's velocity here; take the root's own from body_link_lin_vel_w")
         if name in ("default_joint_stiffness", "default_joint_damping"):
@@ -81,19 +81,11 @@ class View:
         return x
 
 
-def is_new(source) -> bool:
-    """3.x's data holds its arrays in a wrapper with .torch; 2.3's are torch tensors. Asked of the class that holds them."""
-    return any(c.__module__.startswith(("isaaclab.assets", "isaaclab.sensors")) and "Base" in c.__name__ for c in type(source).__mro__)
-
-
 def data(asset):
-    """asset.data (2.3) or a View of it (3.x)."""
-    d = asset.data
-    return View(d, asset) if is_new(d) else d
+    """Read-only w,x,y,z torch View of asset.data."""
+    return View(asset.data, asset)
 
 
 def pose_to_sim(asset, pose, env_ids=None):
     """asset.write_root_pose_to_sim with pose[:, 3:7] w, x, y, z."""
-    if is_new(asset.data):
-        pose = pose[..., _pose_columns(7, XYZW)]
-    asset.write_root_pose_to_sim(pose, env_ids=env_ids)
+    asset.write_root_pose_to_sim(pose[..., _pose_columns(7, XYZW)], env_ids=env_ids)

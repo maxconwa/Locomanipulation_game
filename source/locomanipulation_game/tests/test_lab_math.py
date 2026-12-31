@@ -1,4 +1,4 @@
-"""lab/math.py against the Isaac Lab installed here: 2.3's own functions to the last bit, 3.x's with the quaternions turned round.
+"""lab/math.py against Isaac Lab 3.1+ (quaternions turned w,x,y,z <-> x,y,z,w).
 Runs without a simulator: python -m pytest source/locomanipulation_game/tests/test_lab_math.py, ISAACLAB_PATH names the checkout."""
 import ast
 import importlib.util
@@ -11,7 +11,7 @@ import torch
 HERE = Path(__file__).resolve().parents[1] / "locomanipulation_game/lab/math.py"
 LAB = Path(os.environ.get("ISAACLAB_PATH", Path.home() / "IsaacLab"))
 THEIRS = LAB / "source/isaaclab/isaaclab/utils/math.py"
-NEW = (LAB / "source/isaaclab_newton").is_dir()  # 3.x
+IS_3X = (LAB / "source/isaaclab_newton").is_dir()
 NAMES = ("combine_frame_transforms compute_pose_error euler_xyz_from_quat matrix_from_quat quat_apply quat_apply_inverse quat_error_magnitude "
          "quat_from_euler_xyz quat_inv quat_mul quat_unique subtract_frame_transforms wrap_to_pi yaw_quat").split()
 
@@ -31,7 +31,7 @@ def turned(x):  # w, x, y, z -> x, y, z, w
     return x[..., [1, 2, 3, 0]]
 
 
-@pytest.mark.skipif(not THEIRS.is_file(), reason=f"no Isaac Lab at {LAB}")
+@pytest.mark.skipif(not (THEIRS.is_file() and IS_3X), reason=f"no Isaac Lab 3.1+ at {LAB}")
 @pytest.mark.parametrize("name", NAMES)
 def test_same_as_isaac_lab(name):
     f, g = getattr(ours, name), getattr(load("theirs", THEIRS), name)
@@ -50,14 +50,11 @@ def test_same_as_isaac_lab(name):
         else:
             raise AssertionError(f"{name}: what is {p}?")
         args.append(x)
-        theirs.append(turned(x) if NEW and x.shape[-1] == 4 else x)
+        theirs.append(turned(x) if x.shape[-1] == 4 else x)
     a, b = f(*args), g(*theirs)
     a, b = (x if isinstance(x, tuple) else (x,) for x in (a, b))
     assert len(a) == len(b)
     for x, y in zip(a, b):
-        if NEW and x.shape[-1:] == (4,):
+        if x.shape[-1:] == (4,):
             x = turned(x)
-        if NEW:
-            assert torch.allclose(x, y, atol=2e-5), name
-        else:
-            assert torch.equal(x, y), name
+        assert torch.allclose(x, y, atol=2e-5), name

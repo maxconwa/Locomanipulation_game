@@ -2,10 +2,7 @@
 isaaclab_tasks, the legs' gait terms (legs_rewards.py), then the task's own."""
 
 from isaaclab.envs.mdp import *  # noqa: F401, F403
-try:
-    from isaaclab_tasks.manager_based.locomotion.velocity.mdp import *  # noqa: F401, F403
-except ModuleNotFoundError:  # Isaac Lab 3.x
-    from isaaclab_tasks.core.velocity.mdp import *  # noqa: F401, F403
+from isaaclab_tasks.core.velocity.mdp import *  # noqa: F401, F403
 
 from .legs_rewards import *  # noqa: F401, F403
 from .actions import *  # noqa: F401, F403

@@ -1,20 +1,12 @@
-"""Starting a script in both versions. 2.3: Isaac Sim's app and Hydra as ever. 3.x: no app; --engine picks PhysX, MJWarp or Steel."""
+"""Starting an Isaac Lab 3.1+ script: --engine picks PhysX, MJWarp, or Steel."""
 import importlib.metadata
 import sys
 
 ENGINES = ("physx", "mjwarp", "steel")  # lab/engines.py has their settings
 
 
-def is_3x() -> bool:
-    try:  # 3.x's configs know physics presets
-        import isaaclab_newton  # noqa: F401
-        return True
-    except ImportError:
-        return False
-
-
 def engine_of(argv) -> str | None:
-    """--engine's value in a command line, before the parser knows the argument (None: not given, 2.3)."""
+    """--engine's value in a command line, before the parser knows the argument."""
     for i, a in enumerate(argv):
         if a == "--engine" and i + 1 < len(argv):
             return argv[i + 1]
@@ -23,36 +15,28 @@ def engine_of(argv) -> str | None:
     return None
 
 
-def start(parser):
-    """The arguments, what is left for Hydra, and the app (None under 3.x)."""
-    if not is_3x():
-        from isaaclab.app import AppLauncher
-
-        AppLauncher.add_app_launcher_args(parser)
-        args, rest = parser.parse_known_args()
-        sys.argv = [sys.argv[0]] + rest
-        return args, rest, AppLauncher(args).app
-    parser.add_argument("--engine", choices=ENGINES, required=True, help="The physics engine (Isaac Lab 3.x).")
-    parser.add_argument("--headless", action="store_true", help="Always, under 3.x.")
+def start(parser, default_engine: str | None = None):
+    """Parse CLI args for Isaac Lab 3.1+, leaving Hydra overrides in sys.argv. Returns (args, rest)."""
+    parser.add_argument(
+        "--engine", choices=ENGINES, required=default_engine is None, default=default_engine,
+        help="The physics engine (Isaac Lab 3.1+).",
+    )
+    parser.add_argument("--headless", action="store_true", help="Headless mode.")
     parser.add_argument("--device", default="cuda:0")
     args, rest = parser.parse_known_args()
     sys.argv = [sys.argv[0]] + rest
-    return args, rest, None
+    return args, rest
 
 
 def use(env_cfg, engine: str):
-    """3.x: this engine, with its block of settings (lab/engines.py)."""
+    """Apply this engine's block of settings (lab/engines.py)."""
     from locomanipulation_game.lab.engines import physics
 
     env_cfg.engine, env_cfg.sim.physics = engine, physics(engine)
 
 
 def task_config(task: str, agent_entry: str, args):
-    """Decorator: main(env_cfg, agent_cfg) with the Hydra overrides applied."""
-    if not is_3x():
-        from isaaclab_tasks.utils.hydra import hydra_task_config
-
-        return hydra_task_config(task, agent_entry)
+    """Decorator: main(env_cfg, agent_cfg) with Hydra overrides and --engine applied."""
     from isaaclab_tasks.utils.hydra import resolve_task_config
 
     def wrap(main):

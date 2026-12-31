@@ -14,7 +14,7 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--task", default=None, help="Default: the task the run was trained on (<run>/params/task.txt).")
 parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--num_envs", type=int, default=16)
-args_cli, hydra_args, simulation_app = start(parser)
+args_cli, hydra_args = start(parser)
 
 import gymnasium as gym  # noqa: E402
 import torch  # noqa: E402
@@ -40,7 +40,7 @@ def main(env_cfg, agent_cfg: dict):
     runner.agent.enable_training_mode(False, apply_to_models=True)
     obs, _ = env.reset()
     states = env.state()
-    while simulation_app is None or simulation_app.is_running():  # 3.x has no app: until Ctrl-C
+    while True:
         with torch.inference_mode():
             outputs = runner.agent.act(obs, states, timestep=0, timesteps=0)
             actions = {a: outputs[-1][a].get("mean_actions", outputs[0][a]) for a in env.possible_agents}
@@ -53,5 +53,3 @@ def main(env_cfg, agent_cfg: dict):
 
 if __name__ == "__main__":
     main()
-    if simulation_app is not None:
-        simulation_app.close()

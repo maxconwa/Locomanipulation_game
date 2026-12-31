@@ -1,4 +1,4 @@
-"""lab/view.py on stand-ins for both versions' data classes, without a simulator."""
+"""lab/view.py on stand-ins for Isaac Lab 3.1+ data classes, without a simulator."""
 import importlib.util
 from pathlib import Path
 
@@ -71,17 +71,6 @@ def test_a_written_pose_comes_back():
     pose = V.data(a).root_link_pose_w
     V.pose_to_sim(a, pose)
     assert torch.equal(a.written, New.root_link_pose_w.torch)
-
-
-def test_2_3_passes_through():
-    class Old:
-        __module__ = "isaaclab.assets.articulation.articulation_data"
-        root_quat_w = Q
-    a = Asset(Old())
-    assert V.data(a) is a.data
-    pose = torch.rand(1, 7)
-    V.pose_to_sim(a, pose)
-    assert a.written is pose
 
 
 def test_nominal_gains_are_the_motors_own_not_the_simulators(monkeypatch):

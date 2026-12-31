@@ -24,7 +24,7 @@ parser.add_argument("--max_iterations", type=int, default=None, help="Policy upd
 parser.add_argument("--name", default="mappo_torch", help="Run directory suffix: <FAMILY>-<YYYY-MM-DD>_<HHMM>_<name>.")
 parser.add_argument("--family", default="PPO", choices=["PPO", "WM"],
                     help="The policy's family, the run directory's prefix (Max, 2026-12-19): PPO, or WM (world model).")
-args_cli, hydra_args, simulation_app = start(parser)
+args_cli, hydra_args = start(parser)
 
 import math  # noqa: E402
 import os  # noqa: E402
@@ -217,5 +217,3 @@ def main(env_cfg, agent_cfg: dict):
 
 if __name__ == "__main__":
     main()
-    if simulation_app is not None:
-        simulation_app.close()

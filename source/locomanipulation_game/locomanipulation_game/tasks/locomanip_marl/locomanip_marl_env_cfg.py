@@ -936,7 +936,7 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     load (LocoManipMarlEnv._set_measured_joint_limits); False: the USD's. The target clip and the e-stop follow the
     measured stops either way (golem_safety.py)."""
     engine: str = "physx"
-    """The physics engine, for the record and lab/engines.py's block: scripts/skrl/launch.py writes it from --engine. 2.3: always PhysX."""
+    """The physics engine, for the record and lab/engines.py's block: scripts/skrl/launch.py writes it from --engine."""
     one_friction: bool = True
     """Each shape, so each foot, has one friction, static = dynamic: its draw from events.physics_material's static range; False: PhysX also takes
     the dynamic draw, as until 2026-12-27 (MJWarp and Steel hold the static one alone either way)."""
@@ -1017,8 +1017,7 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     def sync_physics_rate(self):
         """The sensor periods and render interval for sim.dt and decimation."""
         self.sim.render_interval = self.decimation
-        if motors.NEW:  # Isaac Lab 3.x: our own motor models run, not Newton's (it has none like the hip rolls' drive)
-            self.sim.use_newton_actuators = False
+        self.sim.use_newton_actuators = False  # our own motor models run, not Newton's (it has none like the hip rolls' drive)
         # contacts every physics step (the gait-phase terms read them), the IMU too: 0.0, as a period of sim.dt skips
         # every second step for long stretches of an episode (Isaac Lab adds up the time in float32)
         self.scene.contact_forces.update_period = 0.0

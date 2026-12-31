@@ -1,7 +1,7 @@
 """Isaac checks of the paper task's startup draws and resets (LocoManip-Marl-Paper-v0, a few envs): PASS/FAIL per check,
 exit 1 on any FAIL.
 
-    python -m evals.isaac.check_reset_state [--num_envs 4] [--device cuda:0] [--no_fabric (2.3)] [--engine physx|mjwarp|steel (3.x)]
+    python -m evals.isaac.check_reset_state [--num_envs 4] [--device cuda:0] --engine physx|mjwarp|steel
 
 1 payload: the arm links' mass scale (fixed here at x1.2) and then the hand payload: each wrist_yaw_link's mass as
   PhysX holds it is default x 1.2 + env.hand_payload, the drawn payload.
@@ -23,9 +23,8 @@ import launch  # noqa: E402
 
 p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 p.add_argument("--num_envs", type=int, default=4)
-p.add_argument("--no_fabric", action="store_true", help="cfg.sim.use_fabric False")
 sys.argv.append("--headless")
-args, _, app = launch.start(p)
+args, _ = launch.start(p)
 
 import gymnasium as gym  # noqa: E402
 import torch  # noqa: E402
@@ -46,10 +45,7 @@ cfg.scene.num_envs = args.num_envs
 cfg.events.arm_link_mass.params["mass_distribution_params"] = (SCALE, SCALE)
 cfg.events.prepose.params["prob"] = 1.0  # every reset a pre-pose one: the rope carrying (hung, partial) or not
 cfg.events.prepose.params["hung_prob"] = 1.0
-if launch.is_3x():
-    launch.use(cfg, args.engine)
-else:
-    cfg.sim.use_fabric = not args.no_fabric
+launch.use(cfg, args.engine)
 cfg.commands.arm_targets.pool_size = 64  # the goals aren't compared, and the full pool takes minutes
 cfg.log_dir = None
 cfg.sync_derived()
