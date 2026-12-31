@@ -180,7 +180,7 @@ PREPOSE_JOINT_RANGES = {
 # Supersedes the invalid 2026-12-15 mode-0 brake wrist coast-downs.
 # the motors' gain and strength draws (mdp.randomize_actuator_scales); the real ankles are softer than the model's
 # through their parallel linkage, so their gains are drawn wider and lower
-ACTUATOR_SCALES = {"joint_gain_ranges": {".*_ankle_.*_joint": (0.5, 1.2)}, "gain_range": (0.8, 1.2), "strength_range": (0.85, 1.15)}
+ACTUATOR_SCALES = {"joint_gain_ranges": {".*_ankle_.*_joint": (0.7, 1.2)}, "gain_range": (0.8, 1.2), "strength_range": (0.85, 1.15)}
 # each agent's task terms (its own reward manager's), which the other agent gets its lambda of
 LEG_TRACKING_TERMS = ["track_lin_vel_xy", "track_ang_vel_z"]
 ARM_TRACKING_TERMS = [f"{side}_ee_{kind}" for side in ("left", "right") for kind in (
@@ -645,8 +645,8 @@ class MarlEventCfg:
     # friction and torso mass, drawn once per env at startup (PhysX writes them through the CPU: too slow per reset)
     physics_material = EventTerm(func=mdp.randomize_rigid_body_material, mode="startup", params={
         "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
-        "static_friction_range": (0.1, 1.25),
-        "dynamic_friction_range": (0.1, 1.25),
+        "static_friction_range": (0.35, 1.25),
+        "dynamic_friction_range": (0.35, 1.25),
         "restitution_range": (0.0, 0.0),
         "num_buckets": 64,
         "make_consistent": True,  # dynamic <= static
@@ -952,12 +952,12 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     hip_roll_drive: HipRollDriveCfg = HipRollDriveCfg(
         enabled=True,
         rotor_inertia_range=(0.07, 0.14),
-        stiffness_range=(1200.0, 2600.0),
+        stiffness_range=(1500.0, 2500.0),
         damping_range=(5.0, 20.0),
         warm_start_rigid=True,
     )
     """The hip rolls' series elasticity (hip_roll_drive.py, GOLEM sim's drive): the PD on a rotor sprung to the link,
-    the encoders reading the rotor, each env's rotor inertia J ~ U(0.07, 0.14) kg m^2, spring k ~ U(1200, 2600) N m/rad,
+    the encoders reading the rotor, each env's rotor inertia J ~ U(0.07, 0.14) kg m^2, spring k ~ U(1500, 2500) N m/rad,
     damper c ~ U(5, 20) N m s/rad or, in 20% of the envs, a rigid joint drawn at startup. Off from the command line with
     env.hip_roll_drive.enabled=false."""
     joint_coulomb_nm: dict[str, float] = JOINT_COULOMB_NM

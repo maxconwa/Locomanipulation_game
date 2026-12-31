@@ -1,10 +1,9 @@
 """The H1-2's joint encoders as /lowstate's motor_state reports them, the joint observations every task's actors read.
 
 Velocity noise: a Gaussian whose std grows with the joint's speed, floor + per-speed x |dq|, both per joint group
-(JOINT_VEL_NOISE_FLOOR, JOINT_VEL_NOISE_PER_SPEED), the floor above the still robot's. The per-speed slope is about
-ten times the walking robot's on the hips and knees (after the drivers' velocity low-pass, which training applies
-before this noise) and twice the ankles': with the measured slopes a policy leaned on the lagged hip-roll velocity
-for damping, which rings on the robot; the extra noise discourages that.
+(JOINT_VEL_NOISE_FLOOR, JOINT_VEL_NOISE_PER_SPEED), the floor above the still robot's. Hip rolls keep an elevated
+per-speed slope so the policy does not lean on lagged hip-roll velocity for damping; ankles keep the walking robot's
+measured slope; other joints (knees, hip pitch/yaw, torso, arms) use a lower default slope.
 
 Position noise: uniform, the walking robot's worst (JOINT_POS_NOISE).
 
@@ -33,13 +32,14 @@ except ImportError:  # loaded by path outside Isaac Lab (the MuJoCo evals): the 
 JOINT_VEL_NOISE_FLOOR = {r".*_ankle_.*_joint": 0.02, r".*_(shoulder|elbow|wrist)_.*_joint": 0.015}
 JOINT_VEL_NOISE_FLOOR_DEFAULT = 0.002
 # rad/s of velocity noise std per rad/s of the joint's speed, per joint group (first matching pattern; the default
-# otherwise). Empty: the default on every joint (the module docstring says why it is that large)
-JOINT_VEL_NOISE_PER_SPEED: dict[str, float] = {}
-JOINT_VEL_NOISE_PER_SPEED_DEFAULT = 0.6
+# otherwise). Hip rolls stay elevated so the policy doesn't lean on lagged hip-roll velocity for damping; ankles keep
+# the walking robot's measured slope; other joints (including arms) stay clean.
+JOINT_VEL_NOISE_PER_SPEED: dict[str, float] = {r".*_hip_roll_joint": 0.4, r".*_ankle_.*_joint": 0.3}
+JOINT_VEL_NOISE_PER_SPEED_DEFAULT = 0.1
 # rad: the position noise, uniform +- (the walking robot's worst 0.0025)
 JOINT_POS_NOISE = 0.003
 # rad: each leg joint's encoder offset, uniform +- per reset (first matching pattern); joints not named draw none
-ENCODER_OFFSET_RAD = {r".*_ankle_pitch_joint": 0.04, r".*_(hip_.*|knee|ankle_roll)_joint": 0.02}
+ENCODER_OFFSET_RAD = {r".*_ankle_pitch_joint": 0.025, r".*_(hip_.*|knee|ankle_roll)_joint": 0.02}
 
 
 def per_joint(names: list[str], table: dict[str, float], default: float) -> list[float]:
