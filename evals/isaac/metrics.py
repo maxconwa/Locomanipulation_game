@@ -492,7 +492,107 @@ class GantryStressTracker:
 
 
 # ---------------------------------------------------------------------------
-# 4. Markdown report formatting
+# 4. Escalating random-direction push recovery test (10 N steps, 95% survival)
+# ---------------------------------------------------------------------------
+
+class PushLevelTracker:
+    """Tracks survival, GOLEM e-stops, peak tilt, max displacement, and directional survival for one force level."""
+
+    def __init__(
+        self,
+        num_envs: int,
+        force_n: float,
+        rel_angles_rad: np.ndarray,    # (N,) push direction relative to robot heading at push onset [-pi, pi]
+        start_xy: np.ndarray,          # (N, 2) pelvis xy at push onset
+    ):
+        self.n = num_envs
+        self.force_n = float(force_n)
+        self.rel_angles = np.arctan2(np.sin(rel_angles_rad), np.cos(rel_angles_rad))
+        self._start_xy = np.asarray(start_xy, dtype=np.float64).copy()
+
+        self._fell = np.zeros(num_envs, dtype=bool)
+        self._estop = np.zeros(num_envs, dtype=bool)
+        self._max_tilt_deg = np.zeros(num_envs, dtype=np.float64)
+        self._max_disp_m = np.zeros(num_envs, dtype=np.float64)
+
+    def step(
+        self,
+        pelvis_xy: np.ndarray,       # (N, 2)
+        roll_rad: np.ndarray,        # (N,)
+        pitch_rad: np.ndarray,       # (N,)
+        fell: np.ndarray,            # (N,) bool
+        estop: np.ndarray,           # (N,) bool
+    ) -> None:
+        pelvis_xy = np.asarray(pelvis_xy, dtype=np.float64)
+        roll_rad = np.asarray(roll_rad, dtype=np.float64)
+        pitch_rad = np.asarray(pitch_rad, dtype=np.float64)
+        fell = np.asarray(fell, dtype=bool)
+        estop = np.asarray(estop, dtype=bool)
+
+        alive_before = ~self._fell
+        self._fell |= fell
+        self._estop |= alive_before & estop
+
+        alive = ~self._fell
+        if np.any(alive):
+            tilt = np.degrees(np.hypot(roll_rad[alive], pitch_rad[alive]))
+            disp = np.linalg.norm(pelvis_xy[alive] - self._start_xy[alive], axis=1)
+            self._max_tilt_deg[alive] = np.maximum(self._max_tilt_deg[alive], tilt)
+            self._max_disp_m[alive] = np.maximum(self._max_disp_m[alive], disp)
+
+    def summary(self, min_survival: float = 0.95) -> dict:
+        survived = ~self._fell
+        survival_rate = float(survived.mean())
+        clean_survival_rate = float((survived & ~self._estop).mean())
+        a = self.rel_angles
+        quads = {
+            "forward": np.abs(a) < (math.pi / 4.0),
+            "left": (a >= math.pi / 4.0) & (a < 3.0 * math.pi / 4.0),
+            "right": (a <= -math.pi / 4.0) & (a > -3.0 * math.pi / 4.0),
+            "back": np.abs(a) >= (3.0 * math.pi / 4.0),
+        }
+        dir_survival = {k: (float(survived[m].mean()) if np.any(m) else float("nan")) for k, m in quads.items()}
+        valid_dirs = {k: v for k, v in dir_survival.items() if not math.isnan(v)}
+        weakest_dir = min(valid_dirs, key=valid_dirs.get) if valid_dirs else None
+        return {
+            "force_n": self.force_n,
+            "num_envs": self.n,
+            "passed": survival_rate >= min_survival,
+            "falls": int(self._fell.sum()),
+            "survival_rate": survival_rate,
+            "clean_survival_rate": clean_survival_rate,
+            "estop_rate": float(self._estop.mean()),
+            "peak_tilt_p95_deg": _safe_p95(self._max_tilt_deg[survived]),
+            "max_disp_p95_cm": _safe_p95(self._max_disp_m[survived] * 100.0),
+            "dir_survival": dir_survival,
+            "weakest_dir": weakest_dir,
+        }
+
+
+def summarize_push_sweep(
+    levels: list[dict],
+    *,
+    min_survival: float = 0.95,
+    force_step_n: float = 10.0,
+    push_s: float = 0.25,
+    mode: str = "standing",
+) -> dict:
+    """Summarize an ascending force sweep and find the max force surviving >= min_survival."""
+    passing = [lv["force_n"] for lv in levels if lv["survival_rate"] >= min_survival]
+    clean_passing = [lv["force_n"] for lv in levels if lv["clean_survival_rate"] >= min_survival]
+    return {
+        "mode": mode,
+        "min_survival": float(min_survival),
+        "force_step_n": float(force_step_n),
+        "push_s": float(push_s),
+        "max_survivable_force_n": max(passing) if passing else 0.0,
+        "max_clean_force_n": max(clean_passing) if clean_passing else 0.0,
+        "levels": levels,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. Markdown report formatting
 # ---------------------------------------------------------------------------
 
 def format_markdown(report: dict) -> str:
@@ -605,6 +705,30 @@ def format_markdown(report: dict) -> str:
                     f"{_fmt(cr['reached_15mm_01rad'], '.1%')} @15mm / "
                     f"pelvis err {_fmt(cr['crouch_height_err_mean_cm'], '.2f')} cm",
                 ]
+        lines.append("")
+
+    # Push recovery sweep
+    push = report.get("push_test")
+    if push:
+        pct = 100.0 * push.get("min_survival", 0.95)
+        lines += [
+            f"## 4. Random-Direction Push Recovery Test (`{push.get('mode', 'standing')}`, {push.get('push_s', 0.25):g} s pulse)",
+            "",
+            f"- **Max force with ≥ {pct:.0f}% survival:** **{push.get('max_survivable_force_n', 0.0):.0f} N** "
+            f"(no-estop ≥ {pct:.0f}%: **{push.get('max_clean_force_n', 0.0):.0f} N**, step `{push.get('force_step_n', 10.0):g} N`)",
+            "",
+            "| Force (N) | Status | Survival | Falls | E-Stop | Fwd / Back / Left / Right | Tilt p95 (°) | Disp p95 (cm) |",
+            "|---:|---|---:|---:|---:|---|---:|---:|",
+        ]
+        for lv in push.get("levels", []):
+            st = "PASS" if lv.get("passed") else "FAIL"
+            ds = lv.get("dir_survival") or {}
+            quad_str = " / ".join(_fmt(ds.get(k), ".0%") for k in ("forward", "back", "left", "right"))
+            lines.append(
+                f"| {lv['force_n']:.0f} | **{st}** | {100*lv['survival_rate']:.2f}% | "
+                f"{lv['falls']}/{lv['num_envs']} | {100*lv['estop_rate']:.2f}% | {quad_str} | "
+                f"{_fmt(lv.get('peak_tilt_p95_deg'), '.1f')} | {_fmt(lv.get('max_disp_p95_cm'), '.1f')} |"
+            )
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"

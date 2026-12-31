@@ -6,6 +6,7 @@ Runs any combination of:
   - legs_home     : lower-body velocity command-following error with arms held at home
   - arms_still    : upper-body EE error with legs standing still (or pinned for ArmsOnly)
   - walk_and_arms : simultaneously measures arm EE error with legs walking AND lower-body error with arms moving
+  - push          : escalating random-direction push test (10 N steps, 4098 envs, finds max force >= 95% survival)
 
 Usage:
     python -m evals.isaac.evaluate --checkpoint <run>/checkpoints/agent_<N>.pt [--video]
@@ -33,7 +34,7 @@ import launch  # noqa: E402
 from evals.isaac import gantry_stress as GS  # noqa: E402
 from evals.isaac import metrics as M  # noqa: E402
 
-ALL_SUITES = ("gantry", "legs_home", "arms_still", "walk_and_arms")
+ALL_SUITES = ("gantry", "legs_home", "arms_still", "walk_and_arms", "push")
 
 
 def _parse_reward_share(text: str | None) -> dict[str, float] | None:
@@ -281,7 +282,11 @@ def main() -> None:
     parser.add_argument("--only", default=",".join(ALL_SUITES), help=f"Comma list from: {', '.join(ALL_SUITES)}.")
     parser.add_argument("--video", action="store_true", help="Run the 4-phase PhysX video first into <out>/video.mp4.")
     parser.add_argument("--reward_share", type=_parse_reward_share, default=None, help="Pin lambdas: 'v' or 'legs/arms'.")
-    parser.add_argument("--num_envs", type=int, default=64, help="Parallel PhysX envs per quantitative suite.")
+    parser.add_argument("--num_envs", type=int, default=64, help="Parallel PhysX envs per tracking/gantry suite.")
+    parser.add_argument("--push_envs", type=int, default=4098, help="Parallel PhysX envs for the push sweep.")
+    parser.add_argument("--push_step_n", type=float, default=10.0, help="Force jump per level (N) in the push sweep.")
+    parser.add_argument("--push_survival", type=float, default=0.95, help="Survival threshold for max push force.")
+    parser.add_argument("--push_mode", choices=("standing", "walking"), default="standing")
     parser.add_argument("--segments", type=int, default=6, help="Velocity segments per env for legs_home.")
     parser.add_argument("--segment_s", type=float, default=5.0, help="Duration (s) per velocity segment in legs_home.")
     parser.add_argument("--goals", type=int, default=8, help="Arm goals per env for arms_still and walk_and_arms.")
@@ -323,7 +328,7 @@ def main() -> None:
     # Restrict requested suites to what the provided agents support
     applicable = []
     for s in wanted:
-        if s in ("gantry", "legs_home") and not LEGS:
+        if s in ("gantry", "legs_home", "push") and not LEGS:
             continue
         if s == "arms_still" and not ARMS:
             continue
@@ -353,8 +358,49 @@ def main() -> None:
         if rc != 0:
             raise SystemExit(f"[eval] video generation failed with exit code {rc}")
 
-    if not applicable:
-        print("[eval] no quantitative suites applicable for the selected checkpoint/flags.")
+    # Separate push sweep (runs in its own 4098-env PhysX process so tracking suites stay fast at --num_envs)
+    run_push = "push" in applicable
+    in_proc = [s for s in applicable if s != "push"]
+    push_result: dict | None = None
+    if run_push:
+        push_dir = out_dir / "push"
+        cmd = [
+            sys.executable, "-m", "evals.isaac.push_test", "--engine", "physx",
+            "--checkpoint", legs_ckpt,
+            "--num_envs", str(args_cli.push_envs),
+            "--force_step", str(args_cli.push_step_n),
+            "--min_survival", str(args_cli.push_survival),
+            "--mode", args_cli.push_mode,
+            "--seed", str(args_cli.seed),
+            "--out", str(push_dir),
+        ]
+        if ARMS:
+            cmd += ["--arms", "same" if arms_ckpt == legs_ckpt else arms_ckpt]
+        print(f"\n=== Push Recovery Sweep ({args_cli.push_envs} envs, +{args_cli.push_step_n:g} N) ===", flush=True)
+        rc = subprocess.call(cmd, cwd=ROOT)
+        if rc != 0:
+            raise SystemExit(f"[eval] push test failed with exit code {rc}")
+        push_result = json.loads((push_dir / "push_test.json").read_text()).get("push_test")
+
+    if not in_proc:
+        if push_result is not None:
+            from evals.isaac import env as E
+
+            report = {
+                "meta": {
+                    "task": E.coupled_task(main_ckpt) if (LEGS and ARMS) else (_recorded_task(main_ckpt) or "?"),
+                    "engine": args_cli.engine,
+                    "seed": args_cli.seed,
+                    "legs_checkpoint": legs_ckpt,
+                    "arms_checkpoint": arms_ckpt,
+                    "suites": applicable,
+                },
+                "push_test": push_result,
+            }
+            (out_dir / "report.json").write_text(json.dumps(report, indent=2))
+            (out_dir / "report.md").write_text(M.format_markdown(report))
+        else:
+            print("[eval] no quantitative suites applicable for the selected checkpoint/flags.")
         return
 
     import gymnasium as gym
@@ -413,17 +459,17 @@ def main() -> None:
             }
         }
 
-        if "gantry" in applicable:
+        if "gantry" in in_proc:
             print("\n=== [1/4] Gantry Release Stress Test ===", flush=True)
             report["gantry_stress"] = GS.run_gantry_stress(base, runner, has_arms=ARMS, seed=args_cli.seed)
 
-        if "legs_home" in applicable:
+        if "legs_home" in in_proc:
             print("\n=== [2/4] Lower-Body Command Following (Arms at Home) ===", flush=True)
             report["legs_arms_home"] = _run_legs_arms_home(
                 base, runner, num_segments=args_cli.segments, segment_s=args_cli.segment_s, seed=args_cli.seed + 1000
             )
 
-        if "arms_still" in applicable:
+        if "arms_still" in in_proc:
             print("\n=== [3/4] Arm Tracking (Legs Still) ===", flush=True)
             report["arms_legs_still"] = _run_arms_phase(
                 base,
@@ -436,7 +482,7 @@ def main() -> None:
                 seed=args_cli.seed + 2000,
             )
 
-        if "walk_and_arms" in applicable:
+        if "walk_and_arms" in in_proc:
             print("\n=== [4/4] Coupled Walking + Arms Moving ===", flush=True)
             report["walk_and_arms"] = _run_arms_phase(
                 base,
@@ -448,6 +494,9 @@ def main() -> None:
                 level=args_cli.level,
                 seed=args_cli.seed + 3000,
             )
+
+        if push_result is not None:
+            report["push_test"] = push_result
 
         (out_dir / "report.json").write_text(json.dumps(report, indent=2))
         md = M.format_markdown(report)

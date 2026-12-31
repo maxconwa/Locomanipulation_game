@@ -164,3 +164,42 @@ def test_gantry_scenario_specs_and_markdown_formatting():
     assert "Arms at Home" in md and "Arms Moving" in md
     assert "Legs Still" in md and "Legs Walking" in md
     assert "+0.020" in md and "+7.5" in md
+
+
+def test_push_level_tracker_and_sweep_95_threshold():
+    # 4098 envs distributed evenly across all directions
+    n = 4098
+    angles = np.linspace(-math.pi, math.pi, n, endpoint=False)
+    start_xy = np.zeros((n, 2))
+
+    # Level 1: 10 N -> 100% survival
+    t10 = M.PushLevelTracker(n, 10.0, angles, start_xy)
+    t10.step(np.full((n, 2), 0.05), np.radians(np.full(n, 1.0)), np.radians(np.full(n, 2.0)),
+             fell=np.zeros(n, bool), estop=np.zeros(n, bool))
+    s10 = t10.summary(min_survival=0.95)
+    assert s10["passed"] is True and s10["survival_rate"] == pytest.approx(1.0)
+
+    # Level 2: 20 N -> 96% survival (160 falls, all backward) -> still passes >= 95%
+    t20 = M.PushLevelTracker(n, 20.0, angles, start_xy)
+    back_idx = np.flatnonzero(np.abs(angles) >= 3.0 * math.pi / 4.0)
+    fell20 = np.zeros(n, bool)
+    fell20[back_idx[:160]] = True
+    t20.step(np.full((n, 2), 0.12), np.radians(np.full(n, 2.0)), np.radians(np.full(n, 4.0)),
+             fell=fell20, estop=np.zeros(n, bool))
+    s20 = t20.summary(min_survival=0.95)
+    assert s20["passed"] is True and s20["weakest_dir"] == "back"
+
+    # Level 3: 30 N -> 90% survival (410 falls) -> fails < 95%
+    t30 = M.PushLevelTracker(n, 30.0, angles, start_xy)
+    fell30 = np.zeros(n, bool)
+    fell30[:410] = True
+    t30.step(np.full((n, 2), 0.20), np.radians(np.full(n, 3.0)), np.radians(np.full(n, 6.0)),
+             fell=fell30, estop=np.zeros(n, bool))
+    s30 = t30.summary(min_survival=0.95)
+    assert s30["passed"] is False
+
+    sweep = M.summarize_push_sweep([s10, s20, s30], min_survival=0.95, force_step_n=10.0, push_s=0.25)
+    assert sweep["max_survivable_force_n"] == 20.0
+    md = M.format_markdown({"meta": {"task": "LocoManip-Marl-Paper-v0"}, "push_test": sweep})
+    assert "Max force with ≥ 95% survival:** **20 N**" in md
+    assert "| 30 | **FAIL**" in md
