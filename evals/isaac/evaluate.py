@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -342,8 +343,12 @@ def main() -> None:
     )
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    t_total_start = time.perf_counter()
+    timings_s: dict[str, float] = {}
+
     # 0. Optional video first (runs as a clean subprocess so rendering & 1-env viewer stay isolated)
     if args_cli.video:
+        t0 = time.perf_counter()
         cmd = [sys.executable, "-m", "evals.isaac.get_video", "--engine", "physx", "--seed", str(args_cli.seed),
                "--out", str(out_dir / "video.mp4")]
         if LEGS:
@@ -357,12 +362,14 @@ def main() -> None:
         rc = subprocess.call(cmd, cwd=ROOT)
         if rc != 0:
             raise SystemExit(f"[eval] video generation failed with exit code {rc}")
+        timings_s["video"] = round(time.perf_counter() - t0, 2)
 
     # Separate push sweep (runs in its own 4098-env PhysX process so tracking suites stay fast at --num_envs)
     run_push = "push" in applicable
     in_proc = [s for s in applicable if s != "push"]
     push_result: dict | None = None
     if run_push:
+        t0 = time.perf_counter()
         push_dir = out_dir / "push"
         cmd = [
             sys.executable, "-m", "evals.isaac.push_test", "--engine", "physx",
@@ -381,11 +388,13 @@ def main() -> None:
         if rc != 0:
             raise SystemExit(f"[eval] push test failed with exit code {rc}")
         push_result = json.loads((push_dir / "push_test.json").read_text()).get("push_test")
+        timings_s["push"] = round(time.perf_counter() - t0, 2)
 
     if not in_proc:
         if push_result is not None:
             from evals.isaac import env as E
 
+            timings_s["total"] = round(time.perf_counter() - t_total_start, 2)
             report = {
                 "meta": {
                     "task": E.coupled_task(main_ckpt) if (LEGS and ARMS) else (_recorded_task(main_ckpt) or "?"),
@@ -394,6 +403,7 @@ def main() -> None:
                     "legs_checkpoint": legs_ckpt,
                     "arms_checkpoint": arms_ckpt,
                     "suites": applicable,
+                    "wall_clock_s": timings_s,
                 },
                 "push_test": push_result,
             }
@@ -461,16 +471,21 @@ def main() -> None:
 
         if "gantry" in in_proc:
             print("\n=== [1/4] Gantry Release Stress Test ===", flush=True)
+            t0 = time.perf_counter()
             report["gantry_stress"] = GS.run_gantry_stress(base, runner, has_arms=ARMS, seed=args_cli.seed)
+            timings_s["gantry"] = round(time.perf_counter() - t0, 2)
 
         if "legs_home" in in_proc:
             print("\n=== [2/4] Lower-Body Command Following (Arms at Home) ===", flush=True)
+            t0 = time.perf_counter()
             report["legs_arms_home"] = _run_legs_arms_home(
                 base, runner, num_segments=args_cli.segments, segment_s=args_cli.segment_s, seed=args_cli.seed + 1000
             )
+            timings_s["legs_home"] = round(time.perf_counter() - t0, 2)
 
         if "arms_still" in in_proc:
             print("\n=== [3/4] Arm Tracking (Legs Still) ===", flush=True)
+            t0 = time.perf_counter()
             report["arms_legs_still"] = _run_arms_phase(
                 base,
                 runner,
@@ -481,9 +496,11 @@ def main() -> None:
                 level=args_cli.level,
                 seed=args_cli.seed + 2000,
             )
+            timings_s["arms_still"] = round(time.perf_counter() - t0, 2)
 
         if "walk_and_arms" in in_proc:
             print("\n=== [4/4] Coupled Walking + Arms Moving ===", flush=True)
+            t0 = time.perf_counter()
             report["walk_and_arms"] = _run_arms_phase(
                 base,
                 runner,
@@ -494,15 +511,18 @@ def main() -> None:
                 level=args_cli.level,
                 seed=args_cli.seed + 3000,
             )
+            timings_s["walk_and_arms"] = round(time.perf_counter() - t0, 2)
 
         if push_result is not None:
             report["push_test"] = push_result
 
+        timings_s["total"] = round(time.perf_counter() - t_total_start, 2)
+        report["meta"]["wall_clock_s"] = timings_s
         (out_dir / "report.json").write_text(json.dumps(report, indent=2))
         md = M.format_markdown(report)
         (out_dir / "report.md").write_text(md)
         print("\n" + md)
-        print(f"[eval] saved {out_dir / 'report.json'} and {out_dir / 'report.md'}")
+        print(f"[eval] total wall-clock time: {timings_s['total']:.1f} s | saved {out_dir / 'report.json'} and {out_dir / 'report.md'}")
         env.close()
 
     _run()

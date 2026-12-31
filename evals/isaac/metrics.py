@@ -609,6 +609,12 @@ def format_markdown(report: dict) -> str:
         lines.append(f"- **Arms checkpoint:** `{meta['arms_checkpoint']}`")
     if meta.get("reward_share") is not None:
         lines.append(f"- **Reward share:** `{meta['reward_share']}`")
+    wc = meta.get("wall_clock_s")
+    if isinstance(wc, dict) and wc:
+        parts = [f"{k}: {v:.1f} s" for k, v in wc.items() if k != "total"]
+        tot = wc.get("total")
+        tot_s = f"**{tot:.1f} s** " if tot is not None else ""
+        lines.append(f"- **Wall-clock time:** {tot_s}" + (f"({', '.join(parts)})" if parts else ""))
     lines.append("")
 
     # Gantry release stress test
