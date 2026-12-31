@@ -232,6 +232,8 @@ def main() -> None:
     parser.add_argument("--recover_s", type=float, default=3.0, help="Recovery observation window after push (s).")
     parser.add_argument("--body", default="pelvis", help="Link to push (default: pelvis).")
     parser.add_argument("--mode", choices=("standing", "walking"), default="standing")
+    parser.add_argument("--golem_margin", type=float, default=0.95, help="Fraction of GOLEM vel/torque e-stop (default: 0.95).")
+    parser.add_argument("--with_dr", action="store_true", help="Keep training payload/mass/gain DR during push test.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--out", default=None, help="Output directory (default: logs/evals/<run>/physx/push_<step>).")
 
@@ -273,6 +275,7 @@ def main() -> None:
         env_cfg.sim.device = args_cli.device
         env_cfg.seed = args_cli.seed
         evaluation_cfgs(env_cfg, agent_cfg, checkpoint, run_dir)
+        E.configure_eval_env(env_cfg, golem_margin=args_cli.golem_margin, with_dr=args_cli.with_dr, pool_size=64)
         if has_arms:
             env_cfg.state_checkpoint_path = E.merged_state(
                 env_cfg.state_checkpoint_path, state_checkpoint_for(arms_ckpt), "arms", str(out_dir)
@@ -313,6 +316,8 @@ def main() -> None:
                 "engine": args_cli.engine,
                 "seed": args_cli.seed,
                 "num_envs": args_cli.num_envs,
+                "golem_margin": args_cli.golem_margin,
+                "with_dr": args_cli.with_dr,
                 "legs_checkpoint": legs_ckpt,
                 "arms_checkpoint": arms_ckpt,
             },

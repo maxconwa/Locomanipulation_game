@@ -172,6 +172,8 @@ class LowerBodyTracker:
 class GoalRecord:
     fell: bool
     estop: bool
+    estop_arms: bool
+    estop_legs: bool
     needs_legs: bool
     z_offset_m: float
     end_pos_err_mm: float          # mean across L/R wrists over final end_window_s
@@ -212,6 +214,8 @@ class ArmGoalTracker:
         self._z_offset = np.zeros(n, dtype=np.float64)
         self._fell = np.zeros(n, dtype=bool)
         self._estop = np.zeros(n, dtype=bool)
+        self._estop_arms = np.zeros(n, dtype=bool)
+        self._estop_legs = np.zeros(n, dtype=bool)
 
         self._h50 = np.zeros(n, dtype=np.int64)
         self._h15 = np.zeros(n, dtype=np.int64)
@@ -244,6 +248,8 @@ class ArmGoalTracker:
         pelvis_z_m: np.ndarray,    # (N,) pelvis height above ground in meters
         fell: np.ndarray,          # (N,) bool
         estop: np.ndarray,         # (N,) bool
+        estop_arms: np.ndarray | None = None,
+        estop_legs: np.ndarray | None = None,
     ) -> None:
         pos_err_m = np.asarray(pos_err_m, dtype=np.float64)
         rot_err_rad = np.asarray(rot_err_rad, dtype=np.float64)
@@ -253,6 +259,9 @@ class ArmGoalTracker:
 
         self._fell |= fell
         self._estop |= estop
+        self._estop_arms |= estop if estop_arms is None else np.asarray(estop_arms, dtype=bool)
+        if estop_legs is not None:
+            self._estop_legs |= np.asarray(estop_legs, dtype=bool)
         self._step += 1
 
         alive = self._active & ~self._fell
@@ -312,6 +321,8 @@ class ArmGoalTracker:
                 GoalRecord(
                     fell=fell,
                     estop=bool(self._estop[i]),
+                    estop_arms=bool(self._estop_arms[i]),
+                    estop_legs=bool(self._estop_legs[i]),
                     needs_legs=bool(self._needs_legs[i]),
                     z_offset_m=float(self._z_offset[i]),
                     end_pos_err_mm=end_pos_mm,
@@ -343,6 +354,8 @@ class ArmGoalTracker:
             "falls": sum(int(r.fell) for r in recs),
             "fall_rate": sum(int(r.fell) for r in recs) / n,
             "estop_rate": sum(int(r.estop) for r in recs) / n,
+            "estop_arms_rate": sum(int(r.estop_arms) for r in recs) / n,
+            "estop_legs_rate": sum(int(r.estop_legs) for r in recs) / n,
             "end_pos_err_mean_mm": _safe_mean(pos_mm),
             "end_pos_err_median_mm": _safe_median(pos_mm),
             "end_pos_max_mean_mm": _safe_mean(max_mm),
@@ -598,10 +611,12 @@ def summarize_push_sweep(
 def format_markdown(report: dict) -> str:
     """Format a combined PhysX evaluation report dict into concise Markdown tables."""
     meta = report.get("meta", {})
+    gm = meta.get("golem_margin")
+    gm_s = f"  |  **GOLEM margin:** `{gm:g}x`" if gm is not None else ""
     lines = [
         "# PhysX Evaluation Report",
         "",
-        f"- **Task:** `{meta.get('task', '?')}`  |  **Engine:** `{meta.get('engine', 'physx')}`  |  **Seed:** `{meta.get('seed', '?')}`",
+        f"- **Task:** `{meta.get('task', '?')}`  |  **Engine:** `{meta.get('engine', 'physx')}`  |  **Seed:** `{meta.get('seed', '?')}`{gm_s}",
     ]
     if meta.get("legs_checkpoint"):
         lines.append(f"- **Legs checkpoint:** `{meta['legs_checkpoint']}`")
@@ -655,11 +670,11 @@ def format_markdown(report: dict) -> str:
             ("Turn sense", "turn_sense", ".3f", ""),
             ("Standing speed (m/s)", "stand_speed_mps", ".3f", ""),
             ("Fall rate", "fall_rate", ".1%", ""),
-            ("GOLEM e-stop rate", "estop_rate", ".1%", ""),
+            ("GOLEM e-stop rate (legs)", "estop_legs_rate", ".1%", ""),
         ]
         for label, key, spec, sfx in rows:
-            a = legs_home.get(key) if legs_home else None
-            b = legs_move.get(key) if legs_move else None
+            a = legs_home.get(key, legs_home.get("estop_rate") if key == "estop_legs_rate" else None) if legs_home else None
+            b = legs_move.get(key, legs_move.get("estop_rate") if key == "estop_legs_rate" else None) if legs_move else None
             delta = (b - a) if (a is not None and b is not None and not (math.isnan(a) or math.isnan(b))) else None
             dspec = "+" + spec if not spec.startswith("+") else spec
             lines.append(f"| {label} | {_fmt(a, spec, sfx)} | {_fmt(b, spec, sfx)} | {_fmt(delta, dspec, sfx)} |")
@@ -687,11 +702,11 @@ def format_markdown(report: dict) -> str:
             ("Settled jitter (mm RMS)", "jitter_mean_mm", ".2f"),
             ("Crouch height error (cm)", "crouch_height_err_mean_cm", ".2f"),
             ("Fall rate", "fall_rate", ".1%"),
-            ("GOLEM e-stop rate", "estop_rate", ".1%"),
+            ("GOLEM e-stop rate (arms)", "estop_arms_rate", ".1%"),
         ]
         for label, key, spec in rows:
-            a = arms_still.get(key) if arms_still else None
-            b = arms_walk.get(key) if arms_walk else None
+            a = arms_still.get(key, arms_still.get("estop_rate") if key == "estop_arms_rate" else None) if arms_still else None
+            b = arms_walk.get(key, arms_walk.get("estop_rate") if key == "estop_arms_rate" else None) if arms_walk else None
             delta = (b - a) if (a is not None and b is not None and not (math.isnan(a) or math.isnan(b))) else None
             dspec = "+" + spec if not spec.startswith("+") else spec
             lines.append(f"| {label} | {_fmt(a, spec)} | {_fmt(b, spec)} | {_fmt(delta, dspec)} |")

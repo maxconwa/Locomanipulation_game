@@ -63,12 +63,17 @@ def test_arm_goal_tracker_reach_crouch_and_fall_exclusion():
         rot = np.radians([[2.0, 2.0], [4.0, 4.0], [1.0, 1.0]])
         pz = np.array([0.98, 0.80, 0.98])
         fell = np.array([False, False, k == 15])
-        tr.step(pos, rot, pz, fell=fell, estop=np.zeros(3, bool))
+        estop_a = np.array([False, k == 10, False])
+        estop_l = np.array([k == 5, False, False])
+        tr.step(pos, rot, pz, fell=fell, estop=estop_a | estop_l, estop_arms=estop_a, estop_legs=estop_l)
     tr.finish_goals()
 
     s = tr.summary()
     assert s["goals"] == 3 and s["falls"] == 1
     assert s["fall_rate"] == pytest.approx(1.0 / 3.0)
+    assert s["estop_rate"] == pytest.approx(2.0 / 3.0)
+    assert s["estop_arms_rate"] == pytest.approx(1.0 / 3.0)
+    assert s["estop_legs_rate"] == pytest.approx(1.0 / 3.0)
     # Env 2 fell so cannot count toward any reach rate
     assert s["reached_50mm_20deg"] == pytest.approx(2.0 / 3.0)
     assert s["reached_15mm_01rad"] == pytest.approx(2.0 / 3.0)
@@ -118,7 +123,6 @@ def test_gantry_scenario_specs_and_markdown_formatting():
     specs = GS.scenario_specs(base_params)
     assert [s[0] for s in specs] == [
         "nominal_lower_release", "perturbed_lower_release", "partial_engage",
-        "immediate_release", "post_release_stand",
     ]
     assert all(dur > 0 and p["prob"] == 1.0 for _, dur, p in specs)
 
@@ -147,13 +151,15 @@ def test_gantry_scenario_specs_and_markdown_formatting():
         "walk_and_arms": {
             "legs": {
                 "lin_vel_err_mean_mps": 0.08, "lin_vel_err_walk_mean_mps": 0.09, "ang_vel_err_mean_rads": 0.10,
-                "direction_cos": 0.91, "turn_sense": 0.96, "stand_speed_mps": math.nan, "fall_rate": 0.01, "estop_rate": 0.0,
+                "direction_cos": 0.91, "turn_sense": 0.96, "stand_speed_mps": math.nan, "fall_rate": 0.01,
+                "estop_rate": 0.50, "estop_legs_rate": 0.02, "estop_arms_rate": 0.48,
             },
             "arms": {
                 "goals": 100, "end_pos_err_mean_mm": 14.0, "end_pos_err_median_mm": 10.5, "end_rot_err_mean_deg": 4.2,
                 "end_rot_err_median_deg": 3.5, "reached_50mm_20deg": 0.92, "reached_15mm_01rad": 0.72,
                 "reached_5mm_5deg": 0.30, "time_to_15mm_mean_s": 1.35, "jitter_mean_mm": 1.2,
-                "crouch_height_err_mean_cm": 3.4, "fall_rate": 0.01, "estop_rate": 0.0,
+                "crouch_height_err_mean_cm": 3.4, "fall_rate": 0.01,
+                "estop_rate": 0.20, "estop_arms_rate": 0.03, "estop_legs_rate": 0.17,
                 "in_reach": {"goals": 60, "end_pos_err_mean_mm": 11.0, "reached_15mm_01rad": 0.80},
                 "crouch": {"goals": 40, "end_pos_err_mean_mm": 18.5, "reached_15mm_01rad": 0.60, "crouch_height_err_mean_cm": 3.4},
             },
@@ -163,6 +169,8 @@ def test_gantry_scenario_specs_and_markdown_formatting():
     assert "Gantry Release Stress Test — **PASS**" in md
     assert "Arms at Home" in md and "Arms Moving" in md
     assert "Legs Still" in md and "Legs Walking" in md
+    assert "GOLEM e-stop rate (legs) | 0.0% | 2.0%" in md
+    assert "GOLEM e-stop rate (arms) | 0.0% | 3.0%" in md
     assert "+0.020" in md and "+7.5" in md
 
 

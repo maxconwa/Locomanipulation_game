@@ -212,7 +212,9 @@ def _run_arms_phase(
                     vel.time_left[:] = 1.0e6
                     vel.is_standing_env[:] = True
 
-                arm._resample(ids)
+                from evals.isaac import env as E
+
+                E.resample_arm_goals_collision_free(base, ids)
                 arm.time_left[:] = 1.0e6
                 arm_tracker.start_goals(
                     active=(arm.arm_mode & ~arm.rest_goal).cpu().numpy(),
@@ -250,6 +252,8 @@ def _run_arms_phase(
                         pelvis_z_m=pz,
                         fell=fell_np,
                         estop=estop_np,
+                        estop_arms=base.golem_tripped_by["arms"].cpu().numpy(),
+                        estop_legs=base.golem_tripped_by["legs"].cpu().numpy(),
                     )
                     if legs_tracker is not None:
                         legs_tracker.step(
@@ -293,6 +297,9 @@ def main() -> None:
     parser.add_argument("--goals", type=int, default=8, help="Arm goals per env for arms_still and walk_and_arms.")
     parser.add_argument("--goal_s", type=float, default=4.0, help="Duration (s) per arm goal.")
     parser.add_argument("--level", type=int, default=10, help="Arm goal curriculum level (1..10; 10 includes crouches).")
+    parser.add_argument("--golem_margin", type=float, default=0.95, help="Fraction of GOLEM vel/torque e-stop (default: 0.95).")
+    parser.add_argument("--with_dr", action="store_true", help="Keep training payload/wrist-push/mass/gain DR (default: nominal hardware).")
+    parser.add_argument("--pool_size", type=int, default=10000, help="Arm goal pool size when arm suites run (64 when unused).")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--out", default=None, help="Output folder (default: logs/evals/<run>/physx/eval_<step>).")
 
@@ -378,9 +385,12 @@ def main() -> None:
             "--force_step", str(args_cli.push_step_n),
             "--min_survival", str(args_cli.push_survival),
             "--mode", args_cli.push_mode,
+            "--golem_margin", str(args_cli.golem_margin),
             "--seed", str(args_cli.seed),
             "--out", str(push_dir),
         ]
+        if args_cli.with_dr:
+            cmd += ["--with_dr"]
         if ARMS:
             cmd += ["--arms", "same" if arms_ckpt == legs_ckpt else arms_ckpt]
         print(f"\n=== Push Recovery Sweep ({args_cli.push_envs} envs, +{args_cli.push_step_n:g} N) ===", flush=True)
@@ -435,6 +445,13 @@ def main() -> None:
         env_cfg.sim.device = args_cli.device
         env_cfg.seed = args_cli.seed
         evaluation_cfgs(env_cfg, agent_cfg, checkpoint, run_dir)
+        needs_arm_pool = ("arms_still" in in_proc) or ("walk_and_arms" in in_proc)
+        E.configure_eval_env(
+            env_cfg,
+            golem_margin=args_cli.golem_margin,
+            with_dr=args_cli.with_dr,
+            pool_size=(args_cli.pool_size if needs_arm_pool else 64),
+        )
         E.pin_reward_share(env_cfg, args_cli.reward_share)
         if LEGS and ARMS:
             env_cfg.state_checkpoint_path = E.merged_state(
@@ -462,6 +479,8 @@ def main() -> None:
                 "engine": args_cli.engine,
                 "seed": args_cli.seed,
                 "num_envs": args_cli.num_envs,
+                "golem_margin": args_cli.golem_margin,
+                "with_dr": args_cli.with_dr,
                 "legs_checkpoint": legs_ckpt,
                 "arms_checkpoint": arms_ckpt,
                 "reward_share": args_cli.reward_share,

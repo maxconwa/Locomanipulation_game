@@ -198,3 +198,75 @@ def new_goals(base, arm, ids):
     for group in base._obs_buf:
         base._obs_buf[group] = base.observation_manager.compute_group(group)
     return {agent: base._obs_buf[agent] for agent in base.cfg.possible_agents}
+
+
+def configure_eval_env(
+    env_cfg,
+    *,
+    golem_margin: float = 0.95,
+    with_dr: bool = False,
+    pool_size: int | None = None,
+) -> None:
+    """Apply standard PhysX evaluation overrides: GOLEM e-stop margin, optional nominal hardware, and fast pool size."""
+    if hasattr(env_cfg, "golem_estop") and env_cfg.golem_estop is not None:
+        env_cfg.golem_estop.velocity_margin = float(golem_margin)
+        env_cfg.golem_estop.torque_margin = float(golem_margin)
+    if not with_dr and hasattr(env_cfg, "events"):
+        for term in ("hand_payload", "wrist_contact", "arm_link_mass", "actuator_scales", "add_torso_mass"):
+            if hasattr(env_cfg.events, term):
+                setattr(env_cfg.events, term, None)
+    if pool_size is not None and hasattr(getattr(env_cfg, "commands", None), "arm_targets"):
+        env_cfg.commands.arm_targets.pool_size = int(pool_size)
+
+
+def resample_arm_goals_collision_free(
+    base,
+    ids: torch.Tensor,
+    *,
+    max_tries: int = 32,
+    path_step: float = 0.05,
+) -> int:
+    """Resample arm goals for `ids`, rejecting any draw whose straight-line joint path self-collides.
+
+    Matches real-robot operation where `golem_ompl` / `arm_guard` prevent straight-line transitions through the body.
+    Returns the number of envs still colliding after `max_tries` retries (normally 0).
+    """
+    from locomanipulation_game.lab.view import data as lab_data
+
+    arm = base.command_manager.get_term("arm_targets")
+    arm_action = base.action_manager.get_term("arm_pos")
+    kin = arm._kin
+    dt = kin.dtype
+    cols = (
+        arm_action._upper_cols
+        if arm_action._torso_col is not None
+        else [c for cs in arm_action._arm_cols for c in cs]
+    )
+    q_ik_all = arm_action._ik_q[:, cols].to(dt).clone()
+    jids = [arm_action._joint_ids[c] for c in cols]
+    q_phys_all = lab_data(base.scene["robot"]).joint_pos[:, jids].to(dt).clone()
+    ik_lo = arm_action._ik_lower[:, cols].to(dt)
+    ik_hi = arm_action._ik_upper[:, cols].to(dt)
+
+    def _fmt(q_flat: torch.Tensor) -> torch.Tensor:
+        return q_flat if arm_action._torso_col is not None else q_flat.view(-1, 2, 7)
+
+    pending = ids
+    for _ in range(max_tries):
+        if len(pending) == 0:
+            return 0
+        arm._resample(pending)
+        raw_to = arm.seed_q[pending].to(dt)
+        if raw_to.ndim == 3:
+            raw_to = raw_to.reshape(len(pending), -1)
+        q_to = torch.maximum(torch.minimum(raw_to, ik_hi[pending]), ik_lo[pending])
+        q_to_k = _fmt(q_to)
+        bad = (
+            kin.collides(q_to_k)
+            | kin.path_collides(_fmt(q_ik_all[pending]), q_to_k, step=path_step)
+            | kin.path_collides(_fmt(q_phys_all[pending]), q_to_k, step=path_step)
+        )
+        if hasattr(arm, "rest_goal"):
+            bad = bad & ~arm.rest_goal[pending]
+        pending = pending[bad]
+    return int(len(pending))

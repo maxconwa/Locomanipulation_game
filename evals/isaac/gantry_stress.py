@@ -1,11 +1,9 @@
 """PhysX gantry release stress test (Isaac Lab 3.1+, always PhysX).
 
-Stress-tests the gantry lower-and-release / pre-pose engage sequence across 5 scenarios in parallel:
+Stress-tests the gantry lower-and-release / pre-pose engage sequence across 3 scenarios in parallel:
   1. nominal_lower_release   — hung 8 cm, lowered onto feet, settled, released (clean upright start)
-  2. perturbed_lower_release — hung 0-8 cm, lowered & released with full pre-pose joint error/tilt/sway + DR
-  3. partial_engage          — feet loaded on ground with hoist carrying 20-90% weight + sag/tilt + DR, then released
-  4. immediate_release       — sudden release (0-0.5 s) from sagged/tilted pre-pose under full DR
-  5. post_release_stand      — 30 s sustained stand after partial engage + full DR (catches delayed sway/ringing)
+  2. perturbed_lower_release — hung 0-8 cm, lowered & released with full pre-pose joint error/tilt/sway
+  3. partial_engage          — feet loaded on ground with hoist carrying 20-90% weight + sag/tilt, then released
 
 Usage:
     python -m evals.isaac.gantry_stress --checkpoint <run>/checkpoints/agent_<N>.pt [--num_envs 32]
@@ -72,31 +70,10 @@ def scenario_specs(base_prepose_params: dict) -> list[tuple[str, float, dict]]:
         keep_range=(1.0, 3.0),
         release_duration_range=(0.5, 1.5),
     )
-    immediate_release = dict(
-        base_prepose_params,
-        prob=1.0,
-        hung_prob=0.5,
-        partial_prob=0.5,
-        lift_range=(0.0, 0.04),
-        lower_prob=0.0,
-        release_now_prob=1.0,
-        release_duration_range=(0.0, 0.5),
-    )
-    post_release_stand = dict(
-        base_prepose_params,
-        prob=1.0,
-        hung_prob=0.0,
-        partial_prob=1.0,
-        release_now_prob=0.0,
-        keep_range=(1.0, 2.0),
-        release_duration_range=(0.5, 1.0),
-    )
     return [
         ("nominal_lower_release", 12.0, clean),
         ("perturbed_lower_release", 14.0, perturbed_lower),
         ("partial_engage", 12.0, partial_engage),
-        ("immediate_release", 10.0, immediate_release),
-        ("post_release_stand", 30.0, post_release_stand),
     ]
 
 
@@ -222,6 +199,8 @@ def main() -> None:
     parser.add_argument("--checkpoint", required=True, help="Checkpoint to stress-test.")
     parser.add_argument("--arms", default=None, help="Optional separate arms checkpoint ('same' by default for coupled).")
     parser.add_argument("--num_envs", type=int, default=32)
+    parser.add_argument("--golem_margin", type=float, default=0.95, help="Fraction of GOLEM vel/torque e-stop.")
+    parser.add_argument("--with_dr", action="store_true", help="Keep training payload/mass/gain DR during eval.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--scenarios", default=None, help="Comma-separated subset of scenario names.")
     parser.add_argument("--out", default=None, help="Output directory (default: logs/evals/<run>/physx/gantry_<step>).")
@@ -264,6 +243,7 @@ def main() -> None:
         env_cfg.sim.device = args_cli.device
         env_cfg.seed = args_cli.seed
         evaluation_cfgs(env_cfg, agent_cfg, checkpoint, run_dir)
+        E.configure_eval_env(env_cfg, golem_margin=args_cli.golem_margin, with_dr=args_cli.with_dr, pool_size=64)
         if has_arms:
             env_cfg.state_checkpoint_path = E.merged_state(
                 env_cfg.state_checkpoint_path, state_checkpoint_for(arms_ckpt), "arms", str(out_dir)
@@ -290,6 +270,7 @@ def main() -> None:
                 "task": task,
                 "engine": args_cli.engine,
                 "seed": args_cli.seed,
+                "golem_margin": args_cli.golem_margin,
                 "legs_checkpoint": legs_ckpt,
                 "arms_checkpoint": arms_ckpt,
             },

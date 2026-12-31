@@ -136,6 +136,7 @@ def main(env_cfg, agent_cfg: dict):
     env_cfg.sim.device = args_cli.device
     env_cfg.seed = args_cli.seed
     evaluation_cfgs(env_cfg, agent_cfg, checkpoint, run_dir)
+    E.configure_eval_env(env_cfg, golem_margin=0.95, with_dr=args_cli.randomized_motors, pool_size=(4096 if ARMS else 64))
     E.pin_reward_share(env_cfg, args_cli.reward_share)
 
     if LEGS and ARMS:
@@ -238,7 +239,7 @@ def main(env_cfg, agent_cfg: dict):
             arm.time_left[:] = 1.0e6
             if ARMS and seg.arms_active and k in goal_steps:
                 arm.cfg.arm_goal_prob = 1.0
-                arm._resample(ids)
+                E.resample_arm_goals_collision_free(base, ids)
                 arm.time_left[:] = 1.0e6
                 goal_n += 1
             elif not seg.arms_active and bool(arm.arm_mode[0]):
