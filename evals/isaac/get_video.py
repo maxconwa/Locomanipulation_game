@@ -241,11 +241,13 @@ def main(env_cfg, agent_cfg: dict):
                 arm.cfg.arm_goal_prob = 1.0
                 E.resample_arm_goals_collision_free(base, ids)
                 arm.time_left[:] = 1.0e6
+                obs, states = E.refresh_obs(base)
                 goal_n += 1
             elif not seg.arms_active and bool(arm.arm_mode[0]):
                 arm.cfg.arm_goal_prob = 0.0
                 arm._resample(ids)
                 arm.time_left[:] = 1.0e6
+                obs, states = E.refresh_obs(base)
 
             share_now = float(base.support_share()[0]) if LEGS else 0.0
             outputs_ = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)

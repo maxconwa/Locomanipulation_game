@@ -53,6 +53,7 @@ def run_push_sweep(
     from locomanipulation_game.lab.math import euler_xyz_from_quat
     from locomanipulation_game.lab.robot import set_wrench
     from locomanipulation_game.lab.view import data as lab_data
+    from evals.isaac import env as E
 
     robot = base.scene["robot"]
     vel = base.command_manager.get_term("base_velocity")
@@ -108,16 +109,16 @@ def run_push_sweep(
                     vel._resample(ids)
                     vel.is_standing_env[:] = False
                 else:
-                    vel.vel_command_b[:] = 0.0
-                    vel.is_standing_env[:] = True
+                    vel.stand(ids)
                 vel.time_left[:] = 1.0e6
                 arm.time_left[:] = 1.0e6
+                obs, states = E.refresh_obs(base)
 
-                # 1. Settle before push
+                # 1. Settle before push (exclude envs that fall/auto-reset during settle so push tests settled robots)
+                pre_fell = torch.zeros(base.num_envs, dtype=torch.bool, device=base.device)
                 for _ in range(settle_steps):
                     if mode == "standing":
-                        vel.vel_command_b[:] = 0.0
-                        vel.is_standing_env[:] = True
+                        vel.stand(ids)
                     vel.time_left[:] = 1.0e6
                     arm.time_left[:] = 1.0e6
                     outputs_ = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
@@ -126,7 +127,11 @@ def run_push_sweep(
                         actions["arms"] = torch.zeros_like(actions["arms"])
                     obs, _, terminated, truncated, _ = base.step(actions)
                     states = base.state()
-                    runner.agent.reset_rnn(terminated[agent0] | truncated[agent0])
+                    done = terminated[agent0] | truncated[agent0]
+                    pre_fell |= done
+                    runner.agent.reset_rnn(done)
+                    if mode == "standing" and done.any():
+                        vel.stand(done.nonzero(as_tuple=True)[0])
 
                 # Record pose & heading right at push onset
                 d0 = lab_data(robot)
@@ -138,6 +143,7 @@ def run_push_sweep(
                     force_n=force_n,
                     rel_angles_rad=rel_angles,
                     start_xy=start_xy,
+                    valid_mask=(~pre_fell).cpu().numpy(),
                 )
 
                 # 2. Apply push for push_steps, then release and monitor for recover_steps
@@ -148,8 +154,7 @@ def run_push_sweep(
                         set_wrench(robot, zero_f, zero_t, body_ids, is_global=True)
 
                     if mode == "standing":
-                        vel.vel_command_b[:] = 0.0
-                        vel.is_standing_env[:] = True
+                        vel.stand(ids)
                     vel.time_left[:] = 1.0e6
                     arm.time_left[:] = 1.0e6
 
@@ -177,9 +182,10 @@ def run_push_sweep(
             summary = tracker.summary(min_survival=min_survival)
             levels.append(summary)
             ds = summary["dir_survival"]
+            pre_s = f" (pre-fall {summary['pre_push_falls']})" if summary["pre_push_falls"] else ""
             print(
                 f"[push] {force_n:6.0f} N -> {'PASS' if summary['passed'] else 'FAIL'} | "
-                f"survival {100*summary['survival_rate']:6.2f}% ({summary['falls']}/{base.num_envs} falls) | "
+                f"survival {100*summary['survival_rate']:6.2f}% ({summary['falls']}/{summary['num_envs']} falls{pre_s}) | "
                 f"estop {100*summary['estop_rate']:5.2f}% | "
                 f"F/B/L/R {100*ds['forward']:.0f}/{100*ds['back']:.0f}/{100*ds['left']:.0f}/{100*ds['right']:.0f}%",
                 flush=True,

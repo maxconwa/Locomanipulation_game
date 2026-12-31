@@ -102,6 +102,8 @@ def _run_legs_arms_home(base, runner, *, num_segments: int, segment_s: float, se
     agent0 = base.possible_agents[0]
 
     try:
+        from evals.isaac import env as E
+
         with torch.inference_mode():
             obs, _ = base.reset()
             states = base.state()
@@ -109,6 +111,8 @@ def _run_legs_arms_home(base, runner, *, num_segments: int, segment_s: float, se
             for _ in range(num_segments):
                 vel._resample(ids)
                 vel.time_left[:] = 1.0e6
+                tracker.new_segment()
+                obs, states = E.refresh_obs(base)
                 for _ in range(seg_steps):
                     arm.time_left[:] = 1.0e6
                     cmd = vel.command[:, :3].cpu().numpy()
@@ -146,7 +150,7 @@ def _run_arms_phase(
     has_legs: bool,
     num_goals: int,
     goal_s: float,
-    level: int,
+    level: int | None,
     seed: int,
 ) -> dict:
     """Measure arm EE errors with legs either still (`walking=False`) or walking (`walking=True`).
@@ -157,6 +161,7 @@ def _run_arms_phase(
     from locomanipulation_game.assets.h1_2 import STANCE_PELVIS_HEIGHT
     from locomanipulation_game.lab.view import data as lab_data
     from locomanipulation_game.tasks.locomanip_marl.terrain import ground_height
+    from evals.isaac import env as E
 
     torch.manual_seed(seed)
     robot = base.scene["robot"]
@@ -171,20 +176,30 @@ def _run_arms_phase(
     orig_level = arm.level
     orig_hold_zero = arm_action.cfg.hold_zero
     orig_rel_stand = vel.cfg.rel_standing_envs
+    orig_stop_prob = vel.cfg.stop_after_walk_prob
 
     prepose_cfg.params["prob"] = 0.0
     arm.cfg.arm_goal_prob = 1.0
     arm.cfg.rest_goal_prob = 0.0
-    arm.level = min(max(int(level), 1), arm.cfg.curriculum_levels) if has_legs else 1
+    if not has_legs:
+        arm.level = 1
+    elif level is not None:
+        arm.level = min(max(int(level), 1), arm.cfg.curriculum_levels)
     arm_action.cfg.hold_zero = False
     if walking:
         vel.cfg.rel_standing_envs = 0.0  # ensure every goal occurs while actively walking/turning
+        vel.cfg.stop_after_walk_prob = 0.0
 
     dt = float(base.step_dt)
     goal_steps = int(round(goal_s / dt))
     pre_walk_steps = int(round(1.0 / dt)) if walking else 0
     arm_tracker = M.ArmGoalTracker(num_envs=base.num_envs, dt=dt, stance_height=STANCE_PELVIS_HEIGHT)
-    legs_tracker = M.LowerBodyTracker(num_envs=base.num_envs, dt=dt, stride_s=float(base.cfg.gait_period)) if walking else None
+    # pre_walk_steps already settles the 0.5 s command low-pass before goal_steps starts; settle_s=0 fills the clean stride window
+    legs_tracker = (
+        M.LowerBodyTracker(num_envs=base.num_envs, dt=dt, stride_s=float(base.cfg.gait_period), settle_s=0.0)
+        if walking
+        else None
+    )
     ids = torch.arange(base.num_envs, dtype=torch.long, device=base.device)
     agent0 = base.possible_agents[0]
 
@@ -199,6 +214,7 @@ def _run_arms_phase(
                     vel._resample(ids)
                     vel.time_left[:] = 1.0e6
                     vel.is_standing_env[:] = False
+                    obs, states = E.refresh_obs(base)
                     # Let walking command ramp through the 0.5 s low-pass before sampling the arm goal
                     for _ in range(pre_walk_steps):
                         arm.time_left[:] = 1.0e6
@@ -208,14 +224,14 @@ def _run_arms_phase(
                         states = base.state()
                         runner.agent.reset_rnn(terminated[agent0] | truncated[agent0])
                 else:
-                    vel.vel_command_b[:] = 0.0
+                    vel.stand(ids)
                     vel.time_left[:] = 1.0e6
-                    vel.is_standing_env[:] = True
-
-                from evals.isaac import env as E
 
                 E.resample_arm_goals_collision_free(base, ids)
                 arm.time_left[:] = 1.0e6
+                obs, states = E.refresh_obs(base)
+                if legs_tracker is not None:
+                    legs_tracker.new_segment()
                 arm_tracker.start_goals(
                     active=(arm.arm_mode & ~arm.rest_goal).cpu().numpy(),
                     needs_legs=arm.needs_legs.cpu().numpy(),
@@ -225,8 +241,7 @@ def _run_arms_phase(
                 for _ in range(goal_steps):
                     vel.time_left[:] = 1.0e6
                     if not walking:
-                        vel.vel_command_b[:] = 0.0
-                        vel.is_standing_env[:] = True
+                        vel.stand(ids)
                     arm.time_left[:] = 1.0e6
 
                     cmd = vel.command[:, :3].cpu().numpy()
@@ -273,6 +288,7 @@ def _run_arms_phase(
         arm.level = orig_level
         arm_action.cfg.hold_zero = orig_hold_zero
         vel.cfg.rel_standing_envs = orig_rel_stand
+        vel.cfg.stop_after_walk_prob = orig_stop_prob
 
     if walking:
         return {"arms": arm_tracker.summary(), "legs": legs_tracker.summary()}
@@ -296,7 +312,7 @@ def main() -> None:
     parser.add_argument("--segment_s", type=float, default=5.0, help="Duration (s) per velocity segment in legs_home.")
     parser.add_argument("--goals", type=int, default=8, help="Arm goals per env for arms_still and walk_and_arms.")
     parser.add_argument("--goal_s", type=float, default=4.0, help="Duration (s) per arm goal.")
-    parser.add_argument("--level", type=int, default=10, help="Arm goal curriculum level (1..10; 10 includes crouches).")
+    parser.add_argument("--level", type=int, default=None, help="Arm goal curriculum level (1..10; default: checkpoint's trained level).")
     parser.add_argument("--golem_margin", type=float, default=0.95, help="Fraction of GOLEM vel/torque e-stop (default: 0.95).")
     parser.add_argument("--with_dr", action="store_true", help="Keep training payload/wrist-push/mass/gain DR (default: nominal hardware).")
     parser.add_argument("--pool_size", type=int, default=10000, help="Arm goal pool size when arm suites run (64 when unused).")
@@ -473,6 +489,12 @@ def main() -> None:
             E.load_agent(runner, arms_ckpt, "arms")
         runner.agent.enable_training_mode(False, apply_to_models=True)
 
+        arm_term = base.command_manager.get_term("arm_targets")
+        eff_level = (
+            1
+            if not LEGS
+            else (min(max(int(args_cli.level), 1), arm_term.cfg.curriculum_levels) if args_cli.level is not None else int(arm_term.level))
+        )
         report: dict = {
             "meta": {
                 "task": task,
@@ -481,6 +503,7 @@ def main() -> None:
                 "num_envs": args_cli.num_envs,
                 "golem_margin": args_cli.golem_margin,
                 "with_dr": args_cli.with_dr,
+                "arm_eval_level": eff_level if ARMS else None,
                 "legs_checkpoint": legs_ckpt,
                 "arms_checkpoint": arms_ckpt,
                 "reward_share": args_cli.reward_share,

@@ -66,6 +66,12 @@ class LowerBodyTracker:
         self._dir_cos: list[np.ndarray] = []
         self._turn_ok: list[np.ndarray] = []
 
+    def new_segment(self) -> None:
+        """Clear stride buffers and restart settle counter at a command change (preserves fall/estop history)."""
+        self._age[:] = 0
+        self._cmd_buf[:] = 0.0
+        self._vel_buf[:] = 0.0
+
     def step(
         self,
         cmd_b: np.ndarray,            # (N, 3) commanded (vx, vy, wz) seen by policy
@@ -517,11 +523,13 @@ class PushLevelTracker:
         force_n: float,
         rel_angles_rad: np.ndarray,    # (N,) push direction relative to robot heading at push onset [-pi, pi]
         start_xy: np.ndarray,          # (N, 2) pelvis xy at push onset
+        valid_mask: np.ndarray | None = None,  # (N,) bool: exclude envs that fell/reset during pre-push settle
     ):
         self.n = num_envs
         self.force_n = float(force_n)
         self.rel_angles = np.arctan2(np.sin(rel_angles_rad), np.cos(rel_angles_rad))
         self._start_xy = np.asarray(start_xy, dtype=np.float64).copy()
+        self._valid = np.ones(num_envs, dtype=bool) if valid_mask is None else np.asarray(valid_mask, dtype=bool).copy()
 
         self._fell = np.zeros(num_envs, dtype=bool)
         self._estop = np.zeros(num_envs, dtype=bool)
@@ -554,27 +562,32 @@ class PushLevelTracker:
             self._max_disp_m[alive] = np.maximum(self._max_disp_m[alive], disp)
 
     def summary(self, min_survival: float = 0.95) -> dict:
-        survived = ~self._fell
-        survival_rate = float(survived.mean())
-        clean_survival_rate = float((survived & ~self._estop).mean())
+        v = self._valid
+        n_valid = int(v.sum())
+        pre_push_falls = int((~v).sum())
+        survived = (~self._fell) & v
+        survival_rate = float(survived.sum() / n_valid) if n_valid > 0 else float("nan")
+        clean_survival_rate = float((survived & ~self._estop).sum() / n_valid) if n_valid > 0 else float("nan")
         a = self.rel_angles
         quads = {
-            "forward": np.abs(a) < (math.pi / 4.0),
-            "left": (a >= math.pi / 4.0) & (a < 3.0 * math.pi / 4.0),
-            "right": (a <= -math.pi / 4.0) & (a > -3.0 * math.pi / 4.0),
-            "back": np.abs(a) >= (3.0 * math.pi / 4.0),
+            "forward": v & (np.abs(a) < (math.pi / 4.0)),
+            "left": v & (a >= math.pi / 4.0) & (a < 3.0 * math.pi / 4.0),
+            "right": v & (a <= -math.pi / 4.0) & (a > -3.0 * math.pi / 4.0),
+            "back": v & (np.abs(a) >= (3.0 * math.pi / 4.0)),
         }
-        dir_survival = {k: (float(survived[m].mean()) if np.any(m) else float("nan")) for k, m in quads.items()}
-        valid_dirs = {k: v for k, v in dir_survival.items() if not math.isnan(v)}
+        dir_survival = {k: (float((~self._fell[m]).mean()) if np.any(m) else float("nan")) for k, m in quads.items()}
+        valid_dirs = {k: val for k, val in dir_survival.items() if not math.isnan(val)}
         weakest_dir = min(valid_dirs, key=valid_dirs.get) if valid_dirs else None
         return {
             "force_n": self.force_n,
-            "num_envs": self.n,
-            "passed": survival_rate >= min_survival,
-            "falls": int(self._fell.sum()),
+            "num_envs": n_valid,
+            "total_envs": self.n,
+            "pre_push_falls": pre_push_falls,
+            "passed": bool(n_valid > 0 and survival_rate >= min_survival),
+            "falls": int((self._fell & v).sum()),
             "survival_rate": survival_rate,
             "clean_survival_rate": clean_survival_rate,
-            "estop_rate": float(self._estop.mean()),
+            "estop_rate": float((self._estop & v).sum() / n_valid) if n_valid > 0 else float("nan"),
             "peak_tilt_p95_deg": _safe_p95(self._max_tilt_deg[survived]),
             "max_disp_p95_cm": _safe_p95(self._max_disp_m[survived] * 100.0),
             "dir_survival": dir_survival,
@@ -613,10 +626,12 @@ def format_markdown(report: dict) -> str:
     meta = report.get("meta", {})
     gm = meta.get("golem_margin")
     gm_s = f"  |  **GOLEM margin:** `{gm:g}x`" if gm is not None else ""
+    lvl = meta.get("arm_eval_level")
+    lvl_s = f"  |  **Arm level:** `{lvl}`" if lvl is not None else ""
     lines = [
         "# PhysX Evaluation Report",
         "",
-        f"- **Task:** `{meta.get('task', '?')}`  |  **Engine:** `{meta.get('engine', 'physx')}`  |  **Seed:** `{meta.get('seed', '?')}`{gm_s}",
+        f"- **Task:** `{meta.get('task', '?')}`  |  **Engine:** `{meta.get('engine', 'physx')}`  |  **Seed:** `{meta.get('seed', '?')}`{gm_s}{lvl_s}",
     ]
     if meta.get("legs_checkpoint"):
         lines.append(f"- **Legs checkpoint:** `{meta['legs_checkpoint']}`")
@@ -669,8 +684,8 @@ def format_markdown(report: dict) -> str:
             ("Direction cosine", "direction_cos", ".3f", ""),
             ("Turn sense", "turn_sense", ".3f", ""),
             ("Standing speed (m/s)", "stand_speed_mps", ".3f", ""),
-            ("Fall rate", "fall_rate", ".1%", ""),
-            ("GOLEM e-stop rate (legs)", "estop_legs_rate", ".1%", ""),
+            ("Fall rate (per env)", "fall_rate", ".1%", ""),
+            ("GOLEM e-stop rate (legs, per env)", "estop_legs_rate", ".1%", ""),
         ]
         for label, key, spec, sfx in rows:
             a = legs_home.get(key, legs_home.get("estop_rate") if key == "estop_legs_rate" else None) if legs_home else None
@@ -701,8 +716,8 @@ def format_markdown(report: dict) -> str:
             ("Time to 15 mm (s)", "time_to_15mm_mean_s", ".2f"),
             ("Settled jitter (mm RMS)", "jitter_mean_mm", ".2f"),
             ("Crouch height error (cm)", "crouch_height_err_mean_cm", ".2f"),
-            ("Fall rate", "fall_rate", ".1%"),
-            ("GOLEM e-stop rate (arms)", "estop_arms_rate", ".1%"),
+            ("Fall rate (per goal)", "fall_rate", ".1%"),
+            ("GOLEM e-stop rate (arms, per goal)", "estop_arms_rate", ".1%"),
         ]
         for label, key, spec in rows:
             a = arms_still.get(key, arms_still.get("estop_rate") if key == "estop_arms_rate" else None) if arms_still else None

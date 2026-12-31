@@ -42,6 +42,17 @@ def test_lower_body_tracker_metrics_and_fall_reset():
     assert s["falls"] == 1 and s["fall_rate"] == pytest.approx(0.25)
     assert s["estop_rate"] == pytest.approx(0.25) and s["estop_legs_rate"] == pytest.approx(0.25)
 
+    # new_segment() must clear stale command/velocity buffers so opposite commands never mix or trigger stand_speed
+    tr2 = M.LowerBodyTracker(num_envs=1, dt=0.01, stride_s=0.1, settle_s=0.1)
+    for _ in range(20):
+        tr2.step(np.array([[0.5, 0.0, 0.0]]), np.array([[0.5, 0.0, 0.0]]), fell=np.array([False]), estop=np.array([False]))
+    tr2.new_segment()
+    for _ in range(20):
+        tr2.step(np.array([[-0.5, 0.0, 0.0]]), np.array([[-0.5, 0.0, 0.0]]), fell=np.array([False]), estop=np.array([False]))
+    s2 = tr2.summary()
+    assert s2["lin_vel_err_mean_mps"] == pytest.approx(0.0, abs=1e-6)
+    assert math.isnan(s2["stand_speed_mps"])
+
 
 def test_arm_goal_tracker_reach_crouch_and_fall_exclusion():
     dt = 0.02
@@ -169,8 +180,8 @@ def test_gantry_scenario_specs_and_markdown_formatting():
     assert "Gantry Release Stress Test — **PASS**" in md
     assert "Arms at Home" in md and "Arms Moving" in md
     assert "Legs Still" in md and "Legs Walking" in md
-    assert "GOLEM e-stop rate (legs) | 0.0% | 2.0%" in md
-    assert "GOLEM e-stop rate (arms) | 0.0% | 3.0%" in md
+    assert "GOLEM e-stop rate (legs, per env) | 0.0% | 2.0%" in md
+    assert "GOLEM e-stop rate (arms, per goal) | 0.0% | 3.0%" in md
     assert "+0.020" in md and "+7.5" in md
 
 
@@ -205,6 +216,17 @@ def test_push_level_tracker_and_sweep_95_threshold():
              fell=fell30, estop=np.zeros(n, bool))
     s30 = t30.summary(min_survival=0.95)
     assert s30["passed"] is False
+
+    # Pre-push valid_mask exclusion: 10 pre-settled falls excluded from denominator
+    valid = np.ones(n, dtype=bool)
+    valid[:10] = False
+    t_pre = M.PushLevelTracker(n, 10.0, angles, start_xy, valid_mask=valid)
+    fell_pre = np.zeros(n, bool)
+    fell_pre[:10] = True  # only invalid envs fell -> 100% survival among valid envs
+    t_pre.step(np.zeros((n, 2)), np.zeros(n), np.zeros(n), fell=fell_pre, estop=np.zeros(n, bool))
+    s_pre = t_pre.summary(min_survival=0.95)
+    assert s_pre["num_envs"] == n - 10 and s_pre["pre_push_falls"] == 10
+    assert s_pre["falls"] == 0 and s_pre["survival_rate"] == pytest.approx(1.0)
 
     sweep = M.summarize_push_sweep([s10, s20, s30], min_survival=0.95, force_step_n=10.0, push_s=0.25)
     assert sweep["max_survivable_force_n"] == 20.0

@@ -219,6 +219,14 @@ def configure_eval_env(
         env_cfg.commands.arm_targets.pool_size = int(pool_size)
 
 
+def refresh_obs(base) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+    """Recompute agent observations and critic state after manually mutating commands."""
+    for group in base._obs_buf:
+        base._obs_buf[group] = base.observation_manager.compute_group(group)
+    obs = {agent: base._obs_buf[agent] for agent in base.cfg.possible_agents}
+    return obs, base.state()
+
+
 def resample_arm_goals_collision_free(
     base,
     ids: torch.Tensor,
@@ -229,7 +237,8 @@ def resample_arm_goals_collision_free(
     """Resample arm goals for `ids`, rejecting any draw whose straight-line joint path self-collides.
 
     Matches real-robot operation where `golem_ompl` / `arm_guard` prevent straight-line transitions through the body.
-    Returns the number of envs still colliding after `max_tries` retries (normally 0).
+    Restores the pre-resample command state before each retry so `segment_prob` and `draw_from_last` never drift off
+    a rejected colliding draw. Returns the number of envs still colliding after `max_tries` retries (normally 0).
     """
     from locomanipulation_game.lab.view import data as lab_data
 
@@ -248,13 +257,20 @@ def resample_arm_goals_collision_free(
     ik_lo = arm_action._ik_lower[:, cols].to(dt)
     ik_hi = arm_action._ik_upper[:, cols].to(dt)
 
+    # Snapshot command fields read by `_resample_command` (segment moves & draw_from_last IK seeds)
+    snap_names = ("goal_v", "seed_q", "believed_b", "arm_mode", "rest_goal", "segment_ok", "held", "needs_legs", "z_offset")
+    snap = {name: getattr(arm, name).clone() for name in snap_names if hasattr(arm, name)}
+
     def _fmt(q_flat: torch.Tensor) -> torch.Tensor:
         return q_flat if arm_action._torso_col is not None else q_flat.view(-1, 2, 7)
 
     pending = ids
-    for _ in range(max_tries):
+    for attempt in range(max_tries):
         if len(pending) == 0:
             return 0
+        if attempt > 0:
+            for name, buf in snap.items():
+                getattr(arm, name)[pending] = buf[pending]
         arm._resample(pending)
         raw_to = arm.seed_q[pending].to(dt)
         if raw_to.ndim == 3:
