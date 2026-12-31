@@ -942,6 +942,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     the dynamic draw, as until 2026-12-27 (MJWarp and Steel hold the static one alone either way)."""
     action_delay_range: tuple[int, int] | None = (1, 3)
     """ACTION_DELAY_RANGE_MS in physics steps (sync_physics_rate writes it for sim.dt): the steps each env's joint targets reach the robot late, drawn at each reset; None: on time."""
+    action_delay_redraw_s: tuple[float, float] | None = None
+    """s: each env's action delay is drawn anew within an episode too, after a time drawn uniformly from this range
+    (e.g. (5.0, 25.0)) each time; None: only at each reset."""
     action_delay_warm_start_range: tuple[int, int] | None = (0, 0)
     """Physics-substep delay bounds during warm-start (ramped to action_delay_range via action_accel_scale); None: off."""
     legs_symmetry_loss_scale: float = 0.25

@@ -17,7 +17,7 @@ models:
     min_log_std: -3.0
     max_log_std: 0.0
     initial_log_std: 0.0
-    rnn:                     # one LSTM layer of 64; trained on whole rollouts
+    rnn:                     # one LSTM layer of 64; trained on whole rollouts (hidden_size 0: no LSTM, the MLP alone)
       hidden_size: 64
       num_layers: 1
       skip_observations: True  # the MLP also sees the raw observations, not only the LSTM's 64 outputs

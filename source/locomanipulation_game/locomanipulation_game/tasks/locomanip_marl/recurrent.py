@@ -61,6 +61,7 @@ class LSTMGaussianPolicy(GaussianMixin, Model):
     cell_cap s > 0 the cell state is squashed after every step, c <- s tanh(c / s), so it stays inside (-s, s) and
     cannot grow without bound over a long run (an uncapped policy's mean |c| rose from 4 to 11 over a 180 s stand);
     h keeps its usual o tanh(c). Such a policy carries a `cell_cap_value` buffer, which export_marl.py reads.
+    hidden_size 0: no LSTM, the MLP on the raw observations alone; the learner's LSTM state is then an unused zero.
 
     Inputs carry the LSTM state as inputs["rnn"] = [h, c]. Without "terminated" in the inputs (acting) the LSTM takes
     one step from it. With them (an update) the observations are sequences of sequence_length steps, the state is each
@@ -86,11 +87,11 @@ class LSTMGaussianPolicy(GaussianMixin, Model):
         self.num_envs, self.sequence_length = num_envs, sequence_length
         self.hidden_size, self.num_layers = hidden_size, num_layers
         self.skip_observations = skip_observations
-        self.lstm = nn.LSTM(self.num_observations, hidden_size, num_layers, batch_first=True)
-        self.cell_cap = float(cell_cap)
+        self.lstm = nn.LSTM(self.num_observations, hidden_size, num_layers, batch_first=True) if hidden_size else None
+        self.cell_cap = float(cell_cap) if hidden_size else 0.0
         if self.cell_cap > 0.0:
             self.register_buffer("cell_cap_value", torch.tensor([self.cell_cap]))
-        mlp, width = [], hidden_size + (self.num_observations if skip_observations else 0)
+        mlp, width = [], hidden_size + (self.num_observations if skip_observations or not hidden_size else 0)
         for size in layers:
             mlp += [nn.Linear(width, size), _ACTIVATIONS[activation]()]
             width = size
@@ -99,7 +100,7 @@ class LSTMGaussianPolicy(GaussianMixin, Model):
         self.to(self.device)
 
     def get_specification(self):
-        size = (self.num_layers, self.num_envs, self.hidden_size)
+        size = (self.num_layers, self.num_envs, max(self.hidden_size, 1))
         return {"rnn": {"sequence_length": self.sequence_length, "sizes": [size, size]}}
 
     def act(self, inputs, *, role: str = ""):
@@ -113,6 +114,8 @@ class LSTMGaussianPolicy(GaussianMixin, Model):
     def compute(self, inputs, role=""):
         observations = inputs["observations"]
         h, c = inputs["rnn"]
+        if self.lstm is None:
+            return self.net(observations), {"log_std": self.log_std_parameter, "rnn": [h, c]}
         if "terminated" in inputs:
             length = self.sequence_length
             steps = observations.view(-1, length, observations.shape[-1])

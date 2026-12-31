@@ -175,6 +175,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
                            self.cfg.action_delay_warm_start_range[1] if self.cfg.action_delay_warm_start_range else 0)
             self._delay_steps = torch.randint(low, high + 1, (self.num_envs,), device=self.device)
             self._refresh_delay_back()
+            self._delay_left_s = self._draw_delay_time(self.num_envs)
             depth = -(-max_high // self.cfg.decimation)  # a delay of d substeps reaches back ceil(d / decimation) steps
             self._target_history = [
                 lab_data(self._robot).joint_pos[:, term._joint_ids].unsqueeze(1).repeat(1, depth + 1, 1).clone()
@@ -183,7 +184,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
             ws = self.cfg.action_delay_warm_start_range
             ramp_note = f" (ramping from {ws[0]}-{ws[1]} after warm-start)" if (ws is not None and self.cfg.training) else ""
             print(f"[INFO] Action delay: {self.cfg.action_delay_range[0]}-{self.cfg.action_delay_range[1]} physics "
-                  f"substeps per env{ramp_note}, drawn at each reset")
+                  f"substeps per env{ramp_note}, drawn at each reset"
+                  + (f" and again every {self.cfg.action_delay_redraw_s} s" if self.cfg.action_delay_redraw_s else ""))
 
         # -- the joint encoders' offsets (cfg.encoder_offset_rad, joint_noise.py), per env and robot joint, drawn at each
         # reset: the actors read angle + offset (mdp.joint_pos_rel_measured), the motors put the joints at target - offset
@@ -234,6 +236,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         target = self._legs_term.processed_actions
         self.lowstate_imu.target_rate = (target - self._prev_leg_target).square().mean(dim=1).sqrt()
         self._prev_leg_target = target.clone()
+        self._redraw_delays()
         # the policies observe what they asked for (applied_actions); the robot gets it _delay_steps substeps late
         for term, history in zip(self._delay_terms, self._target_history):
             history[:] = history.roll(1, dims=1)
@@ -266,6 +269,25 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self._prepose.apply_support(self.episode_length_buf * self.step_dt)
         self._substep += 1
         self.action_manager.apply_action()
+
+    def _draw_delay_time(self, count: int) -> torch.Tensor | None:
+        """(count,) s until the next draw of the action delay within an episode (cfg.action_delay_redraw_s), or None."""
+        if not self.cfg.action_delay_redraw_s:
+            return None
+        low, high = self.cfg.action_delay_redraw_s
+        return low + (high - low) * torch.rand(count, device=self.device)
+
+    def _redraw_delays(self) -> None:
+        """Once per policy step: draw a new action delay for the envs whose time has run out, and their next time."""
+        if not self._target_history or self._delay_left_s is None:
+            return
+        self._delay_left_s -= self.step_dt
+        due = self._delay_left_s <= 0.0
+        low, high = self.effective_delay_range()
+        drawn = torch.randint(low, high + 1, (self.num_envs,), device=self.device)
+        self._delay_steps = torch.where(due, drawn, self._delay_steps)
+        self._delay_left_s = torch.where(due, self._draw_delay_time(self.num_envs), self._delay_left_s)
+        self._refresh_delay_back()
 
     def _refresh_delay_back(self) -> None:
         """Precompute the history lookup index per physics substep (ceil((delay_steps - k) / decimation))."""
@@ -398,6 +420,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
         if self._target_history:
             low, high = self.effective_delay_range()
             self._delay_steps[env_ids] = torch.randint(low, high + 1, (len(env_ids),), device=self.device)
+            if self._delay_left_s is not None:
+                self._delay_left_s[env_ids] = self._draw_delay_time(len(env_ids))
             self._refresh_delay_back()
             for term, history in zip(self._delay_terms, self._target_history):
                 history[env_ids] = lab_data(self._robot).joint_pos[env_ids][:, term._joint_ids].unsqueeze(1)
