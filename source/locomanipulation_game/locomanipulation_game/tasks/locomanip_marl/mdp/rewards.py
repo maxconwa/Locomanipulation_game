@@ -453,3 +453,126 @@ def pose_target_linear(env: ManagerBasedRLEnv, command_name: str, pos_cap: float
     outside the kernel, capped so a far pelvis pays no more."""
     dist, yaw, active = env.command_manager.get_term(command_name).pose_target_error()
     return (dist.clamp(max=pos_cap) + yaw_scale * yaw.clamp(max=yaw_cap)) * active.float()
+
+
+def _near_goal(env: ManagerBasedRLEnv, command_name: str, pos_tol: float, rot_tol: float) -> torch.Tensor:
+    """(num_envs, arms): each arm on an arm goal (not the rest pose) within pos_tol (m) and rot_tol (rad)."""
+    term = env.command_manager.get_term(command_name)
+    pos_error, rot_error = term.errors()
+    goal = (term.arm_mode & ~term.rest_goal).unsqueeze(1)
+    return (pos_error < pos_tol) & (rot_error < rot_tol) & goal
+
+
+def arm_settle_exp(env: ManagerBasedRLEnv, command_name: str, pos_std: float, rot_std: float) -> torch.Tensor:
+    """Mean over the arms of exp(-(d / pos_std)^2 - (theta / rot_std)^2): tight kernel on position and rotation."""
+    term = env.command_manager.get_term(command_name)
+    pos_error, rot_error = term.errors()
+    k = torch.exp(-(pos_error / pos_std).square() - (rot_error / rot_std).square()).mean(dim=1)
+    return k * (term.arm_mode & ~term.rest_goal).float()
+
+
+def arm_near_goal_velocity_l2(env: ManagerBasedRLEnv, command_name: str, pos_tol: float, rot_tol: float,
+                              ang_weight: float = 0.1) -> torch.Tensor:
+    """Summed over the arms within pos_tol / rot_tol of their goal: wrist squared speed relative to its goal frame."""
+    term = env.command_manager.get_term(command_name)
+    data = lab_data(env.scene[term.cfg.asset_name])
+    v = data.body_lin_vel_w[:, term.body_ids]
+    w = data.body_ang_vel_w[:, term.body_ids]
+    fixed = getattr(term, "world_fixed", torch.zeros_like(v[..., 0], dtype=torch.bool)).unsqueeze(-1)
+    v = torch.where(fixed, v, v - data.root_lin_vel_w.unsqueeze(1))
+    w = torch.where(fixed, w, w - data.root_ang_vel_w.unsqueeze(1))
+    cost = v.square().sum(dim=-1) + ang_weight * w.square().sum(dim=-1)
+    return (cost * _near_goal(env, command_name, pos_tol, rot_tol).float()).sum(dim=1)
+
+
+def arm_near_goal_action_rate_l2(env: ManagerBasedRLEnv, command_name: str, action_name: str, pos_tol: float,
+                                 rot_tol: float) -> torch.Tensor:
+    """Arms' raw action rate squared and summed while both wrists are within pos_tol / rot_tol."""
+    rate = rate_l2(env, _action_term_slice(env, action_name))
+    return rate * _near_goal(env, command_name, pos_tol, rot_tol).all(dim=1).float()
+
+
+def torso_near_goal_velocity_l2(env: ManagerBasedRLEnv, command_name: str, asset_cfg: SceneEntityCfg, pos_tol: float,
+                                rot_tol: float) -> torch.Tensor:
+    """asset_cfg's joints' squared velocity summed while any wrist is within pos_tol / rot_tol of its goal."""
+    dq = joint_speed(env.scene[asset_cfg.name])[:, asset_cfg.joint_ids]
+    return dq.square().sum(dim=1) * _near_goal(env, command_name, pos_tol, rot_tol).any(dim=1).float()
+
+
+def joint_near_limit_sq(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, limit: float, margin: float) -> torch.Tensor:
+    """Summed over asset_cfg's joints: ((|q| - (limit - margin)) / margin)^2 clamped to [0, 1] before squaring."""
+    q = lab_data(env.scene[asset_cfg.name]).joint_pos[:, asset_cfg.joint_ids].abs()
+    return ((q - (limit - margin)) / margin).clamp(0.0, 1.0).square().sum(dim=1)
+
+
+def stance_symmetry_l2(env: ManagerBasedRLEnv, left_cfg: SceneEntityCfg, right_cfg: SceneEntityCfg,
+                       mirror: tuple[float, ...], roll_weight: float = 1.0,
+                       command_name: str = "base_velocity") -> torch.Tensor:
+    """While standing is commanded: sum of (q_left - mirror * q_right)^2 plus roll_weight * roll^2."""
+    data = lab_data(env.scene[left_cfg.name])
+    sign = torch.tensor(mirror, device=env.device)
+    diff = data.joint_pos[:, left_cfg.joint_ids] - sign * data.joint_pos[:, right_cfg.joint_ids]
+    g = data.projected_gravity_b
+    roll = torch.atan2(g[:, 1], -g[:, 2])
+    cost = diff.square().sum(dim=1) + roll_weight * roll.square()
+    return cost * standing_command(env, env.command_manager.get_command(command_name)).float()
+
+
+def arm_near_goal_residual_l2(env: ManagerBasedRLEnv, command_name: str, action_name: str, pos_tol: float,
+                              rot_tol: float) -> torch.Tensor:
+    """Arms' integrated residual squared and summed while both wrists are within pos_tol / rot_tol."""
+    residual = env.action_manager.get_term(action_name)._residual
+    return residual.square().sum(dim=1) * _near_goal(env, command_name, pos_tol, rot_tol).all(dim=1).float()
+
+
+def stance_height_exp(env: ManagerBasedRLEnv, height: float, std: float, arm_command_name: str,
+                      command_name: str = "base_velocity") -> torch.Tensor:
+    """exp(-((h - height) / std)^2) on pelvis height while standing and the arm goal needs no crouch."""
+    data = lab_data(env.scene["robot"])
+    h = data.root_pos_w[:, 2] - ground_height(env)
+    arm = env.command_manager.get_term(arm_command_name)
+    free = ~(arm.needs_legs & arm.arm_mode)
+    still = standing_command(env, env.command_manager.get_command(command_name))
+    return torch.exp(-((h - height) / std).square()) * (free & still).float()
+
+
+def walk_height_exp(env: ManagerBasedRLEnv, height: float, std: float, arm_command_name: str,
+                    command_name: str = "base_velocity", ramped: bool = True) -> torch.Tensor:
+    """exp(-((h - height) / std)^2) on pelvis height while walking and the arm goal needs no crouch (ramped)."""
+    data = lab_data(env.scene["robot"])
+    h = data.root_pos_w[:, 2] - ground_height(env)
+    arm = env.command_manager.get_term(arm_command_name)
+    free = ~(arm.needs_legs & arm.arm_mode)
+    moving = ~standing_command(env, env.command_manager.get_command(command_name))
+    out = torch.exp(-((h - height) / std).square()) * (free & moving).float()
+    if ramped:
+        out = out * float(getattr(env, "action_accel_scale", 1.0))
+    return out
+
+
+def stance_pitch_exp(env: ManagerBasedRLEnv, std: float, arm_command_name: str,
+                     command_name: str = "base_velocity") -> torch.Tensor:
+    """exp(-(pitch / std)^2) on pelvis pitch while standing and the arm goal needs no crouch."""
+    data = lab_data(env.scene["robot"])
+    g = data.projected_gravity_b
+    pitch = torch.atan2(g[:, 0], -g[:, 2])
+    arm = env.command_manager.get_term(arm_command_name)
+    free = ~(arm.needs_legs & arm.arm_mode)
+    still = standing_command(env, env.command_manager.get_command(command_name))
+    return torch.exp(-(pitch / std).square()) * (free & still).float()
+
+
+def arm_near_goal_residual_aged(env: ManagerBasedRLEnv, command_name: str, action_name: str, pos_tol: float,
+                                rot_tol: float, ramp_s: float, max_scale: float) -> torch.Tensor:
+    """arm_near_goal_residual_l2 scaled by min(goal_age / ramp_s, max_scale)."""
+    term = env.command_manager.get_term(command_name)
+    scale = (term.goal_age / ramp_s).clamp(max=max_scale)
+    return arm_near_goal_residual_l2(env, command_name, action_name, pos_tol, rot_tol) * scale
+
+
+def arm_settle_early(env: ManagerBasedRLEnv, command_name: str, pos_tol: float, rot_tol: float,
+                     tau: float) -> torch.Tensor:
+    """exp(-goal_age / tau) while both wrists are within pos_tol / rot_tol of an arm goal."""
+    term = env.command_manager.get_term(command_name)
+    inside = _near_goal(env, command_name, pos_tol, rot_tol).all(dim=1)
+    return torch.exp(-term.goal_age / tau) * inside.float()
