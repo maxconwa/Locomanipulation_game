@@ -6,7 +6,7 @@ stay up, did anything e-stop or fault, did only golem_safety write /lowcmd, and 
 From the sim's own recording (sim.npz, 50 Hz: the pelvis's pose, the whole qpos; model.mjb for the joints' places)
 the truth, not the robot's estimate: per program segment (events.json's marks, sim time), the pelvis velocity in its
 yaw frame (central differences over 0.1 s) and yaw rate, resampled to 100 Hz; scored per move (its first second left
-out) with the sport-mode tracking code (evals/common/legs_metrics.py): direction cos and turn sense, the gate's
+out) with the sport-mode tracking code (legs_metrics.py): direction cos and turn sense, the gate's
 criteria, plus linear and angular error and the feet's lift from the leg angles. Falls: the pelvis tilted past
 fall_tilt_rad or under fall_height_m after the band's release. E-stops: golem_safety's estop_command_written or
 estop diagnostic lines in launch.log. Faults: a "fault" node state. Arm goals (/grasp_frame_target, drive.py): a goal
@@ -37,9 +37,9 @@ import numpy as np
 import yaml
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))  # the repo root
-from evals.common import legs_metrics as lm  # noqa: E402
-from evals.common import sportmode as S  # noqa: E402
 from evals.deploy.golem import controllers  # noqa: E402
+from evals.deploy.golem import legs_metrics as lm  # noqa: E402
+from evals.deploy.golem import sportmode as S  # noqa: E402
 
 GATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gate.yaml")
 LEG_NAMES = ["left_hip_yaw_joint", "left_hip_pitch_joint", "left_hip_roll_joint", "left_knee_joint",

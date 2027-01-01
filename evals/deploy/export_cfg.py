@@ -1,5 +1,5 @@
-"""What the MuJoCo tools and the export share: the assets' path, and a training run's settings read from its
-params/env.yaml (the IMU, the target clip, and what lmg_deploy takes over its deploy template). Imports only the
+"""A training run's settings for its export, read from its params/env.yaml (the IMU, the target clip, and what GOLEM's
+controller takes over the deploy template), and the assets' path. Imports only the
 standard library (yaml lazily), so the Isaac tools can import it before AppLauncher.
 """
 
@@ -69,6 +69,22 @@ def read_imu(run_dir: Path) -> dict:
             "gyro_lowpass_hz": float(env["gyro_lowpass_hz"]), "acc": "dropped"}
 
 
+def read_prepose_ranges(run_dir: Path) -> dict[str, list[float]]:
+    """joint name -> [low, high] rad from the default pose: the starts the run trained from (events.prepose joint_ranges). GOLEM engages a
+    policy only from inside them (its h12.yaml prepose_ranges)."""
+    import re
+
+    env = _yaml_load_any((Path(run_dir) / "params" / "env.yaml").read_text())
+    patterns = env["events"]["prepose"]["params"]["joint_ranges"]
+    out = {}
+    for joint in env["observations"]["legs"]["joint_pos"]["params"]["asset_cfg"]["joint_names"]:
+        hits = [v for e, v in patterns.items() if re.fullmatch(e, joint)]
+        if len(hits) != 1:
+            raise ValueError(f"{joint}: {len(hits)} entries in events.prepose joint_ranges")
+        out[joint] = [float(v) for v in hits[0]]
+    return out
+
+
 def read_target_limits(run_dir: Path) -> dict[str, tuple[float, float]]:
     """joint name -> (low, high) a run's action terms clipped every target into (at least 1 deg inside GOLEM's position e-stop,
     actions.*.joint_limits in params/env.yaml)."""
@@ -78,6 +94,14 @@ def read_target_limits(run_dir: Path) -> dict[str, tuple[float, float]]:
         for name, bounds in actions[term]["joint_limits"].items():
             limits[name] = (float(bounds[0]), float(bounds[1]))
     return limits
+
+
+WAYPOINT_KEYS = {"cap": "waypoint_cap", **{k: k for k in (
+    "speed_gain", "turn_gain", "max_speed", "max_turn_rate", "arrive_pos", "arrive_yaw", "restart_pos", "restart_yaw")}}
+"""export.yaml's waypoint block: its keys, and mdp.WaypointCommandCfg's names for them. GOLEM reads these names."""
+WAYPOINT_TERMS = {"legs": "waypoint", "arms": "waypoint_velocity"}
+"""A pose policy's names for each actor's velocity_commands, at the same place and as long: a controller that knows only velocity policies
+refuses a term it doesn't know, where it would run the policy wrongly without a word."""
 
 
 def read_deploy_settings(run_dir: Path) -> dict:
@@ -93,7 +117,11 @@ def read_deploy_settings(run_dir: Path) -> dict:
       arm_ik                      mdp.IKPostureArmAction's settings and mdp.ArmTargetsCommand's joint solve (the solve's
                                   joint limits are export_marl.py's, from the goal pool)
       gait_period, zero_cmd_eps, command_ranges, command_filter_tau   the gait clock and the velocity command
-      command_sampler             mdp.ModalVelocityCommand's draw (evals.common.legs_scorecard.sampled_program)
+      command_sampler             mdp.ModalVelocityCommand's draw
+      waypoint                    only for a pose policy (LocoManip-Marl-Waypoint-v0), WAYPOINT_KEYS: the legs'
+                                  velocity_commands hold the way left to a pose (x, y in m, turn left in rad), the arms'
+                                  the reference velocity these settings make of it, and the two terms are called
+                                  WAYPOINT_TERMS. No such block: a velocity policy
       arm_goals                   whether the run trained arm goals at all (arm_goal_prob > 0)
       arm_goal_sampler            mdp.ArmTargetsCommand's draw: pair_retries, pair_torso_tol, the curriculum's levels
                                   and height offsets, and the wrist's up cone (the pool file is export_marl.py's)
@@ -178,6 +206,7 @@ def read_deploy_settings(run_dir: Path) -> dict:
         "command_ranges": ranges(),
         "command_filter_tau": float(velocity["command_filter_tau"]),
         "command_sampler": {"ranges": ranges(), **{key: plain(velocity[key]) for key in sampler_keys if key in velocity}},
+        **({"waypoint": {key: float(velocity[name]) for key, name in WAYPOINT_KEYS.items()}} if "waypoint_cap" in velocity else {}),
         "arm_goals": float(arm_cmd["arm_goal_prob"]) > 0.0,
         "arm_goal_sampler": {
             "curriculum_levels": int(arm_cmd["curriculum_levels"]),
@@ -198,7 +227,8 @@ def read_deploy_settings(run_dir: Path) -> dict:
         # legs whose gait clock runs on after the command until they are at the target: only their own training's rule does that
         **({"clock_rule": True} if any((env.get("short_moves") or {}).get(k) for k in ("correct", "whole")) else {}),
         **({"target": env["target"]} if env.get("target") else {}),  # legs that walk to targets (evals/common/target_walk.py)
-        **{f"{agent}_obs_terms": [name for name, term in env["observations"][agent].items()
+        **{f"{agent}_obs_terms": [WAYPOINT_TERMS[agent] if name == "velocity_commands" and "waypoint_cap" in velocity else name
+                                  for name, term in env["observations"][agent].items()
                                   if isinstance(term, dict) and "func" in term] for agent in actors},
     }
 

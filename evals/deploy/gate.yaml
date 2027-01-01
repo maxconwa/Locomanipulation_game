@@ -61,22 +61,52 @@ parity:                      # evals/deploy/parity.py (Isaac): GOLEM's whole-bod
   # a port bug shows on most steps.
   solve_fail_share: 0.04
 
-stress:                      # evals/deploy/stress_mujoco.py
-  # conditions whose cells must not fall at all (standard grid); hang_contact*: the real engage, on the gantry with the
-  # feet on the ground (hang_contact_hw_drive: with the hardware effects and the robot's hip-roll drive)
-  zero_fall_cells: [nominal, hw, hang_contact, hang_contact_hw, hang_contact_hw_drive]
-  # run and reported, never gated: engaged 8 cm up in the air, which the robot never is (it is engaged with its feet on
-  # the ground; the alignment session's decision, 12-14)
-  report_only: [hang, hang_hw]
-  long_conditions: [nominal, hw, hang, hang_hw, hang_contact_hw_drive]   # 180 s stands, zero command: no falls
-  small60_conditions: [nominal, hw, hang, hang_hw, hang_contact_hw_drive, strength085]  # a small command after a 60 s stand: no falls
-  seeds: 8
-  pp_seeds: 4                # the pre-pose engage grid: every cell passes its own marks
-  no_estop: true             # no run of the gated cells above trips GOLEM's safety-layer e-stop from its first foot
-                             # contact on: a reported angle past 1 deg inside its measured stop (the ankles 1 deg +
-                             # 0.02; assets/h1_2_limits.py), or a reported |dq| or motor |tau| past safety_config's
-                             # limits.estop (the joint table's velocity / effort x its ratios). What the safety layer
-                             # would not stop passes (Max, 2026-12-17); the falls and the engage's balance (stance
-                             # pitch) stay gated
-  safety_config: relax_safety_split   # golem_safety's H1-2 config, the one lmg_real and lmg_sim launch by default
-                             # (the airborne part of hang's 8 cm lift is recorded, not gated), falls included
+stress:                      # evals/deploy/stress_physx.py, in PhysX at 100 Hz (until 2027-01-01: MuJoCo at 500 Hz)
+  num_envs: 256              # robots per condition; every one goes through every part
+  goals: 8                   # hand goals per robot, standing and walking
+  # the simulated robot every policy is judged on, as the built env reports it; anything else is NOT RUN
+  robot: {physics_dt: 0.01, decimation: 1, colliders: full, feet: block, one_friction: true, one_joint_speed: true,
+          target_delay_steps: [1, 3], imu_lag_steps: [0, 0], strength: [1.0, 1.0], estop_margins: [1.0, 1.0]}
+  robot_in:                  # what a condition changes of it
+    hw: {target_delay_steps: [2, 2], strength: [0.85, 0.85]}
+    late_imu: {imu_lag_steps: [2, 3]}
+  goal_pool_sum: null        # the hand goals' pool (the sum of its poses): every policy draws from the same one. To come from BEST's run
+  # Per condition and part (stress_physx.py says what they are), the most that passes. fell, estop: robots (hands_*: goals) that fell or
+  # tripped GOLEM's e-stop at its own limits; what the safety layer would not stop passes (Max, 2026-12-17). null: not set yet, NOT RUN.
+  # 0: kept from the MuJoCo stress part's marks: no falls and no e-stops, nominal and with the hardware's errors, standing 180 s and on a small
+  #    order after 60 s, both also after the real engage; at the engage on the ground with the gantry carrying a part of the weight; and
+  #    hung, lowered and let go (the old pp_hung)
+  # stance_pitch_max_deg 2.0: kept too: from 2 s after the gantry has let go, no robot's mean pelvis pitch further from upright
+  # pitch_p95_deg, roll_p95_deg 5.0: evals/isaac/metrics.py's for the same stance, 95 % of all robots and steps
+  # lean_deg: new: how far the robots lean on average while they stand, forward, back or to a side
+  # The nulls are to come from BEST's own numbers here (100hz_baseline_124800 as GOLEM runs it, the arms' residual off; seeds 42, 43, 44,
+  #    the worst of the three), before a new policy is looked at
+  # Of the old marks these have no counterpart: the rope kept on after the engage, the gyro's vibration four times as strong, and the
+  # two engages from joint angles measured on the robot (training's pre-pose range is drawn instead)
+  # Reported only: nominal_lower_release (the old hang: reported only then too), sway, the legs' errors, where short moves end
+  marks:
+    nominal: &kept
+      partial_engage: {fell: 0, estop: 0, stance_pitch_max_deg: 2.0, pitch_p95_deg: 5.0, roll_p95_deg: 5.0}
+      perturbed_lower_release: {fell: 0, estop: 0, stance_pitch_max_deg: 2.0, pitch_p95_deg: 5.0, roll_p95_deg: 5.0}
+      stand: {fell: 0, estop: 0, lean_deg: null}
+      small60: {fell: 0, estop: 0}
+      moves: {fell: null, estop: null}
+      hands_standing: {fell: null, estop: null, end_pos_err_mean_mm: null}
+      hands_walking: {fell: null, estop: null, end_pos_err_mean_mm: null}
+      short_moves: {fell: null, estop: null}
+    hw: *kept
+    late_imu:                # new: the torso's orientation as late as on the robot
+      partial_engage: {fell: null, estop: null, stance_pitch_max_deg: 2.0, pitch_p95_deg: 5.0, roll_p95_deg: 5.0}
+      perturbed_lower_release: {fell: null, estop: null, stance_pitch_max_deg: 2.0, pitch_p95_deg: 5.0, roll_p95_deg: 5.0}
+      stand: {fell: null, estop: null, lean_deg: null}
+      small60: {fell: null, estop: null}
+      moves: {fell: null, estop: null}
+      hands_standing: {fell: null, estop: null, end_pos_err_mean_mm: null}
+      hands_walking: {fell: null, estop: null, end_pos_err_mean_mm: null}
+      short_moves: {fell: null, estop: null}
+  # pushes of 0.25 s at the pelvis of a standing robot, from any side, nominal. falls: the most robots of num_envs that may fall at that force;
+  # to come from BEST's, as above. Only light ones: hard shoves don't decide (Max), nor do stalls of the controller's computer (Max), which no
+  # part has
+  pushes:
+    num_envs: 4098
+    falls: {10: null, 20: null, 30: null, 40: null, 50: null}

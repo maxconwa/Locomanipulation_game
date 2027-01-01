@@ -1,26 +1,34 @@
-"""The gate judges only what its own programs wrote in this run (evals/deploy/gate.py), and the evals refuse another MuJoCo
-than the tests' (evals/mujoco/version.py). No simulator: run() is replaced. python -m evals.deploy.test_gate_own_results"""
+"""The gate judges only what its own programs wrote in this run (evals/deploy/gate.py), and never passes what it
+did not judge. No simulator: run() is replaced. python -m evals.deploy.test_gate_own_results"""
 import argparse
+import copy
 import json
-import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-import mujoco
 import yaml
 
 from evals.deploy import gate as G
 
-CFG = yaml.safe_load(open(G.HERE / "gate.yaml"))
+MARKS = yaml.safe_load(open(G.HERE / "gate.yaml"))
+CFG = copy.deepcopy(MARKS)   # with every mark set: BEST's are filled in by hand
+for _parts in CFG["stress"]["marks"].values():
+    for _marks in _parts.values():
+        _marks.update({k: 2 for k, v in _marks.items() if v is None})
+CFG["stress"]["pushes"]["falls"] = {k: 2 for k in CFG["stress"]["pushes"]["falls"]}
+CLEAN = {"fell": 0, "estop": 0, "stance_pitch_max_deg": 1.0, "lean_deg": 1.0, "pitch_p95_deg": 1.0, "roll_p95_deg": 1.0, "end_pos_err_mean_mm": 1.0}
+PARTS = ("stand", "small60", "moves", "hands_standing", "hands_walking", "short_moves")
+CFG["stress"]["goal_pool_sum"] = 7.0
+STRESS = {"goal_pool_sum": 7.0, "parts": {"engage": {"partial_engage": CLEAN, "perturbed_lower_release": CLEAN}, **{p: CLEAN for p in PARTS}}}
+PUSHES = {"pushes": {str(n): {"falls": 0, "of": 4098} for n in (10, 20, 30, 40, 50)}}
 GOOD = {"parity": ("parity.json", {"worst_abs_diff": {"legs": 1e-7}, "controller_refused": None, "over": {}}),
         "golem": ("score.json", {"passed": True, "checks": [], "moves": []}),
-        "stress": ("summary.json", {"cells": {}, "pp_cells": {}})}
+        "stress": ("stress.json", STRESS)}
 CHECKS = {"parity": G.check_parity, "golem": G.check_golem, "stress": G.check_stress}
 
 
-def judge(d: Path, check: str, code: int, writes: bool):
+def judge(d: Path, check: str, code: int, writes: bool, marks=None, checkpoint="/here/run/checkpoints/agent_5.pt"):
     """The check's (status, detail) in d when its program ends with code and writes a good result or none."""
     name, result = GOOD[check]
 
@@ -30,13 +38,21 @@ def judge(d: Path, check: str, code: int, writes: bool):
             return 2                                             # as GOLEM's tests/sim/common.sh: it takes an empty folder only
         if writes:
             out.mkdir(parents=True, exist_ok=True)
-            (out / name).write_text(json.dumps(result))
+            told = dict(result)
+            if check == "stress":
+                condition = cmd[cmd.index("--condition") + 1]
+                told.setdefault("robot", {**CFG["stress"]["robot"], **CFG["stress"]["robot_in"].get(condition, {})})
+                if "pushes" in cmd:
+                    told["parts"] = PUSHES
+            (out / name).write_text(json.dumps(told))
         return code
+    (d / "export.yaml").write_text("arm_residual_scales: [0.1]\nsource: {checkpoint: /there/run/checkpoints/agent_5.pt}\n")
+    (d / "h12.yaml").write_text("arm_goal_sampler: {}\n")
     was, G.run = G.run, program
     try:
-        a = argparse.Namespace(checkpoint="c", golem="g", isaac_python="p", workers=1, drive="off", imu_calibration_file=None,
+        a = argparse.Namespace(checkpoint=checkpoint, golem="g", isaac_python="p", seed=42, imu_calibration_file=None,
                                controller="lmg_deploy", mirrored_legs=False)
-        return CHECKS[check](a, CFG, d, Path("export"))[:2]
+        return CHECKS[check](a, CFG if marks is None else marks, d, d)[:2]
     finally:
         G.run = was
 
@@ -50,7 +66,7 @@ def test_an_old_result_is_never_judged():
             assert judge(d, check, 0, False)[0] == G.NOT_RUN, check
             assert judge(d, check, 0, True)[0] == G.PASS, check              # and the same folder can be used again, GOLEM's too
             kept = [p for p in d.iterdir() if ".before_" in p.name]
-            assert kept and all((p / GOOD[check][0]).is_file() for p in kept)     # nothing is deleted
+            assert kept and all(len(list(p.iterdir())) == 1 for p in kept)     # nothing is deleted
 
 
 def test_a_pass_needs_a_good_end():
@@ -59,13 +75,13 @@ def test_a_pass_needs_a_good_end():
             assert judge(Path(t), check, 1, True)[0] == G.NOT_RUN, check
 
 
-def judged_as(check: str, code: int, **change):
+def judged_as(check: str, code: int, marks=None, **change):
     """The check's (status, detail) when its program ends with code and writes the good result changed so."""
     name, good = GOOD[check]
     GOOD[check] = name, {**good, **change}
     try:
         with tempfile.TemporaryDirectory() as t:
-            return judge(Path(t), check, code, True)
+            return judge(Path(t), check, code, True, marks)
     finally:
         GOOD[check] = name, good
 
@@ -107,8 +123,10 @@ def test_a_stopped_gate_leaves_no_verdict():
 
 def test_a_part_that_does_not_decide_is_told_and_nothing_more():
     """The verdict with a failed planned part: reported only (gate.yaml's decides), and told above the table; with decides true it fails."""
-    was, argv = (G.check_golem, G.check_planned), sys.argv
-    G.check_golem, G.check_planned = (lambda *_: (G.PASS, "fine", {})), (lambda *_: (G.FAIL, "fell", {}))
+    names = ("check_metric_code", "check_parity", "check_stress", "check_golem", "check_planned")
+    was, argv = [getattr(G, n) for n in names], sys.argv
+    for n in names:
+        setattr(G, n, (lambda *_: (G.FAIL, "fell", {})) if n == "check_planned" else (lambda *_: (G.PASS, "fine", {})))
     try:
         for decides, verdict in ((False, "PASS"), (True, "FAIL")):
             with tempfile.TemporaryDirectory() as t:
@@ -116,7 +134,7 @@ def test_a_part_that_does_not_decide_is_told_and_nothing_more():
                 assert marks["planned"]["decides"] is False
                 marks["planned"]["decides"] = decides
                 Path(t, "gate.yaml").write_text(yaml.safe_dump(marks))
-                sys.argv = ["gate", "--export", t, "--out", t, "--only", "golem,planned", "--gate", f"{t}/gate.yaml"]
+                sys.argv = ["gate", "--export", t, "--out", t, "--gate", f"{t}/gate.yaml"]
                 assert G.main() == (0 if verdict == "PASS" else 1)
                 page = Path(t, "report.md").read_text()
                 assert json.loads(Path(t, "report.json").read_text())["verdict"] == verdict and "fell" in page
@@ -125,17 +143,101 @@ def test_a_part_that_does_not_decide_is_told_and_nothing_more():
             sys.argv = ["gate", "--export", t, "--out", t, "--only", "planned"]
             assert G.main() == 1
     finally:
-        (G.check_golem, G.check_planned), sys.argv = was, argv
+        for n, f in zip(names, was):
+            setattr(G, n, f)
+        sys.argv = argv
 
 
-def test_another_mujoco_is_refused():
-    go = lambda **env: subprocess.run([sys.executable, "-c", "import evals.mujoco.sim"], cwd=G.REPO, capture_output=True, text=True,  # noqa: E731
-                                      env={**{k: v for k, v in os.environ.items() if k != "LMG_MUJOCO"}, **env})
-    other = go(LMG_MUJOCO="0.0.1")
-    assert other.returncode != 0 and f"MuJoCo {mujoco.__version__}" in other.stderr and "0.0.1" in other.stderr
-    assert go(LMG_MUJOCO=mujoco.__version__).returncode == 0
-    from evals.mujoco.version import WANTED
-    assert (go().returncode == 0) == (mujoco.__version__ == WANTED)
+def stress_as(part: str, condition="hw", marks=None, **change):
+    """check_stress's (status, detail) when one part's result is changed so, in every condition's file."""
+    parts = json.loads(json.dumps(STRESS["parts"]))   # no two parts the same object
+    (parts["engage"] if part in parts["engage"] else parts)[part].update(change)
+    return judged_as("stress", 0, marks, parts=parts)
+
+
+def test_stress_fails_on_each_mark():
+    for part, change in (("stand", {"fell": 1}), ("small60", {"estop": 1}), ("partial_engage", {"stance_pitch_max_deg": 2.1}), ("stand", {"lean_deg": 2.9}), ("partial_engage", {"pitch_p95_deg": 5.1}), ("moves", {"fell": 3}),
+                         ("hands_walking", {"end_pos_err_mean_mm": 2.1}), ("hands_standing", {"end_pos_err_mean_mm": float("nan")})):
+        status, detail = stress_as(part, **change)
+        assert status == G.FAIL and f"hw {part}: {next(iter(change))}" in detail, (part, status, detail)
+    PUSHES["pushes"]["20"]["falls"] = 3
+    try:
+        status, detail = judged_as("stress", 0)
+        assert status == G.FAIL and "push 20 N" in detail
+    finally:
+        PUSHES["pushes"]["20"]["falls"] = 0
+
+
+def test_stress_needs_every_mark_part_and_the_right_robot():
+    open_marks = copy.deepcopy(CFG)
+    open_marks["stress"]["marks"]["nominal"]["stand"]["fell"] = None
+    status, detail = judged_as("stress", 0, open_marks)
+    assert status == G.NOT_RUN and "marks not set in gate.yaml: nominal stand fell" in detail
+    assert judged_as("stress", 0, parts={k: v for k, v in STRESS["parts"].items() if k != "moves"})[0] == G.FAIL
+    assert judged_as("stress", 0, robot={**CFG["stress"]["robot"], "feet": "mesh"})[0] == G.NOT_RUN
+    assert judged_as("stress", 0, robot=CFG["stress"]["robot"])[0] == G.NOT_RUN   # hw without its late targets
+    assert judged_as("stress", 0, goal_pool_sum=8.0)[0] == G.NOT_RUN
+    with tempfile.TemporaryDirectory() as t:
+        status, detail = judge(Path(t), "stress", 0, True, checkpoint="/here/run/checkpoints/agent_6.pt")
+        assert status == G.NOT_RUN and "made from" in detail
+
+
+def test_what_was_left_out_is_no_pass():
+    was, argv, commit = G.check_golem, sys.argv, G.commit
+    G.commit = lambda repo: "main abc1234"
+    G.check_golem = lambda *_: (G.PASS, "fine", {})
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            export = Path(t, "lmg_h12")
+            export.mkdir()
+            (export / "export.yaml").write_text("a: 1\n")
+            sys.argv = ["gate", "--export", str(export), "--out", f"{t}/there", "--only", "golem"]
+            assert G.main() == 1 and json.loads(Path(t, "there/report.json").read_text())["verdict"] == G.INCOMPLETE
+            take = ["gate", "--export", str(export), "--out", f"{t}/here", "--only", "planned", "--take", f"{t}/there/report.json"]
+            sys.argv = take
+            G.main()
+            assert json.loads(Path(t, "here/report.json").read_text())["checks"]["golem"]["status"] == G.PASS
+
+            def refused(why):
+                try:
+                    G.main()
+                except SystemExit as e:
+                    assert why in str(e), e
+                else:
+                    raise AssertionError(f"took it: {why}")
+            there = Path(t, "there/report.json")
+            good = there.read_text()
+            there.write_text(json.dumps({**json.loads(good), "gate": {}}))
+            refused("other marks")
+            there.write_text(json.dumps({**json.loads(good), "golem": "main abc9999"}))
+            refused("GOLEM at abc9999")
+            there.write_text(good)
+            G.commit = lambda repo: "main abc1234-dirty"
+            refused("committed")
+            G.commit = lambda repo: "main abc1234"
+            (export / "export.yaml").write_text("a: 2\n")   # another export than the one judged there
+            refused("another export")
+    finally:
+        G.check_golem, sys.argv, G.commit = was, argv, commit
+
+
+def test_a_failed_export_leaves_no_verdict():
+    was, argv = G.staged, sys.argv
+
+    def fails(*_):
+        raise RuntimeError("no export")
+    G.staged = fails
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / "report.json").write_text('{"verdict": "PASS"}')
+            sys.argv = ["gate", "--checkpoint", f"{t}/run/checkpoints/agent_5.pt", "--out", t]
+            try:
+                G.main()
+            except RuntimeError:
+                pass
+            assert not (Path(t) / "report.json").exists()
+    finally:
+        G.staged, sys.argv = was, argv
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""The scorecard's metric code (evals/common/sportmode.py, copied from the report's analysis, and legs_metrics.py) on
+"""The scorecard's metric code (evals/deploy/golem/sportmode.py, copied from the report's analysis, and legs_metrics.py) on
 the real sport-mode bags reproduces the H1-2 Sport Mode Walking Report's sport-mode numbers: the tracking rows exactly
 as its results/*.json, and every row within the report's rounding. Reads the bags' grids and the report's results from
 the analysis dir (default ~/Downloads/HumanoidBags_extracted/analysis or $SPORTMODE_ANALYSIS_DIR; it imports none of
@@ -16,8 +16,8 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))  # the repo root
-from evals.common import legs_metrics as sm  # noqa: E402
-from evals.common import sportmode  # noqa: E402
+from evals.deploy.golem import legs_metrics as sm  # noqa: E402
+from evals.deploy.golem import sportmode  # noqa: E402
 
 DEFAULT_ANALYSIS_DIR = os.environ.get(
     "SPORTMODE_ANALYSIS_DIR", os.path.expanduser("~/Downloads/HumanoidBags_extracted/analysis"))

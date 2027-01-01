@@ -13,7 +13,7 @@ evals/
              moves; arms/ also get_crouch.py, get_skill_replay.py, skills_acceptance.py); sim.py (the policy loop
              in MuJoCo), colliders.py, drive.py (the hip rolls' drive; its fits: drive_fit/); almi.py (the ALMI
              baseline's legs in the same scorecards)
-  deploy/    gate.py + gate.yaml; golem/ (the run in GOLEM's sim); parity.py, stress_mujoco.py,
+  deploy/    gate.py + gate.yaml; golem/ (the run in GOLEM's sim); parity.py, stress_physx.py,
              test_sportmode_metrics.py
   policy_tests/  run.sh: the tests after every training, the same cases and marks in Isaac and MuJoCo
   paper/     run.py (the paper's MuJoCo evaluations over the reward-share grid), report.py (its tables and figures)
@@ -295,25 +295,8 @@ and every joint target 4 ms late (GOLEM's sim has drawn 4 to 16 ms per reset sin
 (the same episode step by step, and its Skills200k 105,600 coast numbers).
 
 Taken by `mujoco/{legs,arms}/get_scorecard.py`, `mujoco/arms/get_skill_replay.py` and `skills_acceptance.py`
-(`_drive` in the file names, `drive: on` in the conditions; a rigid result's are unchanged), `deploy/stress_mujoco.py`
-(every condition; the targets keep the condition's own delay, 4 ms nominal) and the gate (`--drive on`, passed to
-every stress job and recorded). The networks' rounding differs between torch versions (2.4 vs 2.7 moves an 11 s
+(`_drive` in the file names, `drive: on` in the conditions; a rigid result's are unchanged), while the MuJoCo evals were here. The networks' rounding differs between torch versions (2.4 vs 2.7 moves an 11 s
 rollout by ~2 cm), so compare numbers from the same python; `skills_acceptance` records its torch version.
-
-Every stress job also records GOLEM's safety-layer e-stop (`golem_safety`, the config `gate.yaml`
-`stress.safety_config` names: `relax_safety_split`, what `lmg_real` and `lmg_sim` launch): the angles the robot reports
-1 deg inside each measured stop (the ankles 1 deg + 0.02 rad; `assets/h1_2_limits.py`), and the reported |dq| and the
-motors' |tau| under the joint table's velocity and effort (`golem_safety/robots/h12.yaml`) times the config's
-`limits.estop` ratios, every physics step until the end or the fall step included, counted from the first step a foot
-is on the ground (the robot is engaged with its feet in contact; hang's legs flailing 8 cm up are recorded as
-`estop_all`, not gated). The cells give the share of runs that tripped it (falls or not), the smallest position margins
-and the largest |dq| and |tau| shares; with `gate.yaml` `stress.no_estop` (on) a trip in a gated cell fails the gate.
-The pre-pose engage cells pass on no fall, no e-stop and the stance's balance (pelvis pitch within +-2 deg from 2 s
-on); their target-jump, torque, knee and at-limit columns are reported only: what the safety layer would not stop
-passes. The real engage is `hang_contact*`: on the gantry with the feet on the ground, the rope carrying 40 % of
-the weight for 4 s, then released (`hang_contact_hw_drive`: with the hardware effects and always the hip-roll drive);
-these are gated. `hang`/`hang_hw` (engaged 8 cm up in the air, which the robot never is) are run and reported only
-(`gate.yaml` `report_only`).
 
 ## The deploy gate
 
@@ -321,15 +304,20 @@ these are gated. `hang`/`hang_hw` (engaged 8 cm up in the air, which the robot n
 python -m evals.deploy.gate --checkpoint <run>/checkpoints/agent_<N>.pt [--only ...] [--skip ...]
 ```
 
-Five checks, judged against `deploy/gate.yaml`: `metric_code` (the scorecards' metric code reproduces the sport-mode
-report); `parity` (GOLEM's whole-body controller against the training env, step by
-step, then on its own from training's pre-pose resets, Isaac); `stress` (MuJoCo: the
-hardware-perturbation grid, 180 s stands, a small command after 60 s, the pre-pose engage grid); `golem`
-(`deploy/golem/run.sh`: the export under that controller in GOLEM's RoboCasa sim with the full bringup, THE program on
-`/cmd_vel`, scored from the sim's own recording); `planned` (the same sim: arm moves golem_skills plans, measured
-against the checked path; reported only for now, `planned.decides` in gate.yaml). It uses `~/GOLEM` as it is checked out (the report records the
-commit). A check that cannot run is NOT RUN, which fails the gate: `metric_code` needs the sport-mode bags' analysis
-folder on the machine (`$SPORTMODE_ANALYSIS_DIR`, default `~/Downloads/HumanoidBags_extracted/analysis`), `parity` a
-controller in `~/GOLEM` that imports and accepts the export's format, `golem` and `planned` docker. `--controller
-lmg_deploy` judges a GOLEM from before golem_control (46a8ce6d). `scripts/train_candidate.sh`
-trains a candidate, scores its legs and arms and runs the gate (`GOLEM_RUN=1` adds the GOLEM run).
+With Isaac Lab 3.1's python (`PYTHONPATH` with `source/locomanipulation_game` and skrl, `CL_ASSETS_DIR` where the submodule is not checked
+out). Five checks, judged against `deploy/gate.yaml`:
+
+- `metric_code`: the GOLEM part's metric code reproduces the sport-mode report. It needs the sport-mode bags' analysis folder
+  (`$SPORTMODE_ANALYSIS_DIR`, default `~/Downloads/HumanoidBags_extracted/analysis`).
+- `parity`: GOLEM's whole-body controller against the training env, step by step, then on its own from training's pre-pose resets (PhysX).
+- `stress` (`deploy/stress_physx.py`): falls, e-stops, lean and hand errors in PhysX, on the same simulated robot for
+  every policy: nominal, with the hardware's errors, with the torso's orientation as late as on the robot; and light pushes.
+- `golem` (`deploy/golem/run.sh`): the export under that controller in GOLEM's RoboCasa sim with the full bringup, THE program on
+  `/cmd_vel`, scored from the sim's own recording. Docker, and GOLEM's recorded skill goals (`$SKILL_GOALS`).
+- `planned` (the same sim): arm moves golem_skills plans, measured against the checked path; reported only for now (`planned.decides`).
+
+It writes `<out>/lmg_h12`, the export as GOLEM can run it: what GOLEM's policy in use has set by hand is taken over, and the arms' learned
+correction is off if it is off there (`--residual as_trained` keeps it). It uses `~/GOLEM` as it is checked out (`--golem`). A check that
+cannot run is NOT RUN, which fails the gate; with a deciding check left out the verdict is INCOMPLETE. On two computers: run the GOLEM part on
+the other one with `--export <the copied lmg_h12> --out <dir> --only golem,planned`, then here the rest with `--take <its report.json>`, which
+refuses results of another export or another GOLEM. `deploy/break_export.py` makes an export with a fault, to see the gate fail.

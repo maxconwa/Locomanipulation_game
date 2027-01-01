@@ -77,8 +77,9 @@ def _body_vel(d) -> np.ndarray:
     return torch.stack([vx, vy, wz], dim=1).cpu().numpy()
 
 
-def _run_legs_arms_home(base, runner, *, num_segments: int, segment_s: float, seed: int) -> dict:
-    """Measure lower-body command-following error with arms held at home/rest."""
+def _run_legs_arms_home(base, runner, *, num_segments: int, segment_s: float, seed: int, hold_zero: bool = True) -> dict:
+    """Measure lower-body command-following error with arms held at home/rest: by plain zero targets, or (hold_zero False) by the arms'
+    own controller without the learned correction, as GOLEM holds them."""
     from locomanipulation_game.lab.view import data as lab_data
 
     torch.manual_seed(seed)
@@ -95,7 +96,7 @@ def _run_legs_arms_home(base, runner, *, num_segments: int, segment_s: float, se
 
     prepose_cfg.params["prob"] = 0.0
     arm.cfg.arm_goal_prob = 0.0
-    arm_action.cfg.hold_zero = True
+    arm_action.cfg.hold_zero = hold_zero
 
     dt = float(base.step_dt)
     seg_steps = int(round(segment_s / dt))
@@ -206,6 +207,7 @@ def _run_arms_phase(
     )
     ids = torch.arange(base.num_envs, dtype=torch.long, device=base.device)
     agent0 = base.possible_agents[0]
+    early = {"pre_walk_falls": 0, "pre_walk_estops": 0}  # in the second of walking before a goal, which the trackers don't see
 
     try:
         with torch.inference_mode():
@@ -214,6 +216,7 @@ def _run_arms_phase(
             runner.agent.reset_rnn(torch.ones(base.num_envs, dtype=torch.bool, device=base.device))
 
             for _ in range(num_goals):
+                fell_early, tripped_early = (torch.zeros(base.num_envs, dtype=torch.bool, device=base.device) for _ in range(2))
                 if walking:
                     orders.draw(ids)
                     vel.time_left[:] = 1.0e6
@@ -227,7 +230,11 @@ def _run_arms_phase(
                         actions = {a: outputs_[-1][a].get("mean_actions", outputs_[0][a]) for a in base.possible_agents}
                         obs, _, terminated, truncated, _ = base.step(actions)
                         states = base.state()
+                        fell_early |= terminated[agent0]
+                        tripped_early |= base.golem_tripped
                         runner.agent.reset_rnn(terminated[agent0] | truncated[agent0])
+                    early["pre_walk_falls"] += int(fell_early.sum())
+                    early["pre_walk_estops"] += int(tripped_early.sum())
                 else:
                     orders.stand(ids)
                     vel.time_left[:] = 1.0e6
@@ -298,7 +305,7 @@ def _run_arms_phase(
         vel.cfg.stop_after_walk_prob = orig_stop_prob
 
     if walking:
-        return {"arms": arm_tracker.summary(), "legs": legs_tracker.summary()}
+        return {"arms": {**arm_tracker.summary(), **early}, "legs": legs_tracker.summary()}
     return arm_tracker.summary()
 
 

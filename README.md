@@ -84,9 +84,8 @@ after a change to the task's code or config its `tests/test_drift.py` fails unti
   drive: spring 1500-2600 N m/rad, damper 5-20 N m s/rad per env, 20% rigid). Randomized: friction, torso mass, the
   arm links' masses (x0.8-1.35), motor gains and strength, encoder offsets, the IMU's bias, lag and noise; a third of the episodes start from the robot's pre-pose,
   standing or hung from a gantry. GOLEM's e-stops are checked and charged.
-- **Evaluation physics.** A policy is judged at 500 Hz, the rate of the robot's `/lowstate`: the MuJoCo scorecards and
-  the deploy gate's stress and GOLEM-sim checks, whatever rate it trained at. The Isaac evals and the gate's parity
-  check rebuild a run's own training env, at the rate it trained at (`<run>/params/env.yaml`).
+- **Evaluation physics.** The Isaac evals and the deploy gate's parity and stress parts run in PhysX at the rate the run
+  trained at (`<run>/params/env.yaml`; 100 Hz); the gate's GOLEM part runs in GOLEM's own simulator.
 
 `LocoManip-LegsOnly-v0` and `LocoManip-ArmsOnly-v0` are the same task with one agent's side switched off: the legs
 with the arms at rest and no reward share; the arms on a pinned pelvis with no curriculum (the standing reach only).

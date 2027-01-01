@@ -1,7 +1,7 @@
 """The arm goals drive.py sends in the GOLEM check: python -m evals.deploy.golem.goals <export dir> <arm_goals.npz>
 
 GOLEM's real skill goals: the first ARM_GOALS (default 40) reached goals of the first left_only run of SKILL_GOALS (an npz,
-default logs/notes/align_tmp_2026-12/skill_goals.npz; evals.mujoco.arms.get_skill_replay reads it), with the looks (goals
+default logs/notes/align_tmp_2026-12/skill_goals.npz; recorded in GOLEM's sim), with the looks (goals
 3-18) replaced by those GOLEM's main sends now (look_goals.json: where they come from). After them the old looks 13 and 14 as
 a safety check: goals that put a wrist against the body, which the controller must stop (its arm guard) or refuse,
 each reached for from 'prep' along its old way points. The old looks 5 and 18 are sent with them and only reported: how close the guard lets a wrist come decides whether they are stopped, and where they were reached nothing
@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+SKILL_GOALS = str(Path(__file__).resolve().parents[3] / "logs/notes/align_tmp_2026-12/skill_goals.npz")
 LOOKS = Path(__file__).with_name("look_goals.json")
 UNSAFE, REPORTED = (13, 14), (5, 18)  # of the old recording
 # the old goals after the gate's: 'prep' (15), then the old moves to those looks
@@ -34,7 +35,7 @@ WALK = (0.3, 0.0, 0.0)
 
 
 def build(old: list[dict], looks: dict) -> dict:
-    """The npz's arrays from the recorded goals (get_skill_replay.skill_goals' dicts, name with its run) and look_goals.json."""
+    """The npz's arrays from the recorded goals (recorded()'s dicts) and look_goals.json."""
     still = (0.0, 0.0, 0.0)
     rows = [(g["poses"], g["timeout_s"], g["name"], "gate", still) for g in old]
     first, new = looks["first"], looks["goals"]
@@ -52,16 +53,32 @@ def build(old: list[dict], looks: dict) -> dict:
             "kind": np.array(kind), "cmd": np.array(cmd, float)}
 
 
+def recorded(path: str, count: int) -> list[dict]:
+    """The first count reached goals of the first left_only run in the npz, in the order they were sent."""
+    data = np.load(path, allow_pickle=True)
+    run = min(set(data["run"][data["seq"] == "left_only"].tolist()), key=lambda r: (len(r), r))
+    rows = np.flatnonzero((data["run"] == run) & data["reached"].astype(bool))
+    rows = rows[np.argsort(data["goal_idx"][rows])][:count]
+    out = []
+    for i in rows:
+        quat = data["quat_pelvis"][i]
+        poses = np.concatenate([data["pos_pelvis"][i], quat / np.linalg.norm(quat, axis=1, keepdims=True)], axis=1)
+        sent = np.isfinite(data["pos_pelvis"][i]).all(axis=1)
+        if not np.isfinite(poses[sent]).all():
+            raise SystemExit(f"{path}: goal {data['goal_idx'][i]} of {run} has a position without an orientation")
+        poses[~sent] = np.nan
+        out.append({"poses": poses, "timeout_s": float(data["timeout"][i]), "name": f"{run}/{int(data['goal_idx'][i])}:{data['phase'][i]}"})
+    return out
+
+
 def main():
-    from evals.common import outputs
-    from evals.mujoco import common
-    from evals.mujoco.arms import get_skill_replay as SR
-    if not common.load_deploy_cfg(sys.argv[1])["arm_goals"]:
+    from evals.deploy.export_cfg import load_deploy_cfg
+    if not load_deploy_cfg(sys.argv[1])["arm_goals"]:
         return
-    path = outputs.need(os.environ.get("SKILL_GOALS") or outputs.SKILL_GOALS, "GOLEM's skill goals (SKILL_GOALS)")
-    run = SR.skill_runs(path, "upper_ik", "left_only")[0]
-    old = SR.skill_goals(path, run, "upper_ik", np.zeros((2, 3)))[:int(os.environ.get("ARM_GOALS", "40"))]
-    np.savez(sys.argv[2], **build([{**g, "name": f"{run}/{g['name']}"} for g in old], json.loads(LOOKS.read_text())))
+    path = os.environ.get("SKILL_GOALS") or SKILL_GOALS
+    if not os.path.isfile(path):
+        raise SystemExit(f"GOLEM's skill goals are not here: {path} (SKILL_GOALS=<skill_goals.npz>)")
+    np.savez(sys.argv[2], **build(recorded(path, int(os.environ.get("ARM_GOALS", "40"))), json.loads(LOOKS.read_text())))
 
 
 if __name__ == "__main__":

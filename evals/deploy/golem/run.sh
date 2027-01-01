@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The deploy test in GOLEM: an export run by golem_control's whole_body_control_node (CONTROLLER) in GOLEM's RoboCasa sim, under the full
 # bringup (lmg_sim.launch.py: the safety layer, FAST-LIO, ...), driven by THE command program
-# (evals/common/program.py) on /cmd_vel, then scored (evals/deploy/golem/score.py).
+# (evals/deploy/golem/program.py) on /cmd_vel, then scored (evals/deploy/golem/score.py).
 #
 #   bash evals/deploy/golem/run.sh <export dir> <out dir>       (out new or empty)
 #
