@@ -184,6 +184,11 @@ def main(env_cfg, agent_cfg: dict):
     solve = cfg["arm_ik"]["solve"]
     default_q = np.asarray(cfg["default_joint_pos"], dtype=np.float64)
 
+    def apart(a, b) -> float:
+        """The largest difference; infinite if any is not a number, which max() and > would let pass as none."""
+        d = np.abs(np.asarray(a, dtype=np.float64) - np.asarray(b, dtype=np.float64))
+        return float(d.max()) if np.isfinite(d).all() else float("inf")
+
     class DeployGyro:
         """The env's gyro low-pass wrapped: env 0's raw IMU samples also go through the controller's
         GyroLowpass (as its node filters the IMU's gyro), whose output the controller gets as its state's gyro."""
@@ -211,7 +216,7 @@ def main(env_cfg, agent_cfg: dict):
             self.raw = list(u.double().cpu().numpy())
             self.value = self.deploy(u[0].double().cpu().numpy(), base.physics_dt)
             worst["imu/gyro_lowpass"] = max(worst["imu/gyro_lowpass"],
-                                            float(np.abs(self.value - out[0].double().cpu().numpy()).max()))
+                                            apart(self.value, out[0].double().cpu().numpy()))
             return out
 
     base.lowstate_imu.gyro_lowpass = deploy_gyro = DeployGyro(base.lowstate_imu.gyro_lowpass)
@@ -282,7 +287,7 @@ def main(env_cfg, agent_cfg: dict):
     def compare(prefix, terms, deploy, trained):
         k = 0
         for name, size in terms:
-            diff = float(np.abs(deploy[k:k + size] - trained[k:k + size]).max())
+            diff = apart(deploy[k:k + size], trained[k:k + size])
             worst[f"{prefix}/{name}"] = max(worst.get(f"{prefix}/{name}", 0.0), diff)
             k += size
 
@@ -311,8 +316,8 @@ def main(env_cfg, agent_cfg: dict):
     states = base.state()
     rest = arm.rest_pose_b.double().cpu().numpy()
     if not refused:
-        worst["kin/rest_pose"] = float(np.abs(ctrl.wrist_poses(default_q) - rest).max())
-        worst["rest_pose"] = float(np.abs(ctrl.rest_pose - rest).max())
+        worst["kin/rest_pose"] = apart(ctrl.wrist_poses(default_q), rest)
+        worst["rest_pose"] = apart(ctrl.rest_pose, rest)
         if not places:   # a pose policy's reference has its limits in the terms compared
             worst["rule/velocity_limits"] = command_limit_error(ctrl, cfg)
     legs_net.reset(), arms_net.reset()
@@ -324,8 +329,8 @@ def main(env_cfg, agent_cfg: dict):
         actions = act(obs, states)
         a_legs = actions["legs"][0].double().clamp(-clip, clip).cpu().numpy()
         a_arms = actions["arms"][0].double().clamp(-clip, clip).cpu().numpy()
-        worst["net/legs"] = max(worst["net/legs"], float(np.abs(legs_net(obs["legs"][0].cpu().numpy()) - a_legs).max()))
-        worst["net/arms"] = max(worst["net/arms"], float(np.abs(arms_net(obs["arms"][0].cpu().numpy()) - a_arms).max()))
+        worst["net/legs"] = max(worst["net/legs"], apart(legs_net(obs["legs"][0].cpu().numpy()), a_legs))
+        worst["net/arms"] = max(worst["net/arms"], apart(arms_net(obs["arms"][0].cpu().numpy()), a_arms))
         if not refused:
             if not started:
                 ctrl.reset(state)
@@ -341,11 +346,11 @@ def main(env_cfg, agent_cfg: dict):
         done = bool(terminated["legs"][0] | truncated["legs"][0])
         if not refused:
             applied = lab_data(robot).joint_pos_target[0, ids].double().cpu().numpy()
-            worst["target/legs"] = max(worst["target/legs"], float(np.abs(target_legs - applied[:n_legs]).max()))
-            worst["target/arms"] = max(worst["target/arms"], float(np.abs(target_arms - applied[upper:]).max()))
+            worst["target/legs"] = max(worst["target/legs"], apart(target_legs, applied[:n_legs]))
+            worst["target/arms"] = max(worst["target/arms"], apart(target_arms, applied[upper:]))
             if not done:   # a reset has already zeroed the env's
                 integral_drift += integral - arms_term._integral[0].double().cpu().numpy()
-                worst["target/arms_integral_sum"] = max(worst["target/arms_integral_sum"], float(np.abs(integral_drift).max()))
+                worst["target/arms_integral_sum"] = max(worst["target/arms_integral_sum"], apart(integral_drift, 0.0))
         if ctrl.solve and not done and int(arm.command_counter[0]) == last_goal and bool(arm.arm_mode[0] & ~arm.rest_goal[0]):
             # the same goal a step on: the env's solution is step_iters iterations from its last one
             deploy_seed = ctrl.solve(arm.believed_b[0].double().cpu().numpy(), last_seed, int(solve["step_iters"]))
@@ -357,7 +362,7 @@ def main(env_cfg, agent_cfg: dict):
                 low_b, high_b, iters=int(arm.cfg.step_solve_iters), damping=arm.cfg.solve_damping,
                 rot_weight=arm.cfg.solve_rot_weight, torso_weight=arm.cfg.solve_torso_weight,
                 torso_center_gain=arm.cfg.solve_torso_center_gain)[0].cpu().numpy()
-            step_diff = float(np.abs(deploy_seed - env64).max())
+            step_diff = apart(deploy_seed, env64)
             solve_steps += 1
             solve_over += step_diff > args.tolerance
             worst["kin/arm_solve"] = max(worst["kin/arm_solve"], step_diff)
@@ -429,7 +434,7 @@ def main(env_cfg, agent_cfg: dict):
                        "engage_steps": engage_steps, "engage_legs_bounded": float(f"{bounded / max(engage_steps * n_legs, 1):.3g}"), "engage_start_off_rad": float(f"{start_off:.3g}")}}
     # the verdict: every worst_abs_diff term within --tolerance, and kin/arm_solve's share of steps over it within
     # --solve_fail_share (gate.py reads it from here)
-    over = {k: v for k, v in result["worst_abs_diff"].items() if v > args.tolerance}
+    over = {k: v for k, v in result["worst_abs_diff"].items() if not v <= args.tolerance}
     solve_share = solve_over / max(solve_steps, 1)
     if solve_share > args.solve_fail_share:
         over["kin/arm_solve (share of steps over)"] = float(f"{solve_share:.3g}")

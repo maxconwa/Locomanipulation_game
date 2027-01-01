@@ -18,16 +18,17 @@ for _parts in CFG["stress"]["marks"].values():
         _marks.update({k: 2 for k, v in _marks.items() if v is None})
 CFG["stress"]["pushes"]["falls"] = {k: 2 for k in CFG["stress"]["pushes"]["falls"]}
 CLEAN = {"fell": 0, "estop": 0, "stance_pitch_max_deg": 1.0, "lean_deg": 1.0, "pitch_p95_deg": 1.0, "roll_p95_deg": 1.0, "end_pos_err_mean_mm": 1.0}
-PARTS = ("stand", "small60", "moves", "hands_standing", "hands_walking")
-STRESS = {"robot": CFG["stress"]["robot"], "parts": {"engage": {"partial_engage": CLEAN}, **{p: CLEAN for p in PARTS}}}
-PUSHES = {"push_test": {"levels": [{"force_n": float(n), "falls": 0, "pre_push_falls": 0, "total_envs": 4098, "dir_survival": {}} for n in (10, 20, 30, 40, 50)]}}
+PARTS = ("stand", "small60", "moves", "hands_standing", "hands_walking", "short_moves")
+CFG["stress"]["goal_pool_sum"] = 7.0
+STRESS = {"goal_pool_sum": 7.0, "parts": {"engage": {"partial_engage": CLEAN, "perturbed_lower_release": CLEAN}, **{p: CLEAN for p in PARTS}}}
+PUSHES = {"pushes": {str(n): {"falls": 0, "of": 4098} for n in (10, 20, 30, 40, 50)}}
 GOOD = {"parity": ("parity.json", {"worst_abs_diff": {"legs": 1e-7}, "controller_refused": None, "over": {}}),
         "golem": ("score.json", {"passed": True, "checks": [], "moves": []}),
         "stress": ("stress.json", STRESS)}
 CHECKS = {"parity": G.check_parity, "golem": G.check_golem, "stress": G.check_stress}
 
 
-def judge(d: Path, check: str, code: int, writes: bool, marks=None):
+def judge(d: Path, check: str, code: int, writes: bool, marks=None, checkpoint="/here/run/checkpoints/agent_5.pt"):
     """The check's (status, detail) in d when its program ends with code and writes a good result or none."""
     name, result = GOOD[check]
 
@@ -37,14 +38,19 @@ def judge(d: Path, check: str, code: int, writes: bool, marks=None):
             return 2                                             # as GOLEM's tests/sim/common.sh: it takes an empty folder only
         if writes:
             out.mkdir(parents=True, exist_ok=True)
-            pushes = "evals.isaac.push_test" in cmd
-            (out / ("push_test.json" if pushes else name)).write_text(json.dumps(PUSHES if pushes else result))
+            told = dict(result)
+            if check == "stress":
+                condition = cmd[cmd.index("--condition") + 1]
+                told.setdefault("robot", {**CFG["stress"]["robot"], **CFG["stress"]["robot_in"].get(condition, {})})
+                if "pushes" in cmd:
+                    told["parts"] = PUSHES
+            (out / name).write_text(json.dumps(told))
         return code
-    (d / "export.yaml").write_text("arm_residual_scales: [0.1]\n")
+    (d / "export.yaml").write_text("arm_residual_scales: [0.1]\nsource: {checkpoint: /there/run/checkpoints/agent_5.pt}\n")
     (d / "h12.yaml").write_text("arm_goal_sampler: {}\n")
     was, G.run = G.run, program
     try:
-        a = argparse.Namespace(checkpoint="c", golem="g", isaac_python="p", seed=42, imu_calibration_file=None,
+        a = argparse.Namespace(checkpoint=checkpoint, golem="g", isaac_python="p", seed=42, imu_calibration_file=None,
                                controller="lmg_deploy", mirrored_legs=False)
         return CHECKS[check](a, CFG if marks is None else marks, d, d)[:2]
     finally:
@@ -144,7 +150,7 @@ def test_a_part_that_does_not_decide_is_told_and_nothing_more():
 
 def stress_as(part: str, condition="hw", marks=None, **change):
     """check_stress's (status, detail) when one part's result is changed so, in every condition's file."""
-    parts = copy.deepcopy(STRESS["parts"])
+    parts = json.loads(json.dumps(STRESS["parts"]))   # no two parts the same object
     (parts["engage"] if part in parts["engage"] else parts)[part].update(change)
     return judged_as("stress", 0, marks, parts=parts)
 
@@ -154,12 +160,12 @@ def test_stress_fails_on_each_mark():
                          ("hands_walking", {"end_pos_err_mean_mm": 2.1}), ("hands_standing", {"end_pos_err_mean_mm": float("nan")})):
         status, detail = stress_as(part, **change)
         assert status == G.FAIL and f"hw {part}: {next(iter(change))}" in detail, (part, status, detail)
-    was = PUSHES["push_test"]["levels"][1]["falls"]
-    PUSHES["push_test"]["levels"][1]["falls"] = 3
+    PUSHES["pushes"]["20"]["falls"] = 3
     try:
-        assert judged_as("stress", 0) == (G.FAIL, judged_as("stress", 0)[1]) and "push 20 N" in judged_as("stress", 0)[1]
+        status, detail = judged_as("stress", 0)
+        assert status == G.FAIL and "push 20 N" in detail
     finally:
-        PUSHES["push_test"]["levels"][1]["falls"] = was
+        PUSHES["pushes"]["20"]["falls"] = 0
 
 
 def test_stress_needs_every_mark_part_and_the_right_robot():
@@ -168,11 +174,17 @@ def test_stress_needs_every_mark_part_and_the_right_robot():
     status, detail = judged_as("stress", 0, open_marks)
     assert status == G.NOT_RUN and "marks not set in gate.yaml: nominal stand fell" in detail
     assert judged_as("stress", 0, parts={k: v for k, v in STRESS["parts"].items() if k != "moves"})[0] == G.FAIL
-    assert judged_as("stress", 0, robot={**STRESS["robot"], "feet": "mesh"})[0] == G.NOT_RUN
+    assert judged_as("stress", 0, robot={**CFG["stress"]["robot"], "feet": "mesh"})[0] == G.NOT_RUN
+    assert judged_as("stress", 0, robot=CFG["stress"]["robot"])[0] == G.NOT_RUN   # hw without its late targets
+    assert judged_as("stress", 0, goal_pool_sum=8.0)[0] == G.NOT_RUN
+    with tempfile.TemporaryDirectory() as t:
+        status, detail = judge(Path(t), "stress", 0, True, checkpoint="/here/run/checkpoints/agent_6.pt")
+        assert status == G.NOT_RUN and "made from" in detail
 
 
 def test_what_was_left_out_is_no_pass():
-    was, argv = G.check_golem, sys.argv
+    was, argv, commit = G.check_golem, sys.argv, G.commit
+    G.commit = lambda repo: "main abc1234"
     G.check_golem = lambda *_: (G.PASS, "fine", {})
     try:
         with tempfile.TemporaryDirectory() as t:
@@ -185,14 +197,47 @@ def test_what_was_left_out_is_no_pass():
             sys.argv = take
             G.main()
             assert json.loads(Path(t, "here/report.json").read_text())["checks"]["golem"]["status"] == G.PASS
+
+            def refused(why):
+                try:
+                    G.main()
+                except SystemExit as e:
+                    assert why in str(e), e
+                else:
+                    raise AssertionError(f"took it: {why}")
+            there = Path(t, "there/report.json")
+            good = there.read_text()
+            there.write_text(json.dumps({**json.loads(good), "gate": {}}))
+            refused("other marks")
+            there.write_text(json.dumps({**json.loads(good), "golem": "main abc9999"}))
+            refused("GOLEM at abc9999")
+            there.write_text(good)
+            G.commit = lambda repo: "main abc1234-dirty"
+            refused("committed")
+            G.commit = lambda repo: "main abc1234"
             (export / "export.yaml").write_text("a: 2\n")   # another export than the one judged there
+            refused("another export")
+    finally:
+        G.check_golem, sys.argv, G.commit = was, argv, commit
+
+
+def test_a_failed_export_leaves_no_verdict():
+    was, argv = G.staged, sys.argv
+
+    def fails(*_):
+        raise RuntimeError("no export")
+    G.staged = fails
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / "report.json").write_text('{"verdict": "PASS"}')
+            sys.argv = ["gate", "--checkpoint", f"{t}/run/checkpoints/agent_5.pt", "--out", t]
             try:
                 G.main()
-                raise AssertionError("took the results of another export")
-            except SystemExit as e:
-                assert "another export" in str(e)
+            except RuntimeError:
+                pass
+            assert not (Path(t) / "report.json").exists()
     finally:
-        G.check_golem, sys.argv = was, argv
+        G.staged, sys.argv = was, argv
 
 
 if __name__ == "__main__":

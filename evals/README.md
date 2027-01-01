@@ -310,7 +310,7 @@ out). Five checks, judged against `deploy/gate.yaml`:
 - `metric_code`: the GOLEM part's metric code reproduces the sport-mode report. It needs the sport-mode bags' analysis folder
   (`$SPORTMODE_ANALYSIS_DIR`, default `~/Downloads/HumanoidBags_extracted/analysis`).
 - `parity`: GOLEM's whole-body controller against the training env, step by step, then on its own from training's pre-pose resets (PhysX).
-- `stress` (`deploy/stress_physx.py`, `isaac/push_test.py`): falls, e-stops, lean and hand errors in PhysX, on the same simulated robot for
+- `stress` (`deploy/stress_physx.py`): falls, e-stops, lean and hand errors in PhysX, on the same simulated robot for
   every policy: nominal, with the hardware's errors, with the torso's orientation as late as on the robot; and light pushes.
 - `golem` (`deploy/golem/run.sh`): the export under that controller in GOLEM's RoboCasa sim with the full bringup, THE program on
   `/cmd_vel`, scored from the sim's own recording. Docker, and GOLEM's recorded skill goals (`$SKILL_GOALS`).

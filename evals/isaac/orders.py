@@ -1,10 +1,12 @@
 """What a test orders the legs to do, in the form their task takes: velocities (ModalVelocityCommand) or places
 (WaypointCommand). The task decides (orders_for); a test orders the same either way.
 
-A velocity order becomes, for a waypoint policy, a waypoint that keeps running ahead of the robot, as far ahead as makes the
-task's own reference velocity (speed_gain x the way left) the velocity ordered. It is held to the task's max_speed and
-max_turn_rate. An order to stand is one place, where the robot stood when it was given: pushed away, a waypoint policy is
-still asked to be there, where a velocity policy is only asked not to walk.
+A waypoint policy gets velocities as GOLEM will give them: the way left it sees is the order / speed_gain (turn_gain), the
+same at every step while the order lasts, without the lag and noise of a measured pose. The task's reference velocity (the
+gait clock, the arms' velocity) is then the order itself, also where the task would call so short a way done. Orders are held
+to the task's max_speed and max_turn_rate. Ordered to stand, the way left is zero: no place is held, and nothing pulls the
+robot back after a push. Every order lasts one step; a test gives it again before each. A goal at a place in the world is
+vel.go_to, which these orders don't touch: it has the measured pose and the arrival rule of the training.
 """
 
 from __future__ import annotations
@@ -15,8 +17,6 @@ import torch
 def orders_for(vel) -> "VelocityOrders":
     """The orders for the command term vel ("base_velocity")."""
     from locomanipulation_game.tasks.locomanip_marl.mdp.waypoint import WaypointCommand
-    if getattr(vel, "driven", None) is not None:
-        return vel.driven
     return WaypointOrders(vel) if isinstance(vel, WaypointCommand) else VelocityOrders(vel)
 
 
@@ -28,7 +28,7 @@ class VelocityOrders:
         self.vel = vel
 
     def stand(self, ids: torch.Tensor):
-        """Stand; may be called every step."""
+        """Stand; every step."""
         self.vel.stand(ids)
 
     def stand_on_hoist(self, hangs: torch.Tensor):
@@ -56,7 +56,7 @@ DRAW_SETTINGS = ("rel_standing_envs", "pure_longitudinal_prob", "pure_longitudin
 
 class WaypointOrders(VelocityOrders):
     places = True
-    note = ("velocities turned into places ahead of the robot, and held to the waypoint task's 0.5 m/s in any direction and "
+    note = ("velocities as a constant way left (none to stand: no place is held), and held to the waypoint task's 0.5 m/s in any direction and "
             "0.8 rad/s: about a fifth of the walks drawn are slower than a velocity policy's (by 20,000 draws)")
 
     def __init__(self, vel):
@@ -67,20 +67,33 @@ class WaypointOrders(VelocityOrders):
             setattr(vel.cfg, name, getattr(velocity_task, name))
         self._all = torch.arange(vel.num_envs, device=vel.device)
         self.walk = torch.zeros(vel.num_envs, 3, device=vel.device)
+        self._ordered = torch.zeros(vel.num_envs, dtype=torch.bool, device=vel.device)  # since the last update
+        self._by_order = self._ordered.clone()  # in the last update
+        self._feed_orders()
+
+    def _feed_orders(self):
+        """For the robots under an order, the way left as GOLEM gives it: exact, and without the arrival rule."""
+        vel = self.vel
+        measure, reference = vel._measure, vel._reference
+
+        def measured(pose):
+            self._by_order, self._ordered = self._ordered, torch.zeros_like(self._ordered)
+            return torch.where(self._by_order.unsqueeze(1), pose, measure(pose))
+
+        def referred(left):
+            return torch.where(self._by_order.unsqueeze(1), vel._closing_velocity(left), reference(left))
+
+        vel._measure, vel._reference = measured, referred
 
     def stand(self, ids: torch.Tensor):
-        """Stay where the robot is when this is first called; a robot that stands by order already keeps its place."""
-        self._stand_here(ids[self.vel.mode[ids] != 1])
-
-    def _stand_here(self, ids: torch.Tensor):
+        """Stand, wherever the robot is; every step."""
         if len(ids) > 0:
             self.vel.stand(ids)
             self.vel.observed[ids] = 0.0  # seen before the next update when the observations are refreshed
+            self._ordered[ids] = True
 
     def stand_on_hoist(self, hangs: torch.Tensor):
-        """The place to stand is where the robot is until the hoist lets go of it, and stays from then on."""
-        self._stand_here(self._all[hangs])
-        self.stand(self._all[~hangs])
+        self.stand(self._all)
 
     def velocity(self, command: torch.Tensor):
         self.walk = self._held(command)
@@ -91,7 +104,6 @@ class WaypointOrders(VelocityOrders):
         ModalVelocityCommand._resample_command(self.vel, ids)  # the velocity task's draw, into vel_command_b
         drawn = self.vel.vel_command_b[ids] * (~self.vel.is_standing_env[ids]).float().unsqueeze(1)
         self.walk[ids] = self._held(drawn)
-        self.vel.mode[ids] = 0  # a stand drawn now is a new place
         self.keep()
 
     def keep(self):
@@ -106,57 +118,10 @@ class WaypointOrders(VelocityOrders):
         vel.go_to(ids, ahead)
         vel.observed[ids] = ahead  # seen before the next update when the observations are refreshed
         vel.vel_command_filtered[ids] = slow  # go_to starts the low-pass anew; this walk goes on
+        self._ordered[ids] = True
 
     def _held(self, command: torch.Tensor) -> torch.Tensor:
         cfg = self.vel.cfg
         speed = command[:, :2].norm(dim=1, keepdim=True)
         xy = command[:, :2] * (cfg.max_speed / speed.clamp(min=1e-6)).clamp(max=1.0)
         return torch.cat([xy, command[:, 2:].clamp(-cfg.max_turn_rate, cfg.max_turn_rate)], dim=1)
-
-
-class DrivenOrders(WaypointOrders):
-    """A waypoint policy driven by velocities as GOLEM's controller does it: the way left it sees is the velocity ordered over the gains, the
-    same at every step wherever the robot goes, and exactly zero for an order to stand. It holds no place: a robot that is pushed away or
-    drifts is not told. Give it to the command term with drive_as_golem(vel); orders_for(vel) then returns it."""
-    note = ("velocities as GOLEM gives them to a pose policy: a constant way left (v / speed_gain, w / turn_gain), zero to stand, no place "
-            "held; held to the waypoint task's 0.5 m/s in any direction and 0.8 rad/s")
-
-    def __init__(self, vel):
-        super().__init__(vel)
-        self._update = vel._update_command
-        vel._update_command = self._update_driven
-
-    def _update_driven(self):
-        vel = self.vel
-        slow = vel.vel_command_filtered.clone()
-        self._update()
-        self._show()
-        vel.vel_command_filtered[:] = vel._low_passed(slow, vel.vel_command_b)
-
-    def _show(self):
-        """The way left in the place of the one to the goal, before the observations are computed."""
-        vel, cfg = self.vel, self.vel.cfg
-        left = self.walk / self.walk.new_tensor([cfg.speed_gain, cfg.speed_gain, cfg.turn_gain])
-        vel.observed[:] = left
-        vel.true_left[:] = left
-        vel.distance_left[:] = left[:, :2].norm(dim=1)
-        vel.arrived[:] = (left == 0.0).all(dim=1)
-        vel.vel_command_b[:] = vel._reference(left)
-
-    def stand(self, ids: torch.Tensor):
-        self.walk[ids] = 0.0
-        self.vel.is_standing_env[ids] = True
-        self._show()
-
-    def stand_on_hoist(self, hangs: torch.Tensor):
-        self.stand(self._all)
-
-    def keep(self):
-        self.vel.is_standing_env[:] = (self.walk == 0.0).all(dim=1)
-        self._show()
-
-
-def drive_as_golem(vel) -> None:
-    """Order a waypoint policy from now on as GOLEM does when it gets velocities (DrivenOrders); a velocity policy as ever."""
-    if orders_for(vel).places:
-        vel.driven = DrivenOrders(vel)

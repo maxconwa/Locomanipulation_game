@@ -69,6 +69,22 @@ def read_imu(run_dir: Path) -> dict:
             "gyro_lowpass_hz": float(env["gyro_lowpass_hz"]), "acc": "dropped"}
 
 
+def read_prepose_ranges(run_dir: Path) -> dict[str, list[float]]:
+    """joint name -> [low, high] rad from the default pose: the starts the run trained from (events.prepose joint_ranges). GOLEM engages a
+    policy only from inside them (its h12.yaml prepose_ranges)."""
+    import re
+
+    env = _yaml_load_any((Path(run_dir) / "params" / "env.yaml").read_text())
+    patterns = env["events"]["prepose"]["params"]["joint_ranges"]
+    out = {}
+    for joint in env["observations"]["legs"]["joint_pos"]["params"]["asset_cfg"]["joint_names"]:
+        hits = [v for e, v in patterns.items() if re.fullmatch(e, joint)]
+        if len(hits) != 1:
+            raise ValueError(f"{joint}: {len(hits)} entries in events.prepose joint_ranges")
+        out[joint] = [float(v) for v in hits[0]]
+    return out
+
+
 def read_target_limits(run_dir: Path) -> dict[str, tuple[float, float]]:
     """joint name -> (low, high) a run's action terms clipped every target into (at least 1 deg inside GOLEM's position e-stop,
     actions.*.joint_limits in params/env.yaml)."""

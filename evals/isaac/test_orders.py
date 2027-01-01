@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import torch
 
 from evals.isaac import small_steps as SS
-from evals.isaac.orders import WaypointOrders, drive_as_golem, orders_for
+from evals.isaac import steady_walks as SW
+from evals.isaac.orders import WaypointOrders, orders_for
 from locomanipulation_game.tasks.locomanip_marl.locomanip_marl_env_cfg import MarlCommandsCfg
 from locomanipulation_game.tasks.locomanip_marl.mdp.commands import ModalVelocityCommand
 from locomanipulation_game.tasks.locomanip_marl.mdp.waypoint import WaypointCommand
@@ -86,52 +87,36 @@ def test_a_velocity_order_is_that_velocity():
     assert torch.allclose(base.vel.true_left, held / 2.0, atol=2e-3)
 
 
-def test_standing_keeps_its_place_and_the_hoist_moves_it():
+def test_ordered_to_stand_nothing_pulls_it_back():
     base = Base(True, 3)
     orders, ids = orders_for(base.vel), torch.arange(3)
     for _ in range(20):
         orders.stand(ids)
         base.move()
-    place = base.vel.goal.clone()
-    base.xyyaw[1, 0] += 0.2  # pushed
-    orders.stand(ids)
-    base.vel.compute(DT)
-    assert torch.allclose(base.vel.goal, place)
-    assert base.vel.vel_command_b[1].norm() > 0.1 or base.vel.arrived[1]  # its measured pose is late
-    hangs = torch.tensor([True, False, True])
-    base.xyyaw[:, 1] += 0.3
-    for _ in range(2):
-        orders.stand_on_hoist(hangs)
-        base.vel.compute(DT)
-    moved = (base.vel.goal[:, :2] - base.xyyaw[:, :2]).norm(dim=1) < 1e-5
-    assert moved.tolist() == [True, False, True]
-
-
-def test_driven_as_golem_no_place_is_held():
-    torch.manual_seed(0)
-    base = Base(True, 4)
-    drive_as_golem(base.vel)
-    orders, ids = orders_for(base.vel), torch.arange(4)
-    assert orders is orders_for(base.vel) and orders.places
-    want = torch.tensor([[0.4, 0.0, 0.0], [0.0, -0.3, 0.0], [0.0, 0.0, 0.6], [0.2, 0.1, -0.4]])
-    for _ in range(300):
-        orders.velocity(want)
-        base.xyyaw[:, 0] += 0.001  # drifts, which it isn't told
-        base.move()
-        assert torch.allclose(base.vel.observed, want / 2.0) and not base.vel.arrived.any()
-    assert torch.allclose(base.vel.command, want, atol=2e-3) and torch.allclose(base.vel.measured_velocity(), want)
-    for k in range(300):
+        base.xyyaw[1, 0] += 0.02  # pushed
         orders.stand(ids)
-        base.xyyaw[:, 0] += 0.001
+        base.vel.compute(DT)
+        for seen in (base.vel.observed, base.vel.vel_command_b, base.vel.command, base.vel.measured_velocity()):
+            assert (seen == 0.0).all()
+    place = base.xyyaw + torch.tensor([0.3, 0.0, 0.0])
+    base.vel.go_to(ids, torch.tensor([[0.3, 0.0, 0.0]]).repeat(3, 1))  # a real goal still has the task's lag, noise, arrival
+    for _ in range(600):
         base.move()
-        assert (base.vel.observed == 0.0).all() and base.vel.arrived.all() and (base.vel.command == 0.0).all()
-    base.vel._resample(ids[:2])  # as a robot that fell
-    orders.stand(ids)
-    base.move()
-    assert (base.vel.observed == 0.0).all()
-    velocities = Base(False, 2).vel
-    drive_as_golem(velocities)
-    assert not orders_for(velocities).places
+    c, s = torch.cos(place[:, 2]), torch.sin(place[:, 2])
+    place[:, :2] += torch.stack([0.3 * c - 0.3, 0.3 * s], dim=1)
+    left = (base.xyyaw - place)[:, :2].norm(dim=1)
+    assert (left < 0.03).all() and base.vel.arrived.all() and (base.vel.observed != 0.0).any()
+
+
+def test_the_way_left_is_constant_also_when_slow():
+    base = Base(True, 3)
+    orders = orders_for(base.vel)
+    want = torch.tensor([[0.05, 0.0, 0.0], [0.0, 0.0, 0.1], [0.3, 0.0, 0.0]])
+    for _ in range(200):
+        orders.velocity(want)
+        base.move()
+        assert torch.allclose(base.vel.observed, want / 2.0, atol=1e-5) and torch.allclose(base.vel.vel_command_b, want, atol=1e-5)
+        assert torch.allclose(base.vel.measured_velocity(), want, atol=1e-5)
 
 
 def test_draws_are_the_velocity_tasks():
@@ -190,6 +175,19 @@ def test_measured_coasts_of_a_robot_with_a_slow_command():
     # the velocity task's low-pass (0.5 s) lets go of 0.22 m/s over 0.11 m, of 0.3 rad/s over 0.15 rad, less after short orders
     assert 0.08 < coasts["lmg_coast_forward"][0] < 0.11 and 0.08 < coasts["lmg_coast_left"][1] < 0.11
     assert -0.15 < coasts["lmg_coast_turn_right"][2] < -0.1 and abs(coasts["lmg_coast_back"][1]) < 1e-3
+
+
+def test_ordered_velocities_are_held():
+    for places in (True, False):
+        for slow in (False, True):
+            r = Rollout(Base(places, 2 * len(SW.order_list(slow))))
+            rows = SW.steady_walks(r, SimpleNamespace(walk_s=8.0, over_s=5.0, slow=slow), 0, "rest")
+            table = SW.table(rows, slow)
+            for name, t in table.items():
+                assert abs(t["speed"] - float(name.split()[1])) < 2e-3 and t["across_mps"] < 2e-3, (places, name, t)
+                assert t["steps_pct"] == 100.0
+            text = SW.markdown({"policy": "p", "task": "t", "seed": 0, "orders": "", "hands": {"rest": table}})
+            assert text.count("\n| ") == 1 + len(table)
 
 
 if __name__ == "__main__":

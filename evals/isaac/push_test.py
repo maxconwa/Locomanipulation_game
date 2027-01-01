@@ -31,7 +31,7 @@ if SKRL_DIR not in sys.path:
     sys.path.insert(0, SKRL_DIR)
 
 from evals.isaac import metrics as M  # noqa: E402
-from evals.isaac.orders import drive_as_golem, orders_for  # noqa: E402
+from evals.isaac.orders import orders_for  # noqa: E402
 
 
 def run_push_sweep(
@@ -246,7 +246,6 @@ def main() -> None:
     parser.add_argument("--mode", choices=("standing", "walking"), default="standing")
     parser.add_argument("--golem_margin", type=float, default=0.95, help="Fraction of GOLEM vel/torque e-stop (default: 0.95).")
     parser.add_argument("--with_dr", action="store_true", help="Keep training payload/mass/gain DR during push test.")
-    parser.add_argument("--golem_orders", action="store_true", help="Order a pose policy as GOLEM does when it gets velocities (orders.DrivenOrders).")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--out", default=None, help="Output directory (default: logs/evals/<run>/physx/push_<step>).")
 
@@ -308,8 +307,6 @@ def main() -> None:
             E.load_agent(runner, arms_ckpt, "arms")
         runner.agent.enable_training_mode(False, apply_to_models=True)
 
-        if args_cli.golem_orders:
-            drive_as_golem(base.command_manager.get_term("base_velocity"))
         push_res = run_push_sweep(
             base,
             runner,

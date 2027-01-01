@@ -10,7 +10,7 @@ Checks (gate.yaml has their thresholds):
                sport-mode recordings)
   parity       parity.py: GOLEM's whole-body controller against the training env, step by step; a controller that refuses the
                export fails (PhysX, GPU; --isaac_python). What it leaves out is named in its line
-  stress       stress_physx.py and evals.isaac.push_test: the checkpoint in PhysX on a harder robot than it will meet, and light
+  stress       stress_physx.py: the checkpoint in PhysX on a harder robot than it will meet, and light
                pushes. None of GOLEM's code: it says something about the controller that will run only when parity passes (GPU)
   golem        golem/run.sh: the export under GOLEM's controller in its RoboCasa sim, THE command program and arm goals sent
                straight to the policy (docker, GPU)
@@ -41,21 +41,24 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))  # the repo root
-from evals.deploy.export_cfg import load_deploy_cfg  # noqa: E402
+from evals.deploy.export_cfg import load_deploy_cfg, read_prepose_ranges  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CHECKS = ("metric_code", "parity", "stress", "golem", "planned")
 PASS, FAIL, NOT_RUN, INCOMPLETE = "PASS", "FAIL", "NOT RUN", "INCOMPLETE"
 DEPLOYED = "core_ws/src/golem_control/policies/lmg_h12"  # in GOLEM: the policy in use
+METRIC_CODE = {  # sha256 of what metric_code checks, as at 9910248, before it moved here
+    "sportmode.py": "d0fc742bbbd9eae956820fba3788096a851ce10ea874fc1cd5fc63fcd92873dc",
+    "legs_metrics.py": "220b5404e9bedd0ab16f14e9e08c002a123061ffb2c62553ae44c92dfaea4ef7"}
 # what a verdict without the part must not be taken for
 TOLD = {"planned": "A PASS says nothing about whether the arms keep to a planned path, or stay clear of what the path was planned around. Read the "
                    "part's own page also for falls, faults and late control ticks."}
@@ -96,13 +99,21 @@ def staged(checkpoint: str, out: Path, deployed: Path, residual: str) -> list[st
     subprocess.run([sys.executable, str(REPO / "scripts/skrl/export_marl.py"), "--checkpoint", checkpoint, "--out", str(out)], check=True)
     settings = yaml.safe_load((out / "h12.yaml").read_text())
     used = yaml.safe_load((deployed / "h12.yaml").read_text())
-    by_hand = {k: v for k, v in used.items() if k not in settings}
+    by_hand = {k: v for k, v in used.items() if k not in settings and k != "prepose_ranges"}
+    starts = read_prepose_ranges(Path(checkpoint).parents[1])   # the policy's own, not the last one's
     with open(out / "h12.yaml", "a") as f:
-        f.write("# set by hand in GOLEM's policy before this one\n" + yaml.safe_dump(by_hand, sort_keys=False))
+        f.write("# set by hand in GOLEM's policy before this one\n" + yaml.safe_dump(by_hand, sort_keys=False)
+                + "# the starts this run trained from (its params/env.yaml, events.prepose joint_ranges)\n" + yaml.safe_dump({"prepose_ranges": starts}, sort_keys=False))
     told = [f"{', '.join(by_hand)} from GOLEM's h12.yaml"] if by_hand else []
-    scales = yaml.safe_load((deployed / "export.yaml").read_text()).get("arm_residual_scales") or [1.0]
+    other = [n for n, v in starts.items() if not np.allclose(v, used["prepose_ranges"].get(n, [np.nan] * 2))]
+    if other:
+        told.append(f"NOTE: trained from other starts than GOLEM's policy ({', '.join(other)}): its own are in the export")
+    last, export = (yaml.safe_load((folder / "export.yaml").read_text()) for folder in (deployed, out))
+    ends = max(abs(a - b) for k in ("low", "high") for a, b in zip(last["arm_ik"]["solve"][k], export["arm_ik"]["solve"][k]))
+    if "arm_range" in by_hand and ends > 1e-6:
+        told.append(f"NOTE: arm_range was chosen for GOLEM's policy, whose joint ends are up to {ends:.3f} rad from this one's")
+    scales = last.get("arm_residual_scales") or [1.0]
     if residual == "as_deployed" and not any(scales):
-        export = yaml.safe_load((out / "export.yaml").read_text())
         export["arm_residual_scales"] = [0.0] * len(export["arm_residual_scales"])
         export["source"]["note"] = "arm residual off (arm_residual_scales 0; the checkpoint trained with it on)"
         (out / "export.yaml").write_text(yaml.safe_dump(export, sort_keys=False))
@@ -146,7 +157,9 @@ def check_metric_code(d: Path):
     code = run([sys.executable, "-m", "evals.deploy.test_sportmode_metrics"], log)
     text = open(log, errors="replace").read()
     if "FileNotFoundError" in text or "no data/" in text:
-        return NOT_RUN, "the sport-mode analysis dir (bags) is not on this machine", {}
+        same = all(hashlib.sha256((HERE / "golem" / f).read_bytes()).hexdigest() == h for f, h in METRIC_CODE.items())
+        return NOT_RUN, "the sport-mode analysis dir (bags) is not on this machine" + (
+            "; the code it checks (sportmode.py, legs_metrics.py) is byte for byte that of 9910248" if same else ""), {}
     return (PASS if code == 0 else FAIL), tail(log, 1), {}
 
 
@@ -200,43 +213,49 @@ def check_stress(a, g, d: Path, export: Path):
     if a.mirrored_legs:
         return NOT_RUN, "stress runs the checkpoint's own legs, not their mean with the mirror image", {}
     s = g["stress"]
+    made_from = Path(yaml.safe_load((export / "export.yaml").read_text())["source"]["checkpoint"])
+    if made_from.name != Path(a.checkpoint).name or made_from.parents[1].name != Path(a.checkpoint).parents[1].name:
+        return NOT_RUN, f"the export was made from {made_from}, not from {a.checkpoint}", {}
     same = ["--checkpoint", a.checkpoint, "--engine", "physx", "--headless", "--seed", a.seed]
-    robot = [f"env.{k}={str(v).lower()}" for k, v in s["robot"].items()] + as_exported(export)
     results, missing, problems, unset = {}, [], [], []
 
-    def job(name: str, module: str, file: str, args: list):
+    def job(name: str, condition: str, args: list):
+        """The parts' results, or None with why in missing: it did not finish, or not on gate.yaml's robot or hand goals."""
         out = empty_place(d / f"stress_{name}")
-        code = run([a.isaac_python, "-m", module, *same, "--out", out, *args, *robot], d / f"stress_{name}.log", env=isaac_env())
-        if code != 0 or not (out / file).is_file():
+        code = run([a.isaac_python, "-m", "evals.deploy.stress_physx", *same, "--condition", condition, "--out", out, *args, *as_exported(export)],
+                   d / f"stress_{name}.log", env=isaac_env())
+        if code != 0 or not (out / "stress.json").is_file():
             missing.append(f"{name} (exit {code}: {tail(d / f'stress_{name}.log', 1)})")
             return None
-        return json.load(open(out / file))
-    runs = [(c, c, []) for c in s["marks"]]
-    if load_deploy_cfg(str(export)).get("waypoint"):   # a pose policy: ordered as GOLEM does for velocities, and once by places
-        runs.append(("nominal_places", "nominal", ["--places"]))
-    for condition, robot_as, how in runs:
-        parts = s["marks"][robot_as]
-        result = job(condition, "evals.deploy.stress_physx", "stress.json", ["--condition", robot_as, "--num_envs", s["num_envs"], "--goals", s["goals"], *how])
-        if result is None:
+        result = json.load(open(out / "stress.json"))
+        want = {**s["robot"], **s["robot_in"].get(condition, {})}
+        if result["robot"] != want:
+            missing.append(f"{name} ran on another robot: " + ", ".join(f"{k} {result['robot'].get(k)}, not {v}" for k, v in want.items() if result["robot"].get(k) != v))
+            return None
+        if s["goal_pool_sum"] is None:
+            unset.append(f"goal_pool_sum (here {result['goal_pool_sum']})")
+        elif abs(result["goal_pool_sum"] - s["goal_pool_sum"]) > 0.01:
+            missing.append(f"{name} drew its hand goals from another pool ({result['goal_pool_sum']}, not {s['goal_pool_sum']})")
+            return None
+        return result["parts"]
+    for condition, parts in s["marks"].items():
+        found = job(condition, condition, ["--num_envs", s["num_envs"], "--goals", s["goals"]])
+        if found is None:
             continue
-        if result["robot"] != s["robot"]:
-            missing.append(f"{condition}: ran on {result['robot']}, not on gate.yaml's robot")
-        found = results[condition] = {**result["parts"].pop("engage", {}), **result["parts"]}
+        found = results[condition] = {**found.pop("engage", {}), **found}
         for part, marks in parts.items():
             over, open_marks = over_marks(found.get(part, {}), marks)
             problems += [f"{condition} {part}: {o}" for o in over]
             unset += [f"{condition} {part} {k}" for k in open_marks]
     light = s["pushes"]
-    result = job("pushes", "evals.isaac.push_test", "push_test.json", [
-        "--num_envs", light["num_envs"], "--start_force", light["step_n"], "--force_step", light["step_n"],
-        "--max_force", light["max_n"], "--min_survival", 0.0, "--golem_margin", 1.0, "--golem_orders", "env.action_delay_redraw_s=null"])
-    if result is not None:
-        levels = results["pushes"] = {int(v["force_n"]): {"falls": v["falls"] + v["pre_push_falls"], "of": v["total_envs"], "directions": v["dir_survival"]}
-                                      for v in result["push_test"]["levels"]}
+    found = job("pushes", "nominal", ["--parts", "pushes", "--num_envs", light["num_envs"], "--max_push_n", max(light["falls"])])
+    if found is not None:
+        levels = results["pushes"] = {int(k): v for k, v in found["pushes"].items()}
         for force, most in light["falls"].items():
             over, open_marks = over_marks(levels.get(int(force), {}), {"falls": most})
             problems += [f"push {force} N: {o}" for o in over]
             unset += [f"push {force} N" for _ in open_marks]
+    unset = list(dict.fromkeys(unset))
     hands = {c: {how: results[c].get(f"hands_{how}", {}).get("end_pos_err_mean_mm") for how in ("standing", "walking")}
              for c in results if c != "pushes"}
     told = "hand error standing / walking, mm: " + ", ".join(
@@ -326,13 +345,13 @@ def main():
         d = Path(a.out)
     d = d.resolve()
     d.mkdir(parents=True, exist_ok=True)
+    for old in ("report.json", "report.md"):   # a gate stopped half-way, in the export too, leaves no verdict, not the one before
+        empty_place(d / old)
     if a.export:
         export = Path(a.export).resolve()
     else:
         export = d / "lmg_h12"
         told_export = staged(a.checkpoint, export, Path(a.golem) / DEPLOYED, a.residual)
-    for old in ("report.json", "report.md"):   # a gate stopped half-way leaves no verdict, not the one before
-        empty_place(d / old)
     selected = [c for c in CHECKS if (not a.only or c in a.only.split(",")) and c not in a.skip.split(",")]
     fns = {"parity": check_parity, "stress": check_stress, "golem": check_golem, "planned": check_planned}
     print_of = fingerprint(export)
@@ -341,9 +360,14 @@ def main():
         other = json.load(open(a.take))
         if other.get("export_sha256") != print_of:
             raise SystemExit(f"{a.take} judged another export ({other.get('export_sha256')}), not this one ({print_of})")
-        if other["golem"].split()[-1] != commit(a.golem).split()[-1]:
-            raise SystemExit(f"{a.take} ran GOLEM {other['golem']}, here it is {commit(a.golem)}: both parts of a gate need the same one")
-        taken = {c: v for c, v in other["checks"].items() if v["status"] != "skipped"}
+        for what, there, here in (("GOLEM", other["golem"], commit(a.golem)), ("this code", other["code_commit"], commit(REPO))):
+            there, here = there.split()[-1], here.split()[-1]   # the commit: the branch may be called otherwise
+            if there != here or here.endswith("-dirty"):
+                raise SystemExit(f"{a.take} used {what} at {there}, here it is at {here}: both parts of a gate need the same, committed")
+        if other["gate"] != json.loads(json.dumps(g)) or other["controller"] != a.controller:
+            raise SystemExit(f"{a.take} was judged by other marks or with another controller")
+        # the GOLEM runs only: parity and stress are what ties the export to the checkpoint, and belong to one gate
+        taken = {c: v for c, v in other["checks"].items() if v["status"] != "skipped" and c in ("golem", "planned")}
     results = {}
     for name in CHECKS:
         if name not in selected:
@@ -364,7 +388,7 @@ def main():
     left = [c for c in CHECKS if results[c]["status"] == "skipped" and results[c]["detail"] == "--skip / --only" and g.get(c, {}).get("decides", True)]
     verdict = FAIL if any(s != PASS for s in ran) else INCOMPLETE if left or not ran else PASS
     report = {"verdict": verdict, "checkpoint": a.checkpoint, "export": str(export),
-              "time": datetime.datetime.now().isoformat(timespec="seconds"), "code_commit": commit(REPO), "export_sha256": print_of, "taken_over": told_export,
+              "time": datetime.datetime.now().isoformat(timespec="seconds"), "code_commit": commit(REPO), "controller": a.controller, "seed": a.seed, "export_sha256": print_of, "taken_over": told_export,
               "golem": commit(a.golem), "taken_from": a.take and {"report": a.take, "golem": other["golem"], "code_commit": other["code_commit"]},
               "skipped": [c for c in CHECKS if results[c]["status"] == "skipped"], "checks": results, "gate": g}
     json.dump(report, open(d / "report.json", "w"), indent=1, default=str)

@@ -244,6 +244,8 @@ class GolemControl:
         self.played = {a: _Played(int(cfg[a]["num_actions"])) for a in ("legs", "arms")}
         if self.refused:
             return
+        if cfg.get("waypoint"):
+            self.not_checked = [*self.not_checked, "how the controller makes a way left of the velocities it gets"]
         try:
             self.ctrl = W.WholeBodyController(self.cfg, profile=profile, imu_calibration=calibration,
                                               legs_runtime=self.played["legs"], arms_runtime=self.played["arms"])

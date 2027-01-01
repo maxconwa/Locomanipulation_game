@@ -11,7 +11,7 @@ Parts:
 - short_moves: an order of 0.1 to 0.5 m ahead, back, left or right, or of 0.2 to 0.7 rad of turn, then zero; where the
   robot stands --rest_s later, against the order.
 
-A policy that is given places (LocoManip-Marl-Waypoint-v0) gets the same: one place to stand at for the arm work, and each
+A policy that is given places (LocoManip-Marl-Waypoint-v0) gets a way left of zero for the arm work (orders.py), and each
 short move as the place it leads to, with as much time for it as the velocity order takes.
 
 Usage:
@@ -36,6 +36,7 @@ for folder in (ROOT, os.path.join(ROOT, "scripts", "skrl")):
 
 MOVES = ("ahead", "back", "left", "right", "turn left", "turn right")
 LINEAR_SPEED, TURN_SPEED = 0.3, 0.4  # m/s, rad/s of the short moves' orders
+PARTS = ("arm_work", "arm_work_stalls", "short_moves")
 LIFTED_N = 5.0  # a foot that carries less than this is off the ground ...
 LIFTED_STEPS = 5  # ... and has taken a step once it was so for this many policy steps (50 ms)
 
@@ -67,6 +68,36 @@ class Rollout:
         self.contacts = base.scene["contact_forces"]
         self.feet = self.contacts.find_bodies(FOOT_LINK_NAMES, preserve_order=True)[0]
         self.actions = None
+        self._watch_limits()
+
+    def _watch_limits(self):
+        """Keep which robot went past which of GOLEM's limits at which joint (self.past_limits: cause -> (n, joints) bool,
+        since the last reset). The monitor clears its own flags every step, after its log."""
+        from locomanipulation_game.lab.view import data as lab_data
+        from locomanipulation_game.tasks.locomanip_marl.golem_safety import CAUSES, GOLEM_JOINT_NAMES, joint_speed
+        monitor, log = self.base.golem_monitor, self.base.golem_monitor.log
+        self.joint_names = GOLEM_JOINT_NAMES
+        self.past_limits = {c: torch.zeros(len(self.ids), len(GOLEM_JOINT_NAMES), dtype=torch.bool, device=self.ids.device)
+                            for c in CAUSES}
+
+        def kept():
+            q = lab_data(self.robot).joint_pos[:, monitor.joint_ids]
+            bad = {"position": (q < monitor.q_low) | (q > monitor.q_high),
+                   "velocity": joint_speed(self.robot)[:, monitor.joint_ids].abs() > monitor.dq_max,
+                   "torque": monitor._motor_torque().abs() > monitor.tau_max}
+            for c, past in self.past_limits.items():
+                past |= bad[c] & monitor.flags[c].unsqueeze(1)
+            return log()
+        monitor.log = kept
+
+    def limits(self) -> dict:
+        """Per cause the share of robots past a limit, and the joints, by how many robots."""
+        out = {}
+        for c, past in self.past_limits.items():
+            robots = past.sum(dim=0).tolist()
+            out[c] = {"robots_pct": _share(past.any(dim=1)),
+                      "joints": {self.joint_names[i]: k for i, k in sorted(enumerate(robots), key=lambda x: -x[1])[:6] if k}}
+        return out
 
     def reset(self, seed: int):
         torch.manual_seed(seed)
@@ -75,6 +106,8 @@ class Rollout:
         self.runner.agent.reset_rnn(torch.ones_like(self.ids, dtype=torch.bool))
         self.fell = torch.zeros_like(self.ids, dtype=torch.bool)
         self.estop = torch.zeros_like(self.fell)
+        for past in self.past_limits.values():
+            past[:] = False
 
     def refresh(self):
         from evals.isaac import env as E
@@ -152,6 +185,7 @@ def arm_work(r: Rollout, args, seed: int, stalls: bool) -> dict:
     moved, rocking = torch.stack(moved)[:, ok].flatten(), torch.stack(rocking)[:, ok].flatten()
     return {
         "robots": r.base.num_envs, "goals_each": args.goals, "fell_pct": _share(r.fell), "estop_pct": _share(r.estop),
+        "past_limits": r.limits(),
         "base_moved_per_goal_cm": _quantiles(moved, 100.0),
         "goals_with_base_over_3cm_pct": _share(moved > 0.03), "goals_with_base_over_10cm_pct": _share(moved > 0.10),
         "drift_over_all_goals_cm": _quantiles(drift, 100.0), "turned_over_all_goals_deg": _quantiles(turned, 57.2958),
@@ -270,6 +304,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checkpoint", required=True, help="Checkpoint of a run that trained legs and arms.")
     parser.add_argument("--num_envs", type=int, default=256)
+    parser.add_argument("--parts", nargs="+", choices=PARTS, default=list(PARTS))
     parser.add_argument("--goals", type=int, default=8, help="Hand goals per robot and part.")
     parser.add_argument("--goal_s", type=float, default=5.0)
     parser.add_argument("--rounds", type=int, default=4, help="Short moves per robot.")
@@ -283,9 +318,9 @@ def main() -> None:
 
     def body(r: Rollout, report: dict, out: Path):
         report["stall"] = {"s": args.stall_s, "gap_ms": args.stall_gap_ms}
-        report["arm_work"] = arm_work(r, args, args.seed + 1, stalls=False)
-        report["arm_work_stalls"] = arm_work(r, args, args.seed + 1, stalls=True)
-        report["short_moves"] = short_moves(r, args, args.seed + 2)
+        for part in args.parts:
+            report[part] = (short_moves(r, args, args.seed + 2) if part == "short_moves" else
+                            arm_work(r, args, args.seed + 1, stalls=part == "arm_work_stalls"))
         (out / "agent_feedback.json").write_text(json.dumps(report, indent=2))
         print(json.dumps(report, indent=1), flush=True)
         print(f"[agent_feedback] saved {out / 'agent_feedback.json'}", flush=True)
