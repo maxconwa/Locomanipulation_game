@@ -108,6 +108,29 @@ def test_ordered_to_stand_nothing_pulls_it_back():
     assert (left < 0.03).all() and base.vel.arrived.all() and (base.vel.observed != 0.0).any()
 
 
+def test_a_held_place_stays_and_a_leashed_one_comes_along():
+    for way in ("held", "leash"):
+        base = Base(True, 3)
+        orders, ids = orders_for(base.vel), torch.arange(3)
+        orders.standing = way
+        for k in range(200):
+            orders.stand(ids)
+            base.vel.time_left[:] = 1.0e6
+            base.vel.compute(DT)
+            if k == 20:
+                place = base.vel.goal.clone()
+                base.xyyaw[1, 0] += 0.2  # pushed
+                base.xyyaw[2, 2] += 0.5
+            if way == "leash":
+                assert (base.vel.command == 0.0).all() and (base.vel.measured_velocity() == 0.0).all()
+                assert base.vel.observed[:, :2].norm(dim=1).max() < 0.05 and base.vel.observed[:, 2].abs().max() < 0.12
+        assert (base.vel.observed != 0.0).all()
+        if way == "held":
+            assert torch.allclose(base.vel.goal, place) and base.vel.vel_command_b[1:].norm(dim=1).min() > 0.1
+        else:
+            assert 0.12 < (base.vel.goal - place)[1, 0] < 0.2 and 0.3 < (base.vel.goal - place)[2, 2] < 0.5
+
+
 def test_the_way_left_is_constant_also_when_slow():
     base = Base(True, 3)
     orders = orders_for(base.vel)

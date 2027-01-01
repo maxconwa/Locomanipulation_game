@@ -306,6 +306,8 @@ def main() -> None:
     parser.add_argument("--checkpoint", required=True, help="Checkpoint of a run that trained legs and arms.")
     parser.add_argument("--num_envs", type=int, default=256)
     parser.add_argument("--parts", nargs="+", choices=PARTS, default=list(PARTS))
+    parser.add_argument("--stand", choices=("zero", "held", "leash"), default="zero",
+                        help="What a waypoint policy sees when ordered to stand (orders.WaypointOrders.standing).")
     parser.add_argument("--goals", type=int, default=8, help="Hand goals per robot and part.")
     parser.add_argument("--goal_s", type=float, default=5.0)
     parser.add_argument("--rounds", type=int, default=4, help="Short moves per robot.")
@@ -319,6 +321,8 @@ def main() -> None:
 
     def body(r: Rollout, report: dict, out: Path):
         report["stall"] = {"s": args.stall_s, "gap_ms": args.stall_gap_ms}
+        if r.orders.places:
+            r.orders.standing = report["standing"] = args.stand
         for part in args.parts:
             report[part] = (short_moves(r, args, args.seed + 2) if part == "short_moves" else
                             arm_work(r, args, args.seed + 1, stalls=part == "arm_work_stalls"))
