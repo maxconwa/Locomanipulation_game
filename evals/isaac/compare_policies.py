@@ -3,13 +3,16 @@
 Reads, in <root>/<folder> of each column, what is there of: agent_feedback (arm_work*/), small_steps (steps/), steady_walks
 (walks/, slow/), push_test (push_standing*/, push_walking/) and evaluate (normal/). What is missing is "-".
 
-Bold: the best value, and those that can't be told from it, in a row where at least one other is worse by more than chance:
-by over Z standard errors of the difference, over independent robots (a median's from resampling the robots). A column named
-after "--aside" is shown, but neither marked nor compared. Rows whose files hold no error per robot are never marked.
+The mark of a row is the best policy's result in the same test (Max, 2027-01-01), the better one where --mark names several
+columns of it (on the robot it trained on, and on the others' one). Each policy is better, the same or worse: different by over
+Z standard errors of the difference, over independent robots (a median's from resampling the robots). Rows whose files hold no
+error per robot have no mark. A policy passes when it is worse in no row, but for those that don't decide alone (ALONE), and
+better in at least one of GAINS. When Max takes a policy, its results are the next marks.
 
 Usage (no simulator, no graphics card):
     python -m evals.isaac.compare_policies --root logs/evals/compare_5070 --columns "seed43=seed43" "waypoint=waypoint_96000:zero"
-        [--aside "BEST, own robot=best_own_robot"] [--stalls "seed43=<agent_feedback.json>"] [--out <file>.md]
+        --mark "BEST, new robot=best_new_robot" "BEST, own robot=best_own_robot"
+        [--stalls "seed43=<agent_feedback.json>"] [--out <file>.md]
 """
 
 from __future__ import annotations
@@ -152,8 +155,9 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
         still, walk = d["arms_legs_still"], d["walk_and_arms"]["arms"]
         out["normal_hand_stand"] = plain(f"{still['end_pos_err_median_mm']:.1f} / {still['end_pos_err_mean_mm']:.1f}")
         out["normal_hand_walk"] = plain(f"{walk['end_pos_err_median_mm']:.1f} / {walk['end_pos_err_mean_mm']:.1f}")
-        out["normal_falls"] = plain(f"{walk['falls'] + walk.get('pre_walk_falls', 0)} of {walk['goals']}"
-                                    + ("" if "pre_walk_falls" in walk else " (without the walk before)"))
+        falls, n = walk["falls"] + walk.get("pre_walk_falls", 0), d["meta"]["num_envs"]  # several goals a robot: the robots' error
+        out["normal_falls"] = (share(falls / walk["goals"] * n, n, f"{falls} of {walk['goals']}") if "pre_walk_falls" in walk else
+                               plain(f"{falls} of {walk['goals']} (without the walk before)"))
     return out, gains
 
 
@@ -168,7 +172,7 @@ def ordered() -> np.ndarray:
 
 
 SLOW = "forward 0.05 / 0.07 / 0.10 / 0.15, sideways 0.10 m/s, turning 0.10 / 0.20 rad/s"
-# (key, name, which way is better: -1 less, 1 more, 0 never marked)
+# (key, name, which way is better: -1 less, 1 more, 0 no mark)
 ROWS = [
     ("**Standing, new hand goals**", None, 0),
     ("fell", "robots that fell in 40 s", -1), ("steps", "hand goals with a step nobody ordered", -1),
@@ -191,7 +195,7 @@ ROWS = [
     ("speed_error", "off the ordered speed, %", -1), ("walk_falls", "robots that fell", -1),
     ("slow_steps", f"slow orders ({SLOW}): take a step, %", 0), ("slow_speeds", "... speed reached", 0),
     ("velocity", "velocity error walking (normal test), m/s", 0),
-    ("normal_falls", "falls walking with hand goals (normal test), goals", 0),
+    ("normal_falls", "falls walking with hand goals (normal test), goals", -1),
     ("**Pushes of 0.25 s and the hoist**", None, 0),
     *((f"{key}_{mode}_{f}", f"{text} {f} N, {mode}", better) for mode in ("standing", "walking") for f in (60, 140)
       for key, text, better in (("push", "stay up at" if f < 100 else "(counts, doesn't decide alone) stay up at", 1), ("away", "end away from their place, cm, after", 0))),
@@ -199,56 +203,84 @@ ROWS = [
 ]
 
 
-def marked(cells: list, better: int) -> list[bool]:
-    """Which cells to print bold (the module's rule). cells: (text, value, standard error) or None."""
-    known = [i for i, c in enumerate(cells) if c and c[1] is not None]
-    if not better or len(known) < 2:
-        return [False] * len(cells)
-    best = max(known, key=lambda i: better * cells[i][1])
-
-    def worse(i):
-        return better * (cells[best][1] - cells[i][1]) > Z * math.hypot(cells[best][2], cells[i][2])
-    if not any(worse(i) for i in known):
-        return [False] * len(cells)
-    return [i in known and not worse(i) for i in range(len(cells))]
+ALONE = ("push_standing_140", "push_walking_140")
+"""Count, but alone they rule no policy out."""
+GAINS = ("fell", "steps", "arrive_", "off_", "hand_")
+WISHES = ("falls in arm work at most 1 %; goals with an unordered step at most 1 %; hand error standing at most 8 / 25 mm, walking "
+          "25 / 45 mm; stay up at 60 N 99 %, at 140 N 95 % standing and 90 % walking; 95 % of the small steps within 8 cm and "
+          "0.15 rad; speeds within 15 % of the order; a leg joint past a GOLEM limit in at most 1 % of the robots; no fall at the hoist")
+"""Not marks: what would be good for block stacking (proposed 2027-01-01)."""
 
 
-def table(columns: list[tuple[str, dict]], aside: list[tuple[str, dict]]) -> str:
-    names = [n for n, _ in columns + aside]
+def best_mark(cells: list, better: int):
+    """The better of the best policy's results (text, value, standard error), or None."""
+    known = [c for c in cells if c and c[1] is not None]
+    return max(known, key=lambda c: better * c[1]) if better and known else None
+
+
+def verdict(cell, mark, better: int) -> str | None:
+    """"better", "same" or "worse" than the mark, or None without one."""
+    if mark is None or cell is None or cell[1] is None:
+        return None
+    gain = better * (cell[1] - mark[1])
+    return "same" if abs(gain) <= Z * math.hypot(cell[2], mark[2]) else "better" if gain > 0 else "worse"
+
+
+def table(columns: list[tuple[str, dict]], marks: list[tuple[str, dict]]) -> str:
+    names = [n for n, _ in columns] + ["**mark**"] + [n for n, _ in marks]
     lines = ["| | " + " | ".join(names) + " |", "|---" + "|---:" * len(names) + "|"]
+    found = {n: {"better": [], "same": [], "worse": [], None: []} for n, _ in columns}
+    part = ""
     for key, name, better in ROWS:
         if name is None:
+            part = key.strip("*")
             lines.append(f"| {key} |" + " |" * len(names))
             continue
-        cells = [c.get(key) for _, c in columns]
-        others = [c.get(key) for _, c in aside]
-        if not any(cells + others):
+        cells, best = [c.get(key) for _, c in columns], [c.get(key) for _, c in marks]
+        if not any(cells + best):
             continue
-        bold = marked(cells, better) + [False] * len(others)
-        lines.append(f"| {name} | " + " | ".join("-" if c is None else f"**{c[0]}**" if b else c[0]
-                                                 for c, b in zip(cells + others, bold)) + " |")
+        mark = best_mark(best, better)
+        texts = []
+        for (title, _), cell in zip(columns, cells):
+            said = verdict(cell, mark, better)
+            if better and (said or "coasts" not in key):  # a policy that is given places has no coasts to measure
+                found[title][said].append((key, f"{part}: {name}"))
+            texts.append("-" if cell is None else cell[0] + (f" ({said})" if said else ""))
+        texts += ["-" if mark is None else f"**{mark[0]}**"] + ["-" if c is None else c[0] for c in best]
+        lines.append(f"| {name} | " + " | ".join(texts) + " |")
     empty = lambda i: lines[i].startswith("| **") and (i + 1 == len(lines) or lines[i + 1].startswith("| **"))  # noqa: E731
-    return "\n".join(line for i, line in enumerate(lines) if not empty(i)) + "\n"
+    lines = [line for i, line in enumerate(lines) if not empty(i)] + [""]
+    for title, said in found.items():
+        stops = [name for key, name in said["worse"] if key not in ALONE]
+        gains = [name for key, name in said["better"] if key.startswith(GAINS)]
+        hard = [name for key, name in said["worse"] if key in ALONE]
+        result = ("does not pass" if stops else "not decided: results missing" if said[None] or not any(said.values())
+                  else "passes" if gains else "does not pass: clearly better in nothing that counts as a gain")
+        lines.append(f"- **{title}: {result}.** Worse: {'; '.join(stops + hard) or 'nothing'}. Better: "
+                     f"{'; '.join(name for _, name in said['better']) or 'nothing'}."
+                     + (f" No result or no mark: {'; '.join(name for _, name in said[None])}." if said[None] else ""))
+    return "\n".join(lines) + "\n"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=Path("logs/evals/compare_5070"))
     parser.add_argument("--columns", nargs="+", required=True, help='"title=folder" or "title=folder:way to stand".')
-    parser.add_argument("--aside", nargs="*", default=[], help="Columns shown, but neither marked nor compared.")
+    parser.add_argument("--mark", nargs="+", required=True, help="The best policy's columns, the same way.")
     parser.add_argument("--stalls", nargs="*", default=[], help='"title=agent_feedback.json" with arm_work_stalls.')
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
     stalls = {k: Path(v) for k, v in (s.rsplit("=", 1) for s in args.stalls)}
-    read, gains = {"columns": [], "aside": []}, {}
+    read, gains = {"columns": [], "mark": []}, {}
     for group in read:
         for text in getattr(args, group):
             title, folder = text.rsplit("=", 1)
             rows, gains[title] = column(args.root, folder, stalls.get(title))
             read[group].append((title, rows))
-    out = table(read["columns"], read["aside"])
-    out += ("\nTwo numbers are the median and the 95th percentile unless the row says otherwise. Bold: the best, and those that "
-            "can't be told from it, where another is worse by more than chance (1 %). All in PhysX.\n")
+    out = table(read["columns"], read["mark"])
+    out += ("\nTwo numbers are the median and the 95th percentile unless the row says otherwise; the median is judged. Mark: the best "
+            "policy's result, the better one of its columns. Better and worse: by more than chance (1 % in each row, so in many rows one "
+            "may be wrong). The deploy gate has its own marks. All in PhysX.\n" + f"\nA wish list, no marks: {WISHES}.\n")
     seen = set().union(*gains.values())
     if len(seen) > 1 or None in seen:
         out += f"\n**Not the same arm correction everywhere:** {', '.join(f'{k}: {sorted(map(str, v))}' for k, v in gains.items())}\n"
