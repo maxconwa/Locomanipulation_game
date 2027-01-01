@@ -49,8 +49,12 @@ def run_push_sweep(
     body_name: str = "pelvis",
     mode: str = "standing",
     seed: int = 42,
+    stand: str = "zero",
 ) -> dict:
-    """Ramp horizontal push force in `force_step_n` jumps until survival falls below `min_survival`."""
+    """Ramp horizontal push force in `force_step_n` jumps until survival falls below `min_survival`. stand: what a waypoint
+    policy sees when ordered to stand (orders.WaypointOrders.standing)."""
+    from locomanipulation_game.assets.h1_2 import FOOT_LINK_NAMES
+    from evals.isaac.agent_feedback import LIFTED_N, LIFTED_STEPS
     from locomanipulation_game.lab.math import euler_xyz_from_quat
     from locomanipulation_game.lab.robot import set_wrench
     from locomanipulation_game.lab.view import data as lab_data
@@ -59,6 +63,10 @@ def run_push_sweep(
     robot = base.scene["robot"]
     vel = base.command_manager.get_term("base_velocity")
     orders = orders_for(vel)
+    if orders.places:
+        orders.standing = stand
+    contacts = base.scene["contact_forces"]
+    feet = contacts.find_bodies(FOOT_LINK_NAMES, preserve_order=True)[0]
     arm = base.command_manager.get_term("arm_targets")
     arm_action = base.action_manager.get_term("arm_pos")
     prepose_cfg = base.event_manager.get_term_cfg("prepose")
@@ -150,6 +158,9 @@ def run_push_sweep(
                     valid_mask=(~pre_fell).cpu().numpy(),
                 )
 
+                off, stepped = torch.zeros(base.num_envs, 2, device=base.device), torch.zeros_like(pre_fell)
+                fell = torch.zeros_like(pre_fell)
+
                 # 2. Apply push for push_steps, then release and monitor for recover_steps
                 for k in range(push_steps + recover_steps):
                     if k == 0:
@@ -175,6 +186,10 @@ def run_push_sweep(
                     d = lab_data(robot)
                     roll, pitch, _ = euler_xyz_from_quat(d.root_quat_w)
                     xy = (d.root_pos_w - base.scene.env_origins)[:, :2].cpu().numpy()
+                    lifted = lab_data(contacts).net_forces_w_history[:, 0, feet, 2].abs() < LIFTED_N
+                    off = torch.where(lifted, off + 1, torch.zeros_like(off))
+                    fell |= terminated[agent0]
+                    stepped |= (off >= LIFTED_STEPS).any(dim=1) & ~fell
                     tracker.step(
                         pelvis_xy=xy,
                         roll_rad=roll.cpu().numpy(),
@@ -186,6 +201,11 @@ def run_push_sweep(
                 set_wrench(robot, zero_f, zero_t, body_ids, is_global=True)
 
             summary = tracker.summary(min_survival=min_survival)
+            up = (~pre_fell & ~fell).cpu().numpy()
+            away = 100.0 * np.hypot(*(xy - start_xy)[up].T)
+            summary["survivors"] = {  # at the end of the recovery
+                "stepped_rate": float(stepped.cpu().numpy()[up].mean()) if up.any() else None,
+                "end_away_cm": [round(float(np.quantile(away, q)), 1) for q in (0.5, 0.95)] if up.any() else None}
             levels.append(summary)
             ds = summary["dir_survival"]
             pre_s = f" (pre-fall {summary['pre_push_falls']})" if summary["pre_push_falls"] else ""
@@ -244,6 +264,8 @@ def main() -> None:
     parser.add_argument("--recover_s", type=float, default=3.0, help="Recovery observation window after push (s).")
     parser.add_argument("--body", default="pelvis", help="Link to push (default: pelvis).")
     parser.add_argument("--mode", choices=("standing", "walking"), default="standing")
+    parser.add_argument("--stand", choices=("zero", "held", "leash", "noise"), default="zero",
+                        help="What a waypoint policy sees when ordered to stand (orders.WaypointOrders.standing).")
     parser.add_argument("--golem_margin", type=float, default=0.95, help="Fraction of GOLEM vel/torque e-stop (default: 0.95).")
     parser.add_argument("--with_dr", action="store_true", help="Keep training payload/mass/gain DR during push test.")
     parser.add_argument("--seed", type=int, default=42)
@@ -321,6 +343,7 @@ def main() -> None:
             body_name=args_cli.body,
             mode=args_cli.mode,
             seed=args_cli.seed,
+            stand=args_cli.stand,
         )
         report = {
             "meta": {
@@ -338,7 +361,7 @@ def main() -> None:
         }
         orders = orders_for(base.command_manager.get_term("base_velocity"))
         if orders.places:
-            report["meta"]["orders"] = orders.note
+            report["meta"]["orders"] = f"{orders.note}; ordered to stand: {args_cli.stand}"
         (out_dir / "push_test.json").write_text(json.dumps(report, indent=2))
         md = M.format_markdown(report)
         (out_dir / "push_test.md").write_text(md)

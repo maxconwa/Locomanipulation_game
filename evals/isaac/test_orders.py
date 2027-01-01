@@ -131,6 +131,20 @@ def test_a_held_place_stays_and_a_leashed_one_comes_along():
             assert 0.12 < (base.vel.goal - place)[1, 0] < 0.2 and 0.3 < (base.vel.goal - place)[2, 2] < 0.5
 
 
+def test_standing_with_noise_only():
+    base = Base(True, 50)
+    orders, ids = orders_for(base.vel), torch.arange(50)
+    orders.standing = "noise"
+    for _ in range(50):
+        orders.stand(ids)
+        base.vel.time_left[:] = 1.0e6
+        base.xyyaw[:, 0] += 0.01  # no place is held
+        base.vel.compute(DT)
+        seen = base.vel.observed.abs()
+        assert 0.0 < seen[:, :2].max() < 0.0072 and 0.0 < seen[:, 2].max() <= 0.0101
+        assert (base.vel.command == 0.0).all() and (base.vel.measured_velocity() == 0.0).all()
+
+
 def test_the_way_left_is_constant_also_when_slow():
     base = Base(True, 3)
     orders = orders_for(base.vel)

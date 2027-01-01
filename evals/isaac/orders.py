@@ -54,7 +54,7 @@ DRAW_SETTINGS = ("rel_standing_envs", "pure_longitudinal_prob", "pure_longitudin
                  "pure_lateral_speed", "pure_turn_prob", "pure_turn_speed")
 
 
-STANDS = ("zero", "held", "leash")
+STANDS = ("zero", "held", "leash", "noise")
 LEASH = (0.049, 0.118)  # m, rad: just inside the task's restart_pos and restart_yaw
 
 
@@ -63,7 +63,8 @@ class WaypointOrders(VelocityOrders):
     standing = "zero"
     """What a waypoint policy sees when ordered to stand. "zero": no way left. "held": the way left, as measured, to the place
     where the robot stood at the order, as in training. "leash": the same, but the place comes along when it would be farther
-    away than LEASH, so the robot sees itself drift and is never asked to walk."""
+    away than LEASH, so the robot sees itself drift and is never asked to walk. "noise": none but the noise of the training's
+    measured pose. The reference velocity is zero for all but "held"."""
     note = ("velocities as a constant way left (none to stand: no place is held), and held to the waypoint task's 0.5 m/s in any direction and "
             "0.8 rad/s: about a fifth of the walks drawn are slower than a velocity policy's (by 20,000 draws)")
 
@@ -89,10 +90,15 @@ class WaypointOrders(VelocityOrders):
             late = measure(pose)
             if self.standing == "leash":
                 self._pull_place(late)
+            if self.standing == "noise":
+                size = pose.new_tensor([vel.cfg.pose_noise[0], vel.cfg.pose_noise[0], vel.cfg.pose_noise[1]])
+                stands = (vel.mode == 1).unsqueeze(1)
+                pose = torch.where(stands, pose + (2.0 * torch.rand_like(pose) - 1.0) * size, pose)
             return torch.where(self._by_order.unsqueeze(1), pose, late)
 
         def referred(left):
-            return torch.where(self._by_order.unsqueeze(1), vel._closing_velocity(left), reference(left))
+            ordered = vel._closing_velocity(left) * (vel.mode != 1).unsqueeze(1)
+            return torch.where(self._by_order.unsqueeze(1), ordered, reference(left))
 
         vel._measure, vel._reference = measured, referred
 
@@ -106,7 +112,7 @@ class WaypointOrders(VelocityOrders):
 
     def stand(self, ids: torch.Tensor):
         """Stand (standing); every step."""
-        if self.standing != "zero":  # the place stays from the first call on
+        if self.standing in ("held", "leash"):  # the place stays from the first call on
             ids = ids[self.vel.mode[ids] != 1]
             if len(ids) > 0:
                 self.vel.stand(ids)

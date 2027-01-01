@@ -306,7 +306,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", required=True, help="Checkpoint of a run that trained legs and arms.")
     parser.add_argument("--num_envs", type=int, default=256)
     parser.add_argument("--parts", nargs="+", choices=PARTS, default=list(PARTS))
-    parser.add_argument("--stand", choices=("zero", "held", "leash"), default="zero",
+    parser.add_argument("--stand", choices=("zero", "held", "leash", "noise"), default="zero",
                         help="What a waypoint policy sees when ordered to stand (orders.WaypointOrders.standing).")
     parser.add_argument("--goals", type=int, default=8, help="Hand goals per robot and part.")
     parser.add_argument("--goal_s", type=float, default=5.0)
