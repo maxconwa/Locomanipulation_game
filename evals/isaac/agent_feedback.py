@@ -151,6 +151,18 @@ class Rollout:
         return lab_data(self.contacts).net_forces_w_history[:, 0, self.feet, 2].abs() < LIFTED_N
 
 
+def standing_error(hand: torch.Tensor, stood: torch.Tensor) -> dict | None:
+    """The hands' error at the goals' ends (goals, robots; m) where no foot left the ground in the 2 s before, in mm; the
+    median's standard error by resampling the robots, whose goals are not independent."""
+    x = torch.where(stood, 1000.0 * hand, float("nan")).cpu()
+    if not stood.any():
+        return None
+    draws = torch.randint(0, x.shape[1], (400, x.shape[1]), generator=torch.Generator().manual_seed(0))
+    medians = torch.stack([x[:, d].nanmedian() for d in draws])
+    return {"median": round(float(x.nanmedian()), 2), "p95": round(float(x.nanquantile(0.95)), 2),
+            "median_se": round(float(medians[medians.isfinite()].std()), 3), "goals_pct": _share(stood)}
+
+
 def arm_work(r: Rollout, args, seed: int, stalls: bool) -> dict:
     """Standing by order, new hand goals: how far the base goes, steps nobody ordered, rocking."""
     from evals.isaac import env as E
@@ -166,11 +178,11 @@ def arm_work(r: Rollout, args, seed: int, stalls: bool) -> dict:
     stall = range(round(0.4 * steps), round(0.4 * steps) + round(args.stall_s / dt)) if stalls else range(0)
     start = r.pose()
     off = torch.zeros(r.base.num_envs, 2, device=r.base.device)
-    stepped, moved, rocking, hand = [], [], [], []
+    stepped, moved, rocking, hand, stood = [], [], [], [], []
     for _ in range(args.goals):
         E.resample_arm_goals_collision_free(r.base, r.ids)
         r.refresh()
-        here, took, pitch = r.pose(), torch.zeros_like(r.fell), []
+        here, took, late, pitch = r.pose(), torch.zeros_like(r.fell), torch.zeros_like(r.fell), []
         for k in range(steps):
             r.orders.stand(r.ids)
             r.step(hold=k in stall and (k - stall.start) % gap != 0)
@@ -178,11 +190,13 @@ def arm_work(r: Rollout, args, seed: int, stalls: bool) -> dict:
             took |= (off >= LIFTED_STEPS).any(dim=1)
             if k >= steps - round(2.0 / dt):
                 pitch.append(r.pitch())
+                late |= (off >= LIFTED_STEPS).any(dim=1)
         pitch = torch.stack(pitch)
         stepped.append(took)
         moved.append((r.pose()[:, :2] - here[:, :2]).norm(dim=1))
         rocking.append(pitch.amax(dim=0) - pitch.amin(dim=0))
         hand.append(arm.errors()[0].mean(dim=1))
+        stood.append(~late)
     ok = ~r.fell
     end = r.pose()
     drift, turned = (end[:, :2] - start[:, :2]).norm(dim=1)[ok], _wrap(end[:, 2] - start[:, 2]).abs()[ok]
@@ -196,6 +210,7 @@ def arm_work(r: Rollout, args, seed: int, stalls: bool) -> dict:
         "goals_with_unordered_step_pct": _share(torch.stack(stepped)[:, ok]),
         "rocking_deg": _quantiles(rocking, 57.2958), "rocking_over_1deg_pct": _share(rocking > math.radians(1.0)),
         "hand_error_mm": _quantiles(torch.stack(hand)[:, ok].flatten(), 1000.0),
+        "hand_error_standing": standing_error(torch.stack(hand)[:, ok], torch.stack(stood)[:, ok]),
     }
 
 

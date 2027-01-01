@@ -75,7 +75,9 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
         out["steps"] = share(a["goals_with_unordered_step_pct"] * n / 100, n)
         out["moved"] = plain("{median} / {p95}".format(**a["base_moved_per_goal_cm"]))
         out["turned"] = plain("{median} / {p95}".format(**a["turned_over_all_goals_deg"]))
-        out["hand_arm_work"] = plain("{median} / {p95}".format(**a["hand_error_mm"]))
+        still = a.get("hand_error_standing")  # older files don't leave out the robots that stepped: no verdict
+        out["hand_arm_work"] = ((f"{still['median']} / {still['p95']}", still["median"], still["median_se"]) if still else
+                                plain("{median} / {p95} (steps not left out)".format(**a["hand_error_mm"])))
         out["limits"] = share(round(a["estop_pct"] * n / 100), n)
         past = a.get("past_limits") or {}
         if past:
@@ -109,8 +111,12 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
             out[f"off_{key}"] = median(100.0 * z["pos"][far & up])
             out[f"step_falls_{key}"] = share(z["fell"].sum() + before, len(up) + before, "{:.1f} %")
             if hands == "goals" and not kind:
-                out["hand_stand"] = median(1000.0 * z["hand_stand"][up])
-                out["hand_walk"] = median(1000.0 * z["hand_walk"][up])
+                if "step_rest" in z:
+                    out["hand_stand"] = median(1000.0 * z["hand_stand"][up & ~z["step_rest"] & (z["how"] != "time up")])
+                else:
+                    older = median(1000.0 * z["hand_stand"][up])
+                    out["hand_stand"] = older and plain(older[0] + " (steps not left out)")
+                out["walk_hand_steps"] = median(1000.0 * z["hand_walk"][up])
 
     # -- held speeds
     d = kept(load(at / "walks" / "steady_walks.json"))
@@ -127,7 +133,7 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
                 order = ordered()[z["order"]]
                 out["speed_error"] = median(100.0 * np.abs(z["along"] / order - 1.0)[up])
             else:
-                out["hand_steady"] = median(1000.0 * z["hand"][up])
+                out["walk_hand_speeds"] = median(1000.0 * z["hand"][up])
         out["walk_falls"] = share(fell, robots)
     d = kept(load(at / "slow" / "slow_walks.json"))
     if d:
@@ -154,7 +160,7 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
         out["velocity"] = plain(f"{d['legs_arms_home']['lin_vel_err_walk_mean_mps']:.3f}")
         still, walk = d["arms_legs_still"], d["walk_and_arms"]["arms"]
         out["normal_hand_stand"] = plain(f"{still['end_pos_err_median_mm']:.1f} / {still['end_pos_err_mean_mm']:.1f}")
-        out["normal_hand_walk"] = plain(f"{walk['end_pos_err_median_mm']:.1f} / {walk['end_pos_err_mean_mm']:.1f}")
+        out["walk_hand_normal"] = plain(f"{walk['end_pos_err_median_mm']:.1f} / {walk['end_pos_err_mean_mm']:.1f}")
         falls, n = walk["falls"] + walk.get("pre_walk_falls", 0), d["meta"]["num_envs"]  # several goals a robot: the robots' error
         out["normal_falls"] = (share(falls / walk["goals"] * n, n, f"{falls} of {walk['goals']}") if "pre_walk_falls" in walk else
                                plain(f"{falls} of {walk['goals']} (without the walk before)"))
@@ -180,10 +186,9 @@ ROWS = [
     ("leg_limits", "robots past a GOLEM limit, by a leg joint", -1), ("arm_limits", "... by an arm joint or the torso", 0),
     ("limits", "... by any joint", 0), ("which", "... by position / velocity / torque, %", 0),
     ("joints", "... mostly at", 0), ("stalls", "fell with stalls, for information", 0),
-    ("**Hand error, mm**", None, 0),
-    ("hand_arm_work", "standing (arm work)", 0), ("hand_stand", "standing (after small steps)", -1),
-    ("hand_walk", "walking (small steps)", -1), ("hand_steady", "walking (held speeds)", -1),
-    ("normal_hand_stand", "standing (normal test), median / mean", 0), ("normal_hand_walk", "walking (normal test), median / mean", 0),
+    ("**Hand error standing, mm**", None, 0),
+    ("hand_arm_work", "at the end of each goal (arm work)", -1), ("hand_stand", "after small steps", -1),
+    ("normal_hand_stand", "normal test, median / mean, steps not left out", 0),
     ("**Small steps of 5 cm and up**", None, 0),
     *((f"{key}_{hands}{kind}", f"{text}, hands {'at rest' if hands == 'rest' else 'on goals'}{', coasts measured here' if kind else ''}", better)
       for kind in ("", "_coasts") for hands in ("rest", "goals")
@@ -205,9 +210,11 @@ ROWS = [
 
 ALONE = ("push_standing_140", "push_walking_140")
 """Count, but alone they rule no policy out."""
-GAINS = ("fell", "steps", "arrive_", "off_", "hand_")
-WISHES = ("falls in arm work at most 1 %; goals with an unordered step at most 1 %; hand error standing at most 8 / 25 mm, walking "
-          "25 / 45 mm; stay up at 60 N 99 %, at 140 N 95 % standing and 90 % walking; 95 % of the small steps within 8 cm and "
+GAINS = ("fell", "steps", "arrive_", "off_", "hand_arm_work", "hand_stand")
+WALKING_HANDS = (("walk_hand_steps", "small steps"), ("walk_hand_speeds", "held speeds"), ("walk_hand_normal", "normal test, median / mean"))
+"""Never judged (Max, 2027-01-01): one line under the table."""
+WISHES = ("falls in arm work at most 1 %; goals with an unordered step at most 1 %; hand error standing at most 8 / 25 mm; "
+          "stay up at 60 N 99 %, at 140 N 95 % standing and 90 % walking; 95 % of the small steps within 8 cm and "
           "0.15 rad; speeds within 15 % of the order; a leg joint past a GOLEM limit in at most 1 % of the robots; no fall at the hoist")
 """Not marks: what would be good for block stacking (proposed 2027-01-01)."""
 
@@ -259,6 +266,10 @@ def table(columns: list[tuple[str, dict]], marks: list[tuple[str, dict]]) -> str
         lines.append(f"- **{title}: {result}.** Worse: {'; '.join(stops + hard) or 'nothing'}. Better: "
                      f"{'; '.join(name for _, name in said['better']) or 'nothing'}."
                      + (f" No result or no mark: {'; '.join(name for _, name in said[None])}." if said[None] else ""))
+    walking = ["{}: {}".format(title, ", ".join(f"{c[key][0]} ({text})" for key, text in WALKING_HANDS if c.get(key)))
+               for title, c in columns + marks if any(c.get(key) for key, _ in WALKING_HANDS)]
+    if walking:
+        lines += ["", f"For information only, not judged: hand error while walking, mm. {'; '.join(walking)}."]
     return "\n".join(lines) + "\n"
 
 
@@ -280,7 +291,8 @@ def main() -> None:
     out = table(read["columns"], read["mark"])
     out += ("\nTwo numbers are the median and the 95th percentile unless the row says otherwise; the median is judged. Mark: the best "
             "policy's result, the better one of its columns. Better and worse: by more than chance (1 % in each row, so in many rows one "
-            "may be wrong). The deploy gate has its own marks. All in PhysX.\n" + f"\nA wish list, no marks: {WISHES}.\n")
+            "may be wrong). The deploy gate has its own marks. Hand error standing: only where no foot left the ground in the last "
+            "2 s (small steps: 2.5 s, and the goal was reached or the step skill had ended). All in PhysX.\n" + f"\nA wish list, no marks: {WISHES}.\n")
     seen = set().union(*gains.values())
     if len(seen) > 1 or None in seen:
         out += f"\n**Not the same arm correction everywhere:** {', '.join(f'{k}: {sorted(map(str, v))}' for k, v in gains.items())}\n"

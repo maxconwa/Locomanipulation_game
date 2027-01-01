@@ -60,7 +60,8 @@ def goal_list() -> list[tuple[str, str, str, tuple[float, float, float]]]:
 
 def summary(rows: dict[str, np.ndarray], pick: np.ndarray, tol_deg: float) -> dict:
     """What the picked robots did. rows, per robot: tol (m), pos_end (m, the error after the rest), pos, yaw (error when done, m, deg), away (m), settled_s (nan: not within
-    tol when done), done_s, drift (m), drift_yaw (deg), fell, estop, stepped (a foot was off the ground for 50 ms), hand_stand, hand_walk (m, nan: none)."""
+    tol when done), done_s, drift (m), drift_yaw (deg), fell, estop, stepped (a foot was off the ground for 50 ms), hand_stand, hand_walk (m, nan: none), step_rest (a foot was off
+    the ground in hand_stand's 2 s or the 0.5 s before: that robot was not standing)."""
     r = {k: v[pick] for k, v in rows.items()}
     n, up = int(pick.sum()), ~r["fell"]
     if n == 0:  # all of them fell before their goal
@@ -261,7 +262,7 @@ def single_goals(r, mover, args, seed: int, hands: str) -> tuple[dict[str, np.nd
     goal = start + torch.stack([c * offset[:, 0] - s * offset[:, 1], s * offset[:, 0] + c * offset[:, 1], offset[:, 2]], dim=1)
     zeros = lambda fill=0.0: torch.full((n,), fill, device=device)  # noqa: E731
     r.estop[:] = False
-    done, closed, fell, estop, stepped = (torch.zeros(n, dtype=torch.bool, device=device) for _ in range(5))
+    done, closed, fell, estop, stepped, step_rest = (torch.zeros(n, dtype=torch.bool, device=device) for _ in range(6))
     off = torch.zeros(n, 2, device=device)
     done_k, outside_k = zeros(-1.0), zeros(-1.0)
     row = {k: zeros(float("nan")) for k in ("pos", "pos_end", "yaw", "drift", "drift_yaw")}
@@ -297,11 +298,12 @@ def single_goals(r, mover, args, seed: int, hands: str) -> tuple[dict[str, np.nd
         r.step()
         off = torch.where(r.lifted(), off + 1, torch.zeros_like(off))
         stepped |= on & ~done & (off >= LIFTED_STEPS).any(dim=1)
+        step_rest |= on & done & (k >= done_k + rest - round(2.5 / dt)) & (off >= LIFTED_STEPS).any(dim=1)
         fell |= r.fell & ~closed
         estop |= r.estop & ~closed
     row.update({key: total / count for key, (total, count) in sums.items()})  # 0 / 0: nan
     row.update(tol=tol, done_s=done_k * dt, settled_s=torch.where((outside_k < done_k - 0.5), (outside_k + 1) * dt, float("nan")),
-               fell=fell, estop=estop, stepped=stepped)
+               fell=fell, estop=estop, stepped=stepped, step_rest=step_rest)
     keep = (~early).cpu().numpy()
     which = np.tile(np.arange(len(goal_list())), args.repeats)
     how = ["fell" if fell[i] else "time up" if done_k[i] >= limit else mover.ended(i) for i in range(n)]
