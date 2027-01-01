@@ -96,6 +96,11 @@ class ModalVelocityCommand(UniformVelocityCommand):
     **Stops.** A resample that follows a walk (the ending raw command's norm over vx, vy, wz above
     stop_after_walk_speed) is, with probability stop_after_walk_prob, a stand held for stop_time_range s.
 
+    **Short moves.** A moving command is, with probability short_move_prob, a short move: an order along one axis, as
+    GOLEM's step skill sends them (x, y or yaw alike often, at short_move_speed or short_move_turn_speed, random sign,
+    for short_move_time_range s), then zero for short_move_rest_range s. With pose_target the pelvis is asked to rest
+    where the whole order leads from the pose it began at.
+
     **Filter.** `command`, what the observations, the tracking rewards, the gait clock and the metrics read, is the
     sampled command vel_command_b through a first-order low-pass with time constant command_filter_tau (sport mode's
     response), stepped once per policy step and zeroed at reset; 0: no filter.
@@ -146,16 +151,18 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self._rings = {key: [torch.zeros(cfg.sport_metric_samples, 2, device=self.device), 0, 0]
                        for key in ("all", "lin", "ang")}
         self.stops_after_walk = 0  # stands drawn after a walk (stop_after_walk_prob), since the start
-        # -- modes: 0 walk, 1 stand
+        # -- modes: 0 walk, 1 stand, 2 short move; a short move's s of order left
+        self.order_left_s = zeros()
         self.mode = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self.after_walk = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)  # a stand following a walk
-        self.drawn = {"walk": 0, "stand": 0}
+        self.drawn = {"walk": 0, "stand": 0, "short": 0}
         # -- the pose target (x, y, yaw, world), the pose at the command's start, set at its first step (fresh)
         self.pose_target = torch.zeros(self.num_envs, 3, device=self.device)
         self.pose_start = torch.zeros(self.num_envs, 3, device=self.device)
         self._pose_fresh = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
         self._pose_sums = {key: zeros() for key in ("stand_n", "stand_pos", "stand_yaw",
-                                                     "walkstop_n", "walkstop_travel", "heading_n", "heading_yaw")}
+                                                     "walkstop_n", "walkstop_travel", "heading_n", "heading_yaw",
+                                                     "short_n", "short_pos", "short_yaw")}
 
     @property
     def command(self) -> torch.Tensor:
@@ -222,11 +229,12 @@ class ModalVelocityCommand(UniformVelocityCommand):
 
     def pose_target_error(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Per env the pelvis's horizontal distance (m) and absolute yaw error (rad) to the pose target, and whether
-        the target applies (pose_target on a stand command)."""
+        the target applies (pose_target on a stand command, or on a short move whose order has ended)."""
         pose = self.pelvis_pose()
         dist = torch.norm(pose[:, :2] - self.pose_target[:, :2], dim=1)
         yaw = torch.atan2(torch.sin(pose[:, 2] - self.pose_target[:, 2]), torch.cos(pose[:, 2] - self.pose_target[:, 2]))
-        active = (self.mode == 1) & ~self._pose_fresh if self.cfg.pose_target else torch.zeros_like(self._pose_fresh)
+        resting = (self.mode == 1) | ((self.mode == 2) & (self.order_left_s <= 0.0))
+        active = resting & ~self._pose_fresh if self.cfg.pose_target else torch.zeros_like(self._pose_fresh)
         return dist, yaw.abs(), active
 
     def heading_hold_error(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -252,6 +260,10 @@ class ModalVelocityCommand(UniformVelocityCommand):
         sums["stand_yaw"][ids] += yaw * stand
         walkstop = stand * self.after_walk[ids].float()
         travel = torch.norm(self.pelvis_pose()[ids, :2] - self.pose_start[ids, :2], dim=1)
+        short = (active & (self.mode[ids] == 2)).float()
+        sums["short_n"][ids] += short
+        sums["short_pos"][ids] += dist * short
+        sums["short_yaw"][ids] += yaw * short
         sums["walkstop_n"][ids] += walkstop
         sums["walkstop_travel"][ids] += travel * walkstop
 
@@ -294,12 +306,35 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.mode[all_ids] = is_stand.long()
         self.after_walk[all_ids] = walked & is_stand
         self._pose_fresh[all_ids] = True
+        self._draw_short_moves(all_ids[~is_stand])
         n_stand = int(is_stand.sum())
         self.drawn["stand"] += n_stand
         self.drawn["walk"] += len(all_ids) - n_stand
 
+    def _draw_short_moves(self, ids: torch.Tensor):
+        """Turn a share short_move_prob of the moving commands ids into short moves (the class doc)."""
+        cfg = self.cfg
+        self.order_left_s[ids] = 0.0
+        if cfg.short_move_prob <= 0.0:
+            return
+        ids = ids[torch.rand(len(ids), device=self.device) < cfg.short_move_prob]
+        draw = lambda span: span[0] + (span[1] - span[0]) * torch.rand(len(ids), device=self.device)  # noqa: E731
+        axis = torch.randint(0, 3, (len(ids),), device=self.device)
+        speed = torch.where(axis == 2, draw(cfg.short_move_turn_speed), draw(cfg.short_move_speed))
+        sign = torch.where(torch.rand(len(ids), device=self.device) < 0.5, -1.0, 1.0)
+        self.vel_command_b[ids] = 0.0
+        self.vel_command_b[ids, axis] = sign * speed
+        self.order_left_s[ids] = draw(cfg.short_move_time_range)
+        self.time_left[ids] = self.order_left_s[ids] + draw(cfg.short_move_rest_range)
+        self.mode[ids] = 2
+        self.drawn["short"] += len(ids)
+
     def _update_command(self):
         super()._update_command()
+        if self.cfg.short_move_prob > 0.0:
+            short = self.mode == 2
+            self.order_left_s = torch.where(short, self.order_left_s - self._env.step_dt, self.order_left_s)
+            self.vel_command_b[short & (self.order_left_s <= 0.0)] = 0.0
         if self.cfg.command_filter_tau > 0:
             self.vel_command_filtered += self._filter_alpha * (self.vel_command_b - self.vel_command_filtered)
         if self.cfg.pose_target:
@@ -417,7 +452,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
         if self.cfg.pose_target:
             sums = self._pose_sums
             for key, n in (("stand_pos", "stand_n"), ("stand_yaw", "stand_n"), ("walkstop_travel", "walkstop_n"),
-                           ("heading_yaw", "heading_n")):
+                           ("heading_yaw", "heading_n"), ("short_pos", "short_n"), ("short_yaw", "short_n")):
                 _add_weighted_mean(extras, f"pose_{key}", sums[key][ids], sums[n][ids])
             for total in sums.values():
                 total[ids] = 0.0
@@ -452,6 +487,14 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     """The norm over (vx, vy, wz) of the ending command above which it was a walk (the env's stand/walk gate)."""
     stop_time_range: tuple[float, float] = (5.0, 10.0)
     """s a stop after a walk is held."""
+    short_move_prob: float = 0.0
+    """Share of the moving commands that are short moves (the class doc)."""
+    short_move_speed: tuple[float, float] = (0.2, 0.4)  # m/s
+    short_move_turn_speed: tuple[float, float] = (0.3, 0.6)  # rad/s
+    short_move_time_range: tuple[float, float] = (0.4, 2.0)
+    """s the order of a short move lasts."""
+    short_move_rest_range: tuple[float, float] = (3.0, 8.0)
+    """s of zero command after it."""
     min_cos_speed: float = 0.1
     """The commanded |v_xy| (m/s) from which a step counts for nav_cos_vel_xy and a segment is judged for the linear
     kernel, and the commanded |w_z| (rad/s) from which a segment is judged for the yaw kernel."""

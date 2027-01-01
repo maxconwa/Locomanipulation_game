@@ -945,6 +945,12 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     action_delay_redraw_s: tuple[float, float] | None = None
     """s: each env's action delay is drawn anew within an episode too, after a time drawn uniformly from this range
     (e.g. (5.0, 25.0)) each time; None: only at each reset."""
+    controller_stall_per_min: float = 0.0
+    """Stalls of the controller's computer per robot and minute, once the warm start has ended (0: none). Through a stall of
+    controller_stall_s a new joint target reaches the motors only every controller_stall_gap_s, both drawn per stall; the
+    last ones stand in between."""
+    controller_stall_s: tuple[float, float] = (0.1, 1.0)
+    controller_stall_gap_s: tuple[float, float] = (0.02, 0.07)
     action_delay_warm_start_range: tuple[int, int] | None = (0, 0)
     """Physics-substep delay bounds during warm-start (ramped to action_delay_range via action_accel_scale); None: off."""
     legs_symmetry_loss_scale: float = 0.25

@@ -215,6 +215,12 @@ def configure_eval_env(
         for term in ("hand_payload", "wrist_contact", "arm_link_mass", "actuator_scales", "add_torso_mass"):
             if hasattr(env_cfg.events, term):
                 setattr(env_cfg.events, term, None)
+    if hasattr(env_cfg, "controller_stall_per_min"):
+        env_cfg.controller_stall_per_min = 0.0
+    velocity = getattr(getattr(env_cfg, "commands", None), "base_velocity", None)
+    for share in ("stop_after_walk_prob", "short_move_prob"):  # the tests draw walks and stands themselves
+        if hasattr(velocity, share):
+            setattr(velocity, share, 0.0)
     if pool_size is not None and hasattr(getattr(env_cfg, "commands", None), "arm_targets"):
         env_cfg.commands.arm_targets.pool_size = int(pool_size)
 

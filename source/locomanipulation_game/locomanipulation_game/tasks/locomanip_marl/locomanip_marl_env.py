@@ -168,6 +168,11 @@ class LocoManipMarlEnv(DirectMARLEnv):
         self._delay_terms = [self.action_manager.get_term(name) for name in self.action_manager.active_terms]
         self._target_history: list[torch.Tensor] = []
         self._delay_back: list[torch.Tensor] = []
+        # -- controller stalls (cfg.controller_stall_per_min): s left, s between targets, s since the last target
+        self._stall_left_s, self._stall_gap_s, self._since_target_s = (
+            torch.zeros(self.num_envs, device=self.device) for _ in range(3))
+        if self.cfg.controller_stall_per_min and self.cfg.action_delay_range is None:
+            raise ValueError("controller_stall_per_min needs action_delay_range (the targets' history)")
         self._substep = 0
         if self.cfg.action_delay_range is not None:
             low, high = self.effective_delay_range()
@@ -238,9 +243,12 @@ class LocoManipMarlEnv(DirectMARLEnv):
         self._prev_leg_target = target.clone()
         self._redraw_delays()
         # the policies observe what they asked for (applied_actions); the robot gets it _delay_steps substeps late
+        held = self._stalled()
         for term, history in zip(self._delay_terms, self._target_history):
             history[:] = history.roll(1, dims=1)
             history[:, 0] = term.processed_actions
+            if held is not None:  # no new target from a stalled controller: the one before stands
+                history[:, 0] = torch.where(held.unsqueeze(1), history[:, 1], history[:, 0])
         if self.encoder_offset is not None and not self._target_history:
             # the step's own targets, which _apply_action offsets at every substep
             self._step_targets = [term.processed_actions.clone() for term in self._delay_terms]
@@ -269,6 +277,22 @@ class LocoManipMarlEnv(DirectMARLEnv):
             self._prepose.apply_support(self.episode_length_buf * self.step_dt)
         self._substep += 1
         self.action_manager.apply_action()
+
+    def _stalled(self) -> torch.Tensor | None:
+        """Once per policy step: (num_envs,) whether the controller sends no new target in this step
+        (cfg.controller_stall_per_min), or None without stalls."""
+        rate = self.cfg.controller_stall_per_min
+        if not rate or (self.cfg.training and not self._arm_command.goals_enabled):
+            return None
+        draw = lambda span: span[0] + (span[1] - span[0]) * torch.rand(self.num_envs, device=self.device)  # noqa: E731
+        starts = (self._stall_left_s <= 0.0) & (torch.rand(self.num_envs, device=self.device) < rate / 60.0 * self.step_dt)
+        self._stall_left_s = torch.where(starts, draw(self.cfg.controller_stall_s), self._stall_left_s - self.step_dt)
+        self._stall_gap_s = torch.where(starts, draw(self.cfg.controller_stall_gap_s), self._stall_gap_s)
+        self._since_target_s = torch.where(starts, torch.zeros_like(self._since_target_s), self._since_target_s + self.step_dt)
+        stalled = self._stall_left_s > 0.0
+        due = self._since_target_s >= self._stall_gap_s - 0.5 * self.step_dt
+        self._since_target_s = torch.where(due, torch.zeros_like(self._since_target_s), self._since_target_s)
+        return stalled & ~due
 
     def _draw_delay_time(self, count: int) -> torch.Tensor | None:
         """(count,) s until the next draw of the action delay within an episode (cfg.action_delay_redraw_s), or None."""
@@ -417,6 +441,7 @@ class LocoManipMarlEnv(DirectMARLEnv):
         if self.mean_actions is not None:
             self.mean_actions.reset(env_ids)
         self._prev_leg_target[env_ids] = self._legs_term._applied[env_ids]  # the measured pose, the first rate's base
+        self._stall_left_s[env_ids] = 0.0
         if self._target_history:
             low, high = self.effective_delay_range()
             self._delay_steps[env_ids] = torch.randint(low, high + 1, (len(env_ids),), device=self.device)
