@@ -34,6 +34,7 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, "scripts", "skrl")]
 import launch  # noqa: E402
 from evals.isaac import gantry_stress as GS  # noqa: E402
 from evals.isaac import metrics as M  # noqa: E402
+from evals.isaac.orders import orders_for  # noqa: E402
 
 ALL_SUITES = ("gantry", "legs_home", "arms_still", "walk_and_arms", "push")
 
@@ -83,6 +84,7 @@ def _run_legs_arms_home(base, runner, *, num_segments: int, segment_s: float, se
     torch.manual_seed(seed)
     robot = base.scene["robot"]
     vel = base.command_manager.get_term("base_velocity")
+    orders = orders_for(vel)
     arm = base.command_manager.get_term("arm_targets")
     arm_action = base.action_manager.get_term("arm_pos")
     prepose_cfg = base.event_manager.get_term_cfg("prepose")
@@ -109,11 +111,12 @@ def _run_legs_arms_home(base, runner, *, num_segments: int, segment_s: float, se
             states = base.state()
             runner.agent.reset_rnn(torch.ones(base.num_envs, dtype=torch.bool, device=base.device))
             for _ in range(num_segments):
-                vel._resample(ids)
+                orders.draw(ids)
                 vel.time_left[:] = 1.0e6
                 tracker.new_segment()
                 obs, states = E.refresh_obs(base)
                 for _ in range(seg_steps):
+                    orders.keep()
                     arm.time_left[:] = 1.0e6
                     cmd = vel.command[:, :3].cpu().numpy()
                     outputs_ = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
@@ -166,6 +169,7 @@ def _run_arms_phase(
     torch.manual_seed(seed)
     robot = base.scene["robot"]
     vel = base.command_manager.get_term("base_velocity")
+    orders = orders_for(vel)
     arm = base.command_manager.get_term("arm_targets")
     arm_action = base.action_manager.get_term("arm_pos")
     prepose_cfg = base.event_manager.get_term_cfg("prepose")
@@ -211,12 +215,13 @@ def _run_arms_phase(
 
             for _ in range(num_goals):
                 if walking:
-                    vel._resample(ids)
+                    orders.draw(ids)
                     vel.time_left[:] = 1.0e6
                     vel.is_standing_env[:] = False
                     obs, states = E.refresh_obs(base)
                     # Let walking command ramp through the 0.5 s low-pass before sampling the arm goal
                     for _ in range(pre_walk_steps):
+                        orders.keep()
                         arm.time_left[:] = 1.0e6
                         outputs_ = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
                         actions = {a: outputs_[-1][a].get("mean_actions", outputs_[0][a]) for a in base.possible_agents}
@@ -224,7 +229,7 @@ def _run_arms_phase(
                         states = base.state()
                         runner.agent.reset_rnn(terminated[agent0] | truncated[agent0])
                 else:
-                    vel.stand(ids)
+                    orders.stand(ids)
                     vel.time_left[:] = 1.0e6
 
                 E.resample_arm_goals_collision_free(base, ids)
@@ -240,8 +245,10 @@ def _run_arms_phase(
 
                 for _ in range(goal_steps):
                     vel.time_left[:] = 1.0e6
-                    if not walking:
-                        vel.stand(ids)
+                    if walking:
+                        orders.keep()
+                    else:
+                        orders.stand(ids)
                     arm.time_left[:] = 1.0e6
 
                     cmd = vel.command[:, :3].cpu().numpy()
@@ -510,6 +517,9 @@ def main() -> None:
                 "suites": applicable,
             }
         }
+        orders = orders_for(base.command_manager.get_term("base_velocity"))
+        if orders.places:
+            report["meta"]["orders"] = orders.note
 
         if "gantry" in in_proc:
             print("\n=== [1/4] Gantry Release Stress Test ===", flush=True)

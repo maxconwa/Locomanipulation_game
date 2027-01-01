@@ -11,6 +11,9 @@ Parts:
 - short_moves: an order of 0.1 to 0.5 m ahead, back, left or right, or of 0.2 to 0.7 rad of turn, then zero; where the
   robot stands --rest_s later, against the order.
 
+A policy that is given places (LocoManip-Marl-Waypoint-v0) gets the same: one place to stand at for the arm work, and each
+short move as the place it leads to, with as much time for it as the velocity order takes.
+
 Usage:
     python -m evals.isaac.agent_feedback --checkpoint <run>/checkpoints/agent_<N>.pt
 """
@@ -58,7 +61,9 @@ class Rollout:
         self.vel = base.command_manager.get_term("base_velocity")
         self.arm = base.command_manager.get_term("arm_targets")
         self.ids = torch.arange(base.num_envs, device=base.device)
+        from evals.isaac.orders import orders_for
         from locomanipulation_game.assets.h1_2 import FOOT_LINK_NAMES
+        self.orders = orders_for(self.vel)
         self.contacts = base.scene["contact_forces"]
         self.feet = self.contacts.find_bodies(FOOT_LINK_NAMES, preserve_order=True)[0]
         self.actions = None
@@ -91,9 +96,9 @@ class Rollout:
 
     def order(self, command: torch.Tensor):
         """(n, 3): the velocity order (vx, vy, wz) before the command's low-pass, as GOLEM sends it."""
-        self.vel.vel_command_b[:] = command
-        self.vel.is_standing_env[:] = False  # the term would zero the order of a standing env
-        self.vel.mode[:] = 0
+        self.orders.velocity(command)
+        if not self.orders.places:
+            self.vel.mode[:] = 0
 
     def pose(self) -> torch.Tensor:
         return self.vel.pelvis_pose().clone()
@@ -116,9 +121,9 @@ def arm_work(r: Rollout, args, seed: int, stalls: bool) -> dict:
     dt, arm = float(r.base.step_dt), r.arm
     arm.cfg.arm_goal_prob, arm.cfg.rest_goal_prob, arm.level = 1.0, 0.0, 1
     r.reset(seed)
-    r.vel.stand(r.ids)
+    r.orders.stand(r.ids)
     for _ in range(round(2.0 / dt)):
-        r.vel.stand(r.ids)
+        r.orders.stand(r.ids)
         r.step()
     steps, gap = round(args.goal_s / dt), max(round(1e-3 * args.stall_gap_ms / dt), 1)
     stall = range(round(0.4 * steps), round(0.4 * steps) + round(args.stall_s / dt)) if stalls else range(0)
@@ -130,7 +135,7 @@ def arm_work(r: Rollout, args, seed: int, stalls: bool) -> dict:
         r.refresh()
         here, took, pitch = r.pose(), torch.zeros_like(r.fell), []
         for k in range(steps):
-            r.vel.stand(r.ids)
+            r.orders.stand(r.ids)
             r.step(hold=k in stall and (k - stall.start) % gap != 0)
             off = torch.where(r.lifted(), off + 1, torch.zeros_like(off))
             took |= (off >= LIFTED_STEPS).any(dim=1)
@@ -162,9 +167,9 @@ def short_moves(r: Rollout, args, seed: int) -> dict:
     r.arm.cfg.arm_goal_prob = 0.0
     rows = []
     r.reset(seed)
-    r.vel.stand(r.ids)
+    r.orders.stand(r.ids)
     for _ in range(round(2.0 / dt)):
-        r.vel.stand(r.ids)
+        r.orders.stand(r.ids)
         r.step()
     for _ in range(args.rounds):
         kind = torch.randint(0, len(MOVES), (n,), device=device)
@@ -176,17 +181,23 @@ def short_moves(r: Rollout, args, seed: int) -> dict:
         left = torch.round(size / speed / dt)
         size = left * dt * speed  # the order in whole steps
         here = r.pose()
+        if r.orders.places:
+            place = torch.zeros(n, 3, device=device)
+            place[r.ids, axis] = sign * size
+            r.vel.go_to(r.ids, place)
         while True:
             go = left > 0
             command = torch.zeros(n, 3, device=device)
             command[r.ids, axis] = sign * speed * go
-            r.order(command)
+            if not r.orders.places:
+                r.order(command)
             r.step()
             left -= 1
             if not (left > 0).any():
                 break
         for _ in range(round(args.rest_s / dt)):
-            r.order(torch.zeros(n, 3, device=device))
+            if not r.orders.places:
+                r.order(torch.zeros(n, 3, device=device))
             r.step()
         there = r.pose()
         d, c, s = there[:, :2] - here[:, :2], torch.cos(here[:, 2]), torch.sin(here[:, 2])
@@ -207,22 +218,11 @@ def short_moves(r: Rollout, args, seed: int) -> dict:
     return out
 
 
-def main() -> None:
+def run(args, hydra_args, body) -> None:
+    """Build the env and the policies of args.checkpoint and call body(rollout, report, out): the torso's orientation late,
+    nothing else disturbed, no hoist."""
     import launch
 
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--checkpoint", required=True, help="Checkpoint of a run that trained legs and arms.")
-    parser.add_argument("--num_envs", type=int, default=256)
-    parser.add_argument("--goals", type=int, default=8, help="Hand goals per robot and part.")
-    parser.add_argument("--goal_s", type=float, default=5.0)
-    parser.add_argument("--rounds", type=int, default=4, help="Short moves per robot.")
-    parser.add_argument("--rest_s", type=float, default=4.0, help="Rest after a short move before its end is read.")
-    parser.add_argument("--stall_s", type=float, default=0.5)
-    parser.add_argument("--stall_gap_ms", type=float, default=50.0)
-    parser.add_argument("--imu_lag_ms", type=float, nargs=2, default=(24.0, 33.0))
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--out", default=None, help="Output folder (default: logs/evals/<run>/physx/agent_<step>).")
-    args, hydra_args = launch.start(parser, default_engine="physx")
     if args.engine != "physx":
         raise SystemExit(f"this test is run in PhysX, not {args.engine!r}")
     args.headless = True
@@ -256,19 +256,41 @@ def main() -> None:
             E.load_agent(runner, ckpt, agent)
         runner.agent.enable_training_mode(False, apply_to_models=True)
         base.event_manager.get_term_cfg("prepose").params["prob"] = 0.0
-        report = {"checkpoint": ckpt, "imu_lag_ms": list(args.imu_lag_ms), "seed": args.seed,
-                  "stall": {"s": args.stall_s, "gap_ms": args.stall_gap_ms}}
+        report = {"checkpoint": ckpt, "task": task, "imu_lag_ms": list(args.imu_lag_ms), "seed": args.seed}
         with torch.inference_mode():
-            r = Rollout(base, runner)
-            report["arm_work"] = arm_work(r, args, args.seed + 1, stalls=False)
-            report["arm_work_stalls"] = arm_work(r, args, args.seed + 1, stalls=True)
-            report["short_moves"] = short_moves(r, args, args.seed + 2)
-        (out / "agent_feedback.json").write_text(json.dumps(report, indent=2))
-        print(json.dumps(report, indent=1), flush=True)
-        print(f"[agent_feedback] saved {out / 'agent_feedback.json'}", flush=True)
+            body(Rollout(base, runner), report, out)
         env.close()
 
     _run()
+
+
+def main() -> None:
+    import launch
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--checkpoint", required=True, help="Checkpoint of a run that trained legs and arms.")
+    parser.add_argument("--num_envs", type=int, default=256)
+    parser.add_argument("--goals", type=int, default=8, help="Hand goals per robot and part.")
+    parser.add_argument("--goal_s", type=float, default=5.0)
+    parser.add_argument("--rounds", type=int, default=4, help="Short moves per robot.")
+    parser.add_argument("--rest_s", type=float, default=4.0, help="Rest after a short move before its end is read.")
+    parser.add_argument("--stall_s", type=float, default=0.5)
+    parser.add_argument("--stall_gap_ms", type=float, default=50.0)
+    parser.add_argument("--imu_lag_ms", type=float, nargs=2, default=(24.0, 33.0))
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--out", default=None, help="Output folder (default: logs/evals/<run>/physx/agent_<step>).")
+    args, hydra_args = launch.start(parser, default_engine="physx")
+
+    def body(r: Rollout, report: dict, out: Path):
+        report["stall"] = {"s": args.stall_s, "gap_ms": args.stall_gap_ms}
+        report["arm_work"] = arm_work(r, args, args.seed + 1, stalls=False)
+        report["arm_work_stalls"] = arm_work(r, args, args.seed + 1, stalls=True)
+        report["short_moves"] = short_moves(r, args, args.seed + 2)
+        (out / "agent_feedback.json").write_text(json.dumps(report, indent=2))
+        print(json.dumps(report, indent=1), flush=True)
+        print(f"[agent_feedback] saved {out / 'agent_feedback.json'}", flush=True)
+
+    run(args, hydra_args, body)
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ if SKRL_DIR not in sys.path:
     sys.path.insert(0, SKRL_DIR)
 
 from evals.isaac import metrics as M  # noqa: E402
+from evals.isaac.orders import orders_for  # noqa: E402
 
 
 def scenario_specs(base_prepose_params: dict) -> list[tuple[str, float, dict]]:
@@ -93,6 +94,7 @@ def run_gantry_stress(
 
     robot = base.scene["robot"]
     vel = base.command_manager.get_term("base_velocity")
+    orders = orders_for(vel)
     arm = base.command_manager.get_term("arm_targets")
     sensor = base.scene["contact_forces"]
     foot_ids = sensor.find_bodies(FOOT_LINK_NAMES, preserve_order=True)[0]
@@ -129,9 +131,8 @@ def run_gantry_stress(
                 states = base.state()
                 runner.agent.reset_rnn(torch.ones(base.num_envs, dtype=torch.bool, device=base.device))
                 for _ in range(steps):
-                    vel.vel_command_b[:] = 0.0
+                    orders.stand_on_hoist(base.support_share() > 0.0)
                     vel.time_left[:] = 1.0e6
-                    vel.is_standing_env[:] = True
                     arm.time_left[:] = 1.0e6
 
                     share = base.support_share().cpu().numpy()

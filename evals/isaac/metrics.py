@@ -637,6 +637,8 @@ def format_markdown(report: dict) -> str:
         lines.append(f"- **Legs checkpoint:** `{meta['legs_checkpoint']}`")
     if meta.get("arms_checkpoint"):
         lines.append(f"- **Arms checkpoint:** `{meta['arms_checkpoint']}`")
+    if meta.get("orders"):
+        lines.append(f"- **The legs' orders:** {meta['orders']}")
     if meta.get("reward_share") is not None:
         lines.append(f"- **Reward share:** `{meta['reward_share']}`")
     wc = meta.get("wall_clock_s")

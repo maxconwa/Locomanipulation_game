@@ -108,6 +108,7 @@ from locomanipulation_game.tasks.locomanip_marl.run_files import (  # noqa: E402
 )
 
 from evals.isaac import env as E  # noqa: E402
+from evals.isaac.orders import orders_for  # noqa: E402
 
 LEGS = args_cli.legs is not None
 ARMS = args_cli.arms is not None
@@ -184,6 +185,7 @@ def main(env_cfg, agent_cfg: dict):
 
     robot = base.scene["robot"]
     vel = base.command_manager.get_term("base_velocity")
+    orders = orders_for(vel)
     arm = base.command_manager.get_term("arm_targets")
 
     r = vel_cfg.ranges
@@ -230,10 +232,12 @@ def main(env_cfg, agent_cfg: dict):
             t = k * dt
             seg = VP.segment_at(segs, t)
 
-            # Drive velocity command directly from schedule
-            vel.vel_command_b[:] = torch.tensor([seg.cmd], dtype=torch.float, device=base.device)
+            # Order the schedule's velocity; on the hoist, to stand
+            if LEGS and orders.places and seg.phase == "gantry":
+                orders.stand_on_hoist(base.support_share() > 0.0)
+            else:
+                orders.velocity(torch.tensor([seg.cmd], dtype=torch.float, device=base.device))
             vel.time_left[:] = 1.0e6
-            vel.is_standing_env[:] = False
 
             # Keep arms at rest in phases 1 & 2; resample random training-distribution goals in phases 3 & 4
             arm.time_left[:] = 1.0e6

@@ -31,6 +31,7 @@ if SKRL_DIR not in sys.path:
     sys.path.insert(0, SKRL_DIR)
 
 from evals.isaac import metrics as M  # noqa: E402
+from evals.isaac.orders import orders_for  # noqa: E402
 
 
 def run_push_sweep(
@@ -57,6 +58,7 @@ def run_push_sweep(
 
     robot = base.scene["robot"]
     vel = base.command_manager.get_term("base_velocity")
+    orders = orders_for(vel)
     arm = base.command_manager.get_term("arm_targets")
     arm_action = base.action_manager.get_term("arm_pos")
     prepose_cfg = base.event_manager.get_term_cfg("prepose")
@@ -106,10 +108,10 @@ def run_push_sweep(
                 runner.agent.reset_rnn(torch.ones(base.num_envs, dtype=torch.bool, device=base.device))
 
                 if mode == "walking":
-                    vel._resample(ids)
+                    orders.draw(ids)
                     vel.is_standing_env[:] = False
                 else:
-                    vel.stand(ids)
+                    orders.stand(ids)
                 vel.time_left[:] = 1.0e6
                 arm.time_left[:] = 1.0e6
                 obs, states = E.refresh_obs(base)
@@ -118,7 +120,9 @@ def run_push_sweep(
                 pre_fell = torch.zeros(base.num_envs, dtype=torch.bool, device=base.device)
                 for _ in range(settle_steps):
                     if mode == "standing":
-                        vel.stand(ids)
+                        orders.stand(ids)
+                    else:
+                        orders.keep()
                     vel.time_left[:] = 1.0e6
                     arm.time_left[:] = 1.0e6
                     outputs_ = runner.agent.act(obs, {a: states for a in base.possible_agents}, timestep=0, timesteps=0)
@@ -131,7 +135,7 @@ def run_push_sweep(
                     pre_fell |= done
                     runner.agent.reset_rnn(done)
                     if mode == "standing" and done.any():
-                        vel.stand(done.nonzero(as_tuple=True)[0])
+                        orders.stand(done.nonzero(as_tuple=True)[0])
 
                 # Record pose & heading right at push onset
                 d0 = lab_data(robot)
@@ -154,7 +158,9 @@ def run_push_sweep(
                         set_wrench(robot, zero_f, zero_t, body_ids, is_global=True)
 
                     if mode == "standing":
-                        vel.stand(ids)
+                        orders.stand(ids)
+                    else:
+                        orders.keep()
                     vel.time_left[:] = 1.0e6
                     arm.time_left[:] = 1.0e6
 
@@ -329,6 +335,9 @@ def main() -> None:
             },
             "push_test": push_res,
         }
+        orders = orders_for(base.command_manager.get_term("base_velocity"))
+        if orders.places:
+            report["meta"]["orders"] = orders.note
         (out_dir / "push_test.json").write_text(json.dumps(report, indent=2))
         md = M.format_markdown(report)
         (out_dir / "push_test.md").write_text(md)

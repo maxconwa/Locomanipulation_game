@@ -1,0 +1,172 @@
+"""orders.py and small_steps.py with the real waypoint command and a robot that moves exactly as commanded: no simulator, no
+graphics card, but Isaac Lab's Python. python -m evals.isaac.test_orders (or pytest)."""
+
+import math
+from types import SimpleNamespace
+
+import torch
+
+from evals.isaac import small_steps as SS
+from evals.isaac.orders import WaypointOrders, orders_for
+from locomanipulation_game.tasks.locomanip_marl.locomanip_marl_env_cfg import MarlCommandsCfg
+from locomanipulation_game.tasks.locomanip_marl.mdp.commands import ModalVelocityCommand
+from locomanipulation_game.tasks.locomanip_marl.mdp.waypoint import WaypointCommand
+from locomanipulation_game.tasks.locomanip_marl.waypoint_env_cfg import WaypointCommandsCfg
+
+DT = 0.01
+
+
+class Base:
+    """The parts of the env a velocity command reads, and robots on a plane."""
+
+    def __init__(self, places: bool, n: int):
+        self.num_envs, self.device, self.step_dt, self.common_step_counter = n, "cpu", DT, 0
+        self.cfg = SimpleNamespace(gait_period=0.7, zero_cmd_eps=0.03)
+        self.scene = {"robot": SimpleNamespace(find_joints=lambda *_: ([0], ["knee"]))}
+        self.xyyaw = torch.stack([torch.rand(n), torch.rand(n), 6.0 * torch.rand(n) - 3.0], dim=1)
+        kind, cfg = (WaypointCommand, WaypointCommandsCfg().base_velocity) if places else (
+            ModalVelocityCommand, MarlCommandsCfg().base_velocity)
+        cfg.debug_vis = False
+        made = type("OnAPlane", (kind,), {"pelvis_pose": lambda term: self.xyyaw.clone(), "_update_metrics": lambda term: None,
+                              "set_debug_vis": lambda term, on: False})
+        self.vel = made(cfg, self)
+        self.vel._resample(torch.arange(n))
+
+    def move(self):
+        self.vel.compute(DT)
+        v, yaw = self.vel.command, self.xyyaw[:, 2]
+        c, s = torch.cos(yaw), torch.sin(yaw)
+        self.xyyaw = self.xyyaw + DT * torch.stack([c * v[:, 0] - s * v[:, 1], s * v[:, 0] + c * v[:, 1], v[:, 2]], dim=1)
+        self.xyyaw[:, 2] = torch.atan2(torch.sin(self.xyyaw[:, 2]), torch.cos(self.xyyaw[:, 2]))
+
+
+class Rollout:
+    """agent_feedback.Rollout without policies."""
+
+    def __init__(self, base):
+        self.base, self.vel, self.ids = base, base.vel, torch.arange(base.num_envs)
+        self.orders = orders_for(base.vel)
+        self.arm = SimpleNamespace(cfg=SimpleNamespace())
+        self.fell = self.estop = None
+
+    def reset(self, seed):
+        self.fell, self.estop = (torch.zeros(self.base.num_envs, dtype=torch.bool) for _ in range(2))
+
+    def step(self):
+        self.vel.time_left[:] = 1.0e6
+        self.base.move()
+
+    def order(self, command):
+        self.orders.velocity(command)
+        self.vel.mode[:] = 0
+
+    def lifted(self):
+        return (self.vel.command.norm(dim=1) > 0.03).unsqueeze(1).expand(-1, 2)
+
+    def pose(self):
+        return self.base.xyyaw.clone()
+
+
+def test_the_task_decides():
+    assert isinstance(orders_for(Base(True, 2).vel), WaypointOrders)
+    assert not orders_for(Base(False, 2).vel).places
+
+
+def test_a_velocity_order_is_that_velocity():
+    torch.manual_seed(0)
+    base = Base(True, 5)
+    orders = orders_for(base.vel)
+    want = torch.tensor([[0.4, 0.0, 0.0], [0.0, -0.3, 0.0], [0.0, 0.0, 0.6], [0.2, 0.1, -0.4], [0.5, 0.5, 1.0]])
+    for _ in range(300):
+        orders.velocity(want)
+        base.move()
+    held = want.clone()
+    held[4] = torch.tensor([0.5 / math.sqrt(2), 0.5 / math.sqrt(2), 0.8])  # the task's own limits
+    assert torch.allclose(base.vel.command, held, atol=2e-3)
+    assert torch.allclose(base.vel.true_left, held / 2.0, atol=2e-3)
+
+
+def test_standing_keeps_its_place_and_the_hoist_moves_it():
+    base = Base(True, 3)
+    orders, ids = orders_for(base.vel), torch.arange(3)
+    for _ in range(20):
+        orders.stand(ids)
+        base.move()
+    place = base.vel.goal.clone()
+    base.xyyaw[1, 0] += 0.2  # pushed
+    orders.stand(ids)
+    base.vel.compute(DT)
+    assert torch.allclose(base.vel.goal, place)
+    assert base.vel.vel_command_b[1].norm() > 0.1 or base.vel.arrived[1]  # its measured pose is late
+    hangs = torch.tensor([True, False, True])
+    base.xyyaw[:, 1] += 0.3
+    for _ in range(2):
+        orders.stand_on_hoist(hangs)
+        base.vel.compute(DT)
+    moved = (base.vel.goal[:, :2] - base.xyyaw[:, :2]).norm(dim=1) < 1e-5
+    assert moved.tolist() == [True, False, True]
+
+
+def test_draws_are_the_velocity_tasks():
+    torch.manual_seed(1)
+    n = 20000
+    places, velocities = Base(True, n), Base(False, n)
+    a, b = orders_for(places.vel), orders_for(velocities.vel)
+    a.draw(torch.arange(n))
+    b.draw(torch.arange(n))
+    drawn = velocities.vel.vel_command_b * (~velocities.vel.is_standing_env).unsqueeze(1)
+    for axis in range(3):
+        assert abs((a.walk[:, axis].abs() > 0).float().mean() - (drawn[:, axis].abs() > 0).float().mean()) < 0.02
+    stands = (a.walk.norm(dim=1) == 0).float().mean()
+    assert abs(stands - 0.25) < 0.02
+
+
+def _goals(places: bool, **kwargs):
+    torch.manual_seed(2)
+    goals = SS.goal_list()
+    args = SimpleNamespace(**{**dict(repeats=2, limit_s=60.0, rest_s=5.0, tol=(0.03, 5.0), skill_tol=SS.SKILL_TOL, coasts="golem", seed=0), **kwargs})
+    r = Rollout(Base(places, 2 * len(goals)))
+    mover = (SS.Places if places else SS.Skill)(r, args)
+    rows, how = SS.single_goals(r, mover, args, 0, "rest")
+    return rows, how, SS.tables(rows, rows["goal"], args.tol[1])
+
+
+def test_places_are_reached():
+    rows, how, tables = _goals(True)
+    assert set(how) == {"arrived by its own measure"}, how
+    for name, t in tables["goals"].items():
+        # with 2 cm to go the noise of its measured pose soon reads as arrived (1.5 cm), and it stays so up to 5 cm
+        assert t["arrives_pct"] == 100.0 or name.startswith("tiny step"), (name, t)
+    assert max(rows["away"][[g[0] == "turn" for g in SS.goal_list()] * 2]) < 0.02
+    assert 2.0 < tables["sizes"]["walk 1 m"]["done_after_s"][0] < 6.0
+    assert SS.markdown({"policy": "p", "checkpoint": "c", "task": "t", "seed": 0, "ordered_as": "places", "tol": (0.03, 5.0),
+                        "hands": {"rest": {"ended": {}, "fell_before": 0, **tables}}}).count("\n| ") == 16
+
+
+def test_skill_walks_and_leaves_small_goals():
+    rows, how, tables = _goals(False)
+    for size in ("tiny step 2 cm", "step 5 cm"):
+        t = tables["sizes"][size]
+        assert t["no_step_pct"] == 100.0 and t["arrives_pct"] == 0.0 and t["left_outside_1.5_cm_pct"] == 100.0
+        assert t["done_after_s"] == [0.0, 0.0]
+    assert tables["sizes"]["turn 90 deg"]["no_step_pct"] == 0.0
+    assert tables["sizes"]["walk 1 m"]["no_step_pct"] == 0.0
+    # with its own coasts the skill ends where it means to
+    rows, how, tables = _goals(False, coasts="here")
+    assert tables["kinds"]["walk"]["arrives_golem_tol_pct"] > 90.0 and tables["kinds"]["turn"]["arrives_golem_tol_pct"] > 90.0
+    assert set(how) <= {"nothing to move", "reached", "overshot", "stalled", "refused"}, how
+
+
+def test_measured_coasts_of_a_robot_with_a_slow_command():
+    torch.manual_seed(3)
+    coasts = SS.measured_coasts(Rollout(Base(False, 600)), 0)
+    # the velocity task's low-pass (0.5 s) lets go of 0.22 m/s over 0.11 m, of 0.3 rad/s over 0.15 rad, less after short orders
+    assert 0.08 < coasts["lmg_coast_forward"][0] < 0.11 and 0.08 < coasts["lmg_coast_left"][1] < 0.11
+    assert -0.15 < coasts["lmg_coast_turn_right"][2] < -0.1 and abs(coasts["lmg_coast_back"][1]) < 1e-3
+
+
+if __name__ == "__main__":
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            test()
+            print("ok", name)
