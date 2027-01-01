@@ -1,0 +1,312 @@
+"""The legs' waypoint command: a pose (x, y, yaw) for the pelvis to go to, in place of a velocity.
+
+The policies see what is left of the way, updated every policy step: the waypoint in the pelvis's heading frame, never
+more than waypoint_cap (m) away. A goal nearer than that is the waypoint itself, so a small step ends at a place; a goal
+farther away is walked to with the waypoint waypoint_cap ahead on the straight line to it, and only its last
+waypoint_cap is a shrinking distance. The turn left is shown whole, up to pi.
+
+The rewards, the gait clock and the metrics keep reading a velocity (`command`): a reference that closes the true
+distance left, zero once the robot has arrived.
+"""
+
+from __future__ import annotations
+
+import math
+import torch
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+from isaaclab.utils import configclass
+from locomanipulation_game.lab.view import data as lab_data
+
+from .commands import ModalVelocityCommand, ModalVelocityCommandCfg
+from .heading_hold import wrap_to_pi
+
+if TYPE_CHECKING:
+    from isaaclab.envs import ManagerBasedEnv, ManagerBasedRLEnv
+
+__all__ = ["WaypointCommand", "WaypointCommandCfg", "waypoint_in_heading", "waypoint_state"]
+
+
+def remaining(goal: torch.Tensor, pose: torch.Tensor, cap: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """((n, 3), (n,)): the way left from pose to goal, both (n, 3) x, y (m) and unwrapped yaw (rad) in the world: x, y in
+    pose's heading frame, shortened to cap (n,) m, and the turn left in [-pi, pi]; and the whole distance left (m)."""
+    d = goal[:, :2] - pose[:, :2]
+    cos, sin = torch.cos(pose[:, 2]), torch.sin(pose[:, 2])
+    local = torch.stack([cos * d[:, 0] + sin * d[:, 1], cos * d[:, 1] - sin * d[:, 0]], dim=1)
+    dist = torch.norm(local, dim=1)
+    local = local * (cap / dist.clamp(min=1e-6)).clamp(max=1.0).unsqueeze(1)
+    turn = (goal[:, 2] - pose[:, 2]).clamp(-math.pi, math.pi)
+    return torch.cat([local, turn.unsqueeze(1)], dim=1), dist
+
+
+class WaypointCommand(ModalVelocityCommand):
+    """A goal pose for the pelvis, drawn relative to its pose at the command's first step.
+
+    **Goals.** A resample is a hold (the pose it has now) with probability hold_prob. Of the others, small_prob are small
+    ones: up to small_distance m away in any direction, up to small_turn rad of turn, a third each only the distance, only
+    the turn and both, held until the way is done and small_rest_range s more. The rest are walks of walk_distance m:
+    along x or along y keeping the heading (walk_x_prob, walk_y_prob), otherwise in any direction to any heading. Half the
+    walks see the waypoint at waypoint_cap, half nearer, down to waypoint_cap_min: a nearer waypoint is a slower walk.
+
+    **What the policies see** (`observed`) comes from a measured pose: the pelvis's pose pose_lag_s late (drawn per
+    episode) with pose_noise on it, as an odometry gives it. The yaw is unwrapped, so a half turn keeps its direction.
+
+    **Arrival.** The robot has arrived once the measured pose is within arrive_pos and arrive_yaw of the goal; it walks
+    again past restart_pos or restart_yaw. Arrived, `command` is zero: the gait clock stands.
+
+    **Reference velocity** (`command`): speed_gain x the true way left (capped as the waypoint is) and turn_gain x the
+    turn left, up to max_turn_rate; low-passed (command_filter_tau) while it grows, never while it shrinks.
+
+    The pose target of mdp.pose_target_exp / pose_target_linear is the goal, at every step; the heading hold applies on
+    walks that keep the heading.
+    """
+
+    cfg: WaypointCommandCfg
+
+    def __init__(self, cfg: WaypointCommandCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        zeros = lambda *shape: torch.zeros(self.num_envs, *shape, device=self.device)  # noqa: E731
+        self.goal_offset = zeros(3)  # the goal from the pose at the command's first step: x, y (its heading frame), yaw
+        self.cap = zeros() + cfg.waypoint_cap  # m: the farthest waypoint shown
+        self.keeps_heading = zeros().bool()
+        self.arrived = zeros().bool() | True
+        self.observed = zeros(3)
+        self.true_left = zeros(3)
+        self.distance_left = zeros()
+        self._yaw = zeros()  # unwrapped
+        low, high = (int(round(s / env.step_dt)) for s in cfg.pose_lag_s)
+        self._lag_range = (low, high)
+        self._lag = torch.randint(low, high + 1, (self.num_envs,), device=self.device)
+        self._past = zeros(high + 1, 3)  # the last poses, newest at _past_slot
+        self._past_slot = 0
+        self._past_fresh = zeros().bool() | True
+
+    """
+    Drawing goals.
+    """
+
+    def _uniform(self, count: int, low: float, high: float) -> torch.Tensor:
+        return low + (high - low) * torch.rand(count, device=self.device)
+
+    def _resample_command(self, env_ids: Sequence[int]):
+        ids = torch.as_tensor(env_ids, device=self.device)
+        self._judge_pose_targets(ids)
+        self._end_segments(ids)
+        self._since_cmd[ids] = 0.0
+        cfg, n = self.cfg, len(ids)
+        self.after_walk[ids] = self.vel_command_b[ids].norm(dim=1) > cfg.stop_after_walk_speed
+        kind = torch.rand(n, device=self.device)
+        hold = kind < cfg.hold_prob
+        small = ~hold & (torch.rand(n, device=self.device) < cfg.small_prob)
+        walk = ~hold & ~small
+
+        bearing = self._uniform(n, -math.pi, math.pi)
+        # half the turns are drawn from the small ones, which a uniform draw up to a half turn seldom gives
+        turn_max = torch.where(torch.rand(n, device=self.device) < 0.5, cfg.small_turn, min(0.5, cfg.small_turn))
+        turn = self._uniform(n, -1.0, 1.0) * turn_max
+        # -- small goals: a third each only the distance, only the turn, both
+        part = torch.rand(n, device=self.device)
+        small_dist = torch.where((part >= 1 / 3) & (part < 2 / 3), 0.0, self._uniform(n, *cfg.small_distance))
+        small_turn = torch.where(part < 1 / 3, 0.0, turn)
+        # -- walks: along x, along y, or anywhere
+        way = torch.rand(n, device=self.device)
+        along_x, along_y = way < cfg.walk_x_prob, (way >= cfg.walk_x_prob) & (way < cfg.walk_x_prob + cfg.walk_y_prob)
+        back = torch.rand(n, device=self.device) < 0.5
+        bearing = torch.where(walk & along_x, torch.where(back, math.pi, 0.0), bearing)
+        bearing = torch.where(walk & along_y, torch.where(back, -0.5 * math.pi, 0.5 * math.pi), bearing)
+        straight = walk & (along_x | along_y)
+
+        dist = torch.where(walk, self._uniform(n, *cfg.walk_distance), torch.where(small, small_dist, 0.0))
+        turn = torch.where(straight | hold, 0.0, torch.where(small, small_turn, self._uniform(n, -math.pi, math.pi)))
+        self.goal_offset[ids] = torch.stack([dist * torch.cos(bearing), dist * torch.sin(bearing), turn], dim=1)
+        slower = walk & (torch.rand(n, device=self.device) < 0.5)
+        self.cap[ids] = torch.where(slower, self._uniform(n, cfg.waypoint_cap_min, cfg.waypoint_cap), cfg.waypoint_cap)
+        self.keeps_heading[ids] = straight
+        self.time_left[ids] = torch.where(
+            small, 1.0 + turn.abs() / (0.75 * cfg.max_turn_rate) + self._uniform(n, *cfg.small_rest_range), self.time_left[ids])
+
+        self.is_standing_env[ids] = hold
+        self.mode[ids] = torch.where(hold, 1, torch.where(small, 2, 0))
+        self.after_walk[ids] &= hold
+        self.arrived[ids] = hold
+        self._pose_fresh[ids] = True
+        for key, mask in (("walk", walk), ("stand", hold), ("short", small)):
+            self.drawn[key] += int(mask.sum())
+
+    def stand(self, env_ids: torch.Tensor):
+        """Hold the pose of the next step for env_ids until their next resample."""
+        super().stand(env_ids)
+        self.goal_offset[env_ids] = 0.0
+        self.cap[env_ids] = self.cfg.waypoint_cap
+        self.keeps_heading[env_ids] = False
+        self.arrived[env_ids] = True
+        self._pose_fresh[env_ids] = True
+
+    def go_to(self, env_ids: torch.Tensor, offset: torch.Tensor, seconds: float = 1.0e6):
+        """A goal offset (n, 3) (x, y in m in the pelvis's heading frame, yaw in rad) from the pose of the next step, kept
+        for seconds: for tests that order their own goals."""
+        self.stand(env_ids)
+        self.goal_offset[env_ids] = offset
+        self.arrived[env_ids] = False
+        self.mode[env_ids] = 2
+        self.time_left[env_ids] = seconds
+
+    """
+    Every policy step.
+    """
+
+    def _update_command(self):
+        cfg, pose = self.cfg, self.pelvis_pose()
+        self._yaw += wrap_to_pi(pose[:, 2] - self._yaw)
+        pose[:, 2] = self._yaw
+        self._start_goals(pose)
+        measured = self._measure(pose)
+
+        self.observed, dist = remaining(self.pose_target, measured, self.cap)
+        turn = self.observed[:, 2].abs()
+        self.arrived = torch.where(self.arrived, (dist < cfg.restart_pos) & (turn < cfg.restart_yaw),
+                                   (dist < cfg.arrive_pos) & (turn < cfg.arrive_yaw))
+
+        self.true_left, self.distance_left = remaining(self.pose_target, pose, self.cap)
+        reference = self.true_left * self.true_left.new_tensor([cfg.speed_gain, cfg.speed_gain, cfg.turn_gain])
+        reference[:, 2].clamp_(-cfg.max_turn_rate, cfg.max_turn_rate)
+        # over the stand/walk gate until it has arrived, however near the true pose is
+        creep = ~self.arrived & (reference.norm(dim=1) < 2.0 * self._env.cfg.zero_cmd_eps)
+        reference[:, 2] = torch.where(creep, torch.where(self.true_left[:, 2] < 0.0, -2.0, 2.0) * self._env.cfg.zero_cmd_eps,
+                                      reference[:, 2])
+        reference[self.arrived] = 0.0
+        self.vel_command_b[:] = reference
+
+        slow = self.vel_command_filtered + self._filter_alpha * (reference - self.vel_command_filtered)
+        speed, most = slow[:, :2].norm(dim=1), reference[:, :2].norm(dim=1)
+        slow[:, :2] *= (most / speed.clamp(min=1e-6)).clamp(max=1.0).unsqueeze(1)
+        slow[:, 2] = torch.minimum(torch.maximum(slow[:, 2], -reference[:, 2].abs()), reference[:, 2].abs())
+        self.vel_command_filtered[:] = slow
+
+        error, active = self.heading_hold_error()
+        self._pose_sums["heading_n"] += active.float()
+        self._pose_sums["heading_yaw"] += error.abs() * active.float()
+
+    def _start_goals(self, pose: torch.Tensor):
+        """Place the goals drawn since the last step, from the pelvis's pose now."""
+        fresh = self._pose_fresh
+        if not fresh.any():
+            return
+        at, offset = pose[fresh], self.goal_offset[fresh]
+        cos, sin = torch.cos(at[:, 2]), torch.sin(at[:, 2])
+        self.pose_target[fresh] = at + torch.stack(
+            [cos * offset[:, 0] - sin * offset[:, 1], sin * offset[:, 0] + cos * offset[:, 1], offset[:, 2]], dim=1)
+        self.pose_start[fresh] = at
+        self._pose_fresh[:] = False
+
+    def _measure(self, pose: torch.Tensor) -> torch.Tensor:
+        """(num_envs, 3): the pose as the odometry gives it: late, with noise."""
+        size = self._past.shape[1]
+        self._past_slot = (self._past_slot + 1) % size
+        self._past[:, self._past_slot] = pose
+        fresh = self._past_fresh
+        if fresh.any():
+            self._past[fresh] = pose[fresh].unsqueeze(1)
+            self._past_fresh[:] = False
+        late = self._past[self._env_ids, (self._past_slot - self._lag) % size]
+        noise = 2.0 * torch.rand_like(late) - 1.0
+        return late + noise * late.new_tensor([self.cfg.pose_noise[0], self.cfg.pose_noise[0], self.cfg.pose_noise[1]])
+
+    def pose_target_error(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        dist, yaw, _ = super().pose_target_error()
+        return dist, yaw, ~self._pose_fresh
+
+    def heading_hold_error(self) -> tuple[torch.Tensor, torch.Tensor]:
+        error = wrap_to_pi(self.pelvis_pose()[:, 2] - self.pose_target[:, 2])
+        return error, self.keeps_heading & ~self.arrived & ~self._pose_fresh
+
+    """
+    Metrics: the base class's, over the steps on the way.
+    """
+
+    def _update_metrics(self):
+        kept = [x.clone() for x in (self._seg_steps, self._seg_err_xy, self._seg_err_yaw)]
+        most = self._seg_cmd.clone()
+        new = self._seg_steps == 0.0
+        super()._update_metrics()
+        for now, before in zip((self._seg_steps, self._seg_err_xy, self._seg_err_yaw), kept):
+            now[:] = torch.where(self.arrived, before, now)
+        # a segment is judged by the fastest it was asked to move, not by its last step: that one has mostly arrived
+        command = torch.stack([self.command[:, :2].norm(dim=1), torch.zeros_like(new, dtype=torch.float),
+                               self.command[:, 2].abs()], dim=1)
+        self._seg_cmd = torch.where(new.unsqueeze(1), command, torch.maximum(most, command))
+
+    def _add_sport_samples(self, vel: torch.Tensor):
+        """The tracking metrics' samples, only where the reference is steady: a walk with the goal past its waypoint, a
+        turn at the full rate."""
+        cfg = self.cfg
+        cmd = self._cmd_samples.sum(dim=1) / self._count.clamp(min=1.0).unsqueeze(-1)
+        valid = (self._count >= self._window) & (self._since_cmd >= self._settle_steps)
+        valid &= (self._env_ids + self._env.common_step_counter) % cfg.sport_metric_stride == 0
+        walks = valid & (self.distance_left > self.cap + 0.1) & (self.true_left[:, 2].abs() < 0.2)
+        turns = valid & (self.true_left[:, 2].abs() > cfg.max_turn_rate / cfg.turn_gain + 0.2)
+        both = walks | turns
+        if not both.any():
+            return
+        self._ring_add("all", torch.stack([torch.norm(vel[both, :2] - cmd[both, :2], dim=-1),
+                                           (vel[both, 2] - cmd[both, 2]).abs()], dim=-1))
+        if walks.any():
+            c, v = cmd[walks, :2], vel[walks, :2]
+            cos = torch.nn.functional.cosine_similarity(c, v, dim=-1, eps=1e-6)
+            self._ring_add("lin", torch.stack([cos, v.norm(dim=-1) / c.norm(dim=-1).clamp(min=0.05)], dim=-1))
+        if turns.any():
+            w, yaw = cmd[turns, 2], vel[turns, 2]
+            w = torch.where(w.abs() < 0.05, 0.05 * torch.where(w < 0.0, -1.0, 1.0), w)
+            self._ring_add("ang", torch.stack([yaw / w, (torch.sign(yaw) == torch.sign(w)).float()], dim=-1))
+
+    def reset(self, env_ids: Sequence[int] | None = None) -> dict[str, float]:
+        ids = torch.arange(self.num_envs, device=self.device)[slice(None) if env_ids is None else env_ids]
+        self._past_fresh[ids] = True
+        self._lag[ids] = torch.randint(self._lag_range[0], self._lag_range[1] + 1, (len(ids),), device=self.device)
+        return super().reset(env_ids)
+
+
+def waypoint_in_heading(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+    """Observation term: the waypoint as the policies see it (WaypointCommand.observed): x, y (m) in the pelvis's heading
+    frame and the turn left (rad). Shape (num_envs, 3)."""
+    return env.command_manager.get_term(command_name).observed
+
+
+def waypoint_state(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+    """Observation term for the critics: the true waypoint (x, y, turn left), the whole distance left up to 3 m, and
+    whether the robot has arrived. Shape (num_envs, 5)."""
+    term = env.command_manager.get_term(command_name)
+    return torch.cat([term.true_left, term.distance_left.clamp(max=3.0).unsqueeze(1), term.arrived.float().unsqueeze(1)], dim=1)
+
+
+@configclass
+class WaypointCommandCfg(ModalVelocityCommandCfg):
+    class_type: type = WaypointCommand
+    waypoint_cap: float = 0.1
+    waypoint_cap_min: float = 0.04
+    """m: the farthest waypoint shown, and the nearest such cap half the walks are drawn with (slower walks)."""
+    hold_prob: float = 0.2
+    small_prob: float = 0.5
+    """Share of all commands that hold the pose; share of the others that are small goals (the rest are walks)."""
+    small_distance: tuple[float, float] = (0.0, 0.1)  # m
+    small_turn: float = math.pi  # rad, either way
+    small_rest_range: tuple[float, float] = (2.5, 5.0)
+    """s a small goal is kept after the time its way takes."""
+    walk_distance: tuple[float, float] = (0.1, 3.0)  # m
+    walk_x_prob: float = 0.45
+    walk_y_prob: float = 0.25
+    """Shares of the walks along x and along y, either sign, that keep the heading; the rest go anywhere, to any heading."""
+    speed_gain: float = 4.0
+    turn_gain: float = 2.0
+    """1/s: the reference velocity per m and per rad left: 0.4 m/s with the waypoint 0.1 m ahead."""
+    max_turn_rate: float = 0.8  # rad/s
+    arrive_pos: float = 0.015
+    arrive_yaw: float = 0.04
+    restart_pos: float = 0.05
+    restart_yaw: float = 0.12
+    """m, rad: arrived within the first two, walking again past the last two."""
+    pose_lag_s: tuple[float, float] = (0.03, 0.12)
+    pose_noise: tuple[float, float] = (0.005, 0.01)
+    """s, and +- m and rad per step: the lag (drawn per episode) and the noise of the measured pose."""
+    command_filter_tau: float = 0.25
