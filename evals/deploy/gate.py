@@ -1,45 +1,47 @@
 """The deploy gate: is an export ready for the robot? Runs every deploy check, judges each against gate.yaml, and
-writes one report: PASS only if every check ran and passed (a check that could not run is NOT RUN, and fails).
+writes one report: PASS only if every check that decides ran and passed (a check that could not run is NOT RUN, and fails; a
+gate with such a check left out is INCOMPLETE, whatever the others say).
 
     python -m evals.deploy.gate --checkpoint <run>/checkpoints/agent_<N>.pt [--skip golem,parity,...] [--only ...]
-    python -m evals.deploy.gate --export <export dir> --out <dir>         (no parity: it needs the checkpoint)
-        [--drive on|off]   the stress check with GOLEM's hip-roll drive model (evals/mujoco/drive.py) or rigid joints
+    python -m evals.deploy.gate --export <export dir> --out <dir> --only golem,planned     (on another computer: see --take)
 
 Checks (gate.yaml has their thresholds):
-  metric_code  test_sportmode_metrics.py: the scorecards' metric code reproduces the sport-mode report (CPU)
-  parity       parity.py: the whole-body controller (--controller) against the training env, step by step; a controller that
-               refuses the export fails (Isaac, GPU; --isaac_python). What it leaves out is named in its line
-  stress       stress_mujoco.py: the policy in LMG's own copy of the training's control, none of GOLEM's code: it says something
-               about the controller that will run only when parity passes for that one. The hardware-perturbation grid (no falls in its zero-fall cells; gate.yaml's
-               report_only conditions run and reported, never gated), the 180 s stands,
-               a small command after a 60 s stand (no falls), the pre-pose engage grid (every cell: no fall, no
-               e-stop, the stance's pitch within its balance limit); with gate.yaml stress.no_estop, no run of those
-               cells tripping GOLEM's safety-layer e-stop (gate.yaml stress.safety_config: a reported angle past 1 deg
-               inside its measured stop, the ankles 1 deg + 0.02, or a |dq| or motor |tau| past the config's limits)
-               from its first foot contact on, falls included: what the safety layer would not stop passes; --drive on: every job with the
-               robot's hip-roll drive (the hang_contact_hw_drive cells, the real engage, always have it) (CPU)
-  golem        golem/run.sh: the export under --controller in GOLEM's RoboCasa sim, THE command program and arm goals sent
+  metric_code  test_sportmode_metrics.py: the GOLEM part's metric code reproduces the sport-mode report (CPU; it reads the robot's
+               sport-mode recordings)
+  parity       parity.py: GOLEM's whole-body controller against the training env, step by step; a controller that refuses the
+               export fails (PhysX, GPU; --isaac_python). What it leaves out is named in its line
+  stress       stress_physx.py and evals.isaac.push_test: the checkpoint in PhysX on a harder robot than it will meet, and light
+               pushes. None of GOLEM's code: it says something about the controller that will run only when parity passes (GPU)
+  golem        golem/run.sh: the export under GOLEM's controller in its RoboCasa sim, THE command program and arm goals sent
                straight to the policy (docker, GPU)
   planned      golem/run.sh with PART=planned: arm moves golem_skills plans through golem_ompl, some round a cube; the arms must
                stay by the path that was checked, in every round (docker, GPU). Not the last approach to an object, the descent
                or the lift, which golem_skills does not plan. Skipped for an export that takes no arm goals
 
+The export it makes (<out>/lmg_h12) is the folder to put into GOLEM: the exporter's files with what GOLEM's policy in use has set by hand
+(staged()); the report names what was taken over. parity and stress switch the arms' residual off when the export has it off.
+
 A check is judged only by what its own program wrote in this run and only if that ended well: an earlier run's folder of a
 check is moved beside it first (<check>.before_<time>), and PASS needs exit 0. A mark that could not be judged because the
-controller lacks what it is about (golem_control without an arm guard) makes its check NOT RUN, never PASS. A check with
-"decides: false" in gate.yaml runs and is reported, but is no part of the verdict; the report says so above its table.
+controller lacks what it is about (golem_control without an arm guard) makes its check NOT RUN, never PASS; so does a mark that
+gate.yaml does not set yet. A check with "decides: false" in gate.yaml runs and is reported, but is no part of the verdict; the
+report says so above its table.
 
 Uses ~/GOLEM as checked out ($GOLEM); the report records its commit. Writes logs/evals/<run>/deploy/gate_<N>/
-(report.md, report.json, each check's own folder and log); exit 0 on PASS, 1 otherwise. Run from the repo root with
-a python that has mujoco, torch, numpy, scipy and pyyaml.
+(report.md, report.json, lmg_h12/, each check's own folder and log); exit 0 on PASS, 1 otherwise. Run from the repo root with
+Isaac Lab's python (it has all that the checks need).
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
+import math
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -47,24 +49,65 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))  # the repo root
-from evals.common import conditions, outputs, runs  # noqa: E402
-from evals.mujoco import colliders as COL  # noqa: E402
-from evals.mujoco.version import MUJOCO  # noqa: E402  (refuses another MuJoCo than the tests')
+from evals.deploy.export_cfg import load_deploy_cfg  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CHECKS = ("metric_code", "parity", "stress", "golem", "planned")
-PASS, FAIL, NOT_RUN = "PASS", "FAIL", "NOT RUN"
+PASS, FAIL, NOT_RUN, INCOMPLETE = "PASS", "FAIL", "NOT RUN", "INCOMPLETE"
+DEPLOYED = "core_ws/src/golem_control/policies/lmg_h12"  # in GOLEM: the policy in use
 # what a verdict without the part must not be taken for
 TOLD = {"planned": "A PASS says nothing about whether the arms keep to a planned path, or stay clear of what the path was planned around. Read the "
                    "part's own page also for falls, faults and late control ticks."}
 
 
 def isaac_python() -> str:
-    """$ISAAC_PYTHON, else the env_isaaclab python of the conda install that has one."""
-    found = [p for p in (os.path.expanduser(f"~/{conda}/envs/env_isaaclab/bin/python") for conda in ("miniconda3", "anaconda3"))
-             if os.path.isfile(p)]
-    return os.environ.get("ISAAC_PYTHON") or (found[0] if found else "python")
+    """$ISAAC_PYTHON, else the Isaac Lab 3.1 in the home folder, else this python."""
+    there = os.path.expanduser("~/isaaclab_3_1/IsaacLab/.venv/bin/python")
+    return os.environ.get("ISAAC_PYTHON") or (there if os.path.isfile(there) else sys.executable)
+
+
+def isaac_env() -> dict:
+    """PYTHONPATH for the Isaac programs: this checkout's package first, whatever checkout is installed."""
+    paths = [str(REPO / "source" / "locomanipulation_game"), os.path.expanduser("~/isaaclab_3_1/lib"), os.environ.get("PYTHONPATH", "")]
+    return {"PYTHONPATH": os.pathsep.join(p for p in paths if p and (os.pathsep in p or os.path.isdir(p)))}
+
+
+def commit(repo) -> str:
+    """The checkout's branch and commit, with -dirty when tracked files were changed."""
+    git = lambda *args: subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True).stdout.strip()  # noqa: E731
+    dirty = "-dirty" if git("status", "--porcelain", "--untracked-files=no") else ""
+    return f"{git('rev-parse', '--abbrev-ref', 'HEAD')} {git('rev-parse', '--short', 'HEAD')}{dirty}"
+
+
+def fingerprint(export: Path) -> str:
+    """One hash over an export folder's files: two gate reports with the same one judged the same policy and settings."""
+    total = hashlib.sha256()
+    for f in sorted(p for p in Path(export).iterdir() if p.is_file()):
+        total.update(f"{f.name} {hashlib.sha256(f.read_bytes()).hexdigest()}\n".encode())
+    return total.hexdigest()
+
+
+def staged(checkpoint: str, out: Path, deployed: Path, residual: str) -> list[str]:
+    """Export checkpoint into out (lmg_h12) as GOLEM can run it, and say what was taken over from the policy GOLEM has in use (deployed): the keys of
+    its h12.yaml that the exporter's template lacks (GOLEM refuses an export without them) and, with residual "as_deployed", the arms'
+    learned correction switched off if it is off there."""
+    empty_place(out)
+    subprocess.run([sys.executable, str(REPO / "scripts/skrl/export_marl.py"), "--checkpoint", checkpoint, "--out", str(out)], check=True)
+    settings = yaml.safe_load((out / "h12.yaml").read_text())
+    used = yaml.safe_load((deployed / "h12.yaml").read_text())
+    by_hand = {k: v for k, v in used.items() if k not in settings}
+    with open(out / "h12.yaml", "a") as f:
+        f.write("# set by hand in GOLEM's policy before this one\n" + yaml.safe_dump(by_hand, sort_keys=False))
+    told = [f"{', '.join(by_hand)} from GOLEM's h12.yaml"] if by_hand else []
+    scales = yaml.safe_load((deployed / "export.yaml").read_text()).get("arm_residual_scales") or [1.0]
+    if residual == "as_deployed" and not any(scales):
+        export = yaml.safe_load((out / "export.yaml").read_text())
+        export["arm_residual_scales"] = [0.0] * len(export["arm_residual_scales"])
+        export["source"]["note"] = "arm residual off (arm_residual_scales 0; the checkpoint trained with it on)"
+        (out / "export.yaml").write_text(yaml.safe_dump(export, sort_keys=False))
+        told.append("the arms' learned correction off, as in GOLEM's policy")
+    return told
 
 
 def run(cmd, log: Path, env=None, cwd=REPO) -> int:
@@ -122,7 +165,8 @@ def check_parity(a, g, d: Path, export: Path):
     log = d / "parity.log"
     code = run([a.isaac_python, "-m", "evals.deploy.parity", "--checkpoint", a.checkpoint, "--export", export,
                 "--controller", a.controller, "--deploy_pkg", Path(a.golem) / "core_ws/src" / a.controller, "--tolerance", g["parity"]["tolerance"],
-                "--solve_fail_share", g["parity"]["solve_fail_share"], "--out", out, *as_exported(export), *(["--mirrored_legs"] if a.mirrored_legs else [])], log)
+                "--solve_fail_share", g["parity"]["solve_fail_share"], "--out", out, *as_exported(export), *(["--mirrored_legs"] if a.mirrored_legs else [])], log,
+               env=isaac_env())
     pj = out / "parity.json"
     if not pj.is_file():
         return NOT_RUN, f"parity did not finish (exit {code}): {tail(log)}", {}
@@ -138,61 +182,76 @@ def check_parity(a, g, d: Path, export: Path):
     return (FAIL if problems else PASS), detail, {"worst": worst, "controller_refused": refused}
 
 
+def over_marks(found: dict, marks: dict) -> tuple[list[str], list[str]]:
+    """(what is over its mark, the marks that are not set) of one part of the stress check. A value that is missing or not a number is over."""
+    over, unset = [], []
+    for key, most in marks.items():
+        value = found.get(key)
+        if most is None:
+            unset.append(key)
+        elif value is None or not math.isfinite(value) or value > most:
+            over.append(f"{key} {value if value is None else format(value, '.4g')} (at most {most:g})")
+    return over, unset
+
+
 def check_stress(a, g, d: Path, export: Path):
+    if a.checkpoint is None:
+        return NOT_RUN, "stress needs the checkpoint (--checkpoint)", {}
+    if a.mirrored_legs:
+        return NOT_RUN, "stress runs the checkpoint's own legs, not their mean with the mirror image", {}
     s = g["stress"]
-    jobs = {
-        "grid": ["--seeds", s["seeds"]],
-        "long": ["--conditions", ",".join(s["long_conditions"]), "--profiles", "zero", "--seeds", s["seeds"],
-                 "--seconds", 180],
-        "small60": ["--conditions", ",".join(s["small60_conditions"]), "--profiles", "small60", "--seeds", s["seeds"],
-                    "--seconds", 80],
-        "prepose": ["--conditions", "pp", "--plants", "robocasa", "--seeds", s["pp_seeds"]],
-    }
-    problems, details, missing = [], {}, []
-    for name, extra in jobs.items():
+    same = ["--checkpoint", a.checkpoint, "--engine", "physx", "--headless", "--seed", a.seed]
+    robot = [f"env.{k}={str(v).lower()}" for k, v in s["robot"].items()] + as_exported(export)
+    results, missing, problems, unset = {}, [], [], []
+
+    def job(name: str, module: str, file: str, args: list):
         out = empty_place(d / f"stress_{name}")
-        code = run([sys.executable, "-m", "evals.deploy.stress_mujoco", "--export", export, "--label", name,
-                    "--out", out, "--workers", a.workers, "--drive", a.drive,
-                    "--safety_config", s.get("safety_config", "relax_safety_split"), "--golem", a.golem] + extra,
-                   d / f"stress_{name}.log")
-        f = out / "summary.json"
-        if code != 0 or not f.is_file():
+        code = run([a.isaac_python, "-m", module, *same, "--out", out, *args, *robot], d / f"stress_{name}.log", env=isaac_env())
+        if code != 0 or not (out / file).is_file():
             missing.append(f"{name} (exit {code}: {tail(d / f'stress_{name}.log', 1)})")
+            return None
+        return json.load(open(out / file))
+    runs = [(c, c, []) for c in s["marks"]]
+    if load_deploy_cfg(str(export)).get("waypoint"):   # a pose policy: ordered as GOLEM does for velocities, and once by places
+        runs.append(("nominal_places", "nominal", ["--places"]))
+    for condition, robot_as, how in runs:
+        parts = s["marks"][robot_as]
+        result = job(condition, "evals.deploy.stress_physx", "stress.json", ["--condition", robot_as, "--num_envs", s["num_envs"], "--goals", s["goals"], *how])
+        if result is None:
             continue
-        summ = json.load(open(f))
-        cells, pp = summ.get("cells", {}), summ.get("pp_cells", {})
-        estop = lambda v: {k: v.get(k) for k in ("estop_pct", "estop_margin_ankle_roll", "estop_margin_hip_roll", "estop_margin_other",  # noqa: E731
-                                                 "estop_all_pct", "estop_margin_ankle_roll_all", "estop_margin_hip_roll_all",
-                                                 "estop_velocity_share", "estop_velocity_joint",
-                                                 "estop_torque_share", "estop_torque_joint")}
-        details[name] = {"cells": {k: v.get("fell_pct") for k, v in cells.items()},
-                         "pp": {k: v.get("pass") for k, v in pp.items()},
-                         "estop": {k: estop(v) for k, v in {**cells, **pp}.items()}}
-        if name == "grid":
-            gated = {k: v for k, v in cells.items() if k.split("/")[0] in s["zero_fall_cells"]}
-            problems += [f"{k} fell {v['fell_pct']:.0f}%" for k, v in gated.items() if (v.get("fell_pct") or 0) > 0]
-        elif name in ("long", "small60"):  # every cell but the report-only conditions'
-            gated = {k: v for k, v in cells.items() if k.split("/")[0] not in s.get("report_only", [])}
-            problems += [f"{name} {k} fell {v['fell_pct']:.0f}%" for k, v in gated.items() if (v.get("fell_pct") or 0) > 0]
-        else:
-            gated = pp
-            problems += [f"engage {k}: " + ", ".join(
-                ([f"fell {v['fell_pct']:.0f}%"] if v.get("fell_pct") else [])
-                + ([f"e-stop {v['estop_pct']:.0f}%"] if v.get("estop_pct") else [])
-                + ([f"stance pitch {v.get('stance_pitch_range')} deg"] if not (v.get("fell_pct") or v.get("estop_pct")) else []))
-                for k, v in pp.items() if not v.get("pass")]
-        if s.get("no_estop"):
-            problems += [f"{name} {k} e-stop {v['estop_pct']:.0f}%" for k, v in gated.items()
-                         if (v.get("estop_pct") or 0) > 0]
-    if missing:
-        return NOT_RUN, "did not finish: " + "; ".join(missing), details
-    return (FAIL if problems else PASS), ("; ".join(problems[:8]) + (" ..." if len(problems) > 8 else "")
-                                          if problems else "no falls in the gated cells; every engage cell passed"), details
+        if result["robot"] != s["robot"]:
+            missing.append(f"{condition}: ran on {result['robot']}, not on gate.yaml's robot")
+        found = results[condition] = {**result["parts"].pop("engage", {}), **result["parts"]}
+        for part, marks in parts.items():
+            over, open_marks = over_marks(found.get(part, {}), marks)
+            problems += [f"{condition} {part}: {o}" for o in over]
+            unset += [f"{condition} {part} {k}" for k in open_marks]
+    light = s["pushes"]
+    result = job("pushes", "evals.isaac.push_test", "push_test.json", [
+        "--num_envs", light["num_envs"], "--start_force", light["step_n"], "--force_step", light["step_n"],
+        "--max_force", light["max_n"], "--min_survival", 0.0, "--golem_margin", 1.0, "--golem_orders", "env.action_delay_redraw_s=null"])
+    if result is not None:
+        levels = results["pushes"] = {int(v["force_n"]): {"falls": v["falls"] + v["pre_push_falls"], "of": v["total_envs"], "directions": v["dir_survival"]}
+                                      for v in result["push_test"]["levels"]}
+        for force, most in light["falls"].items():
+            over, open_marks = over_marks(levels.get(int(force), {}), {"falls": most})
+            problems += [f"push {force} N: {o}" for o in over]
+            unset += [f"push {force} N" for _ in open_marks]
+    hands = {c: {how: results[c].get(f"hands_{how}", {}).get("end_pos_err_mean_mm") for how in ("standing", "walking")}
+             for c in results if c != "pushes"}
+    told = "hand error standing / walking, mm: " + ", ".join(
+        f"{c} {' / '.join('?' if v is None else f'{v:.1f}' for v in h.values())}" for c, h in hands.items())
+    details = {"results": results, "over": problems, "marks_not_set": unset}
+    if problems:
+        return FAIL, "; ".join(problems[:10]) + (f" ... and {len(problems) - 10} more" if len(problems) > 10 else "") + (
+            f"; did not finish: {'; '.join(missing)}" if missing else "") + f". {told}", details
+    if missing or unset:
+        return NOT_RUN, "; ".join([*(f"did not finish: {m}" for m in missing), *([f"marks not set in gate.yaml: {', '.join(unset)}"] if unset else [])]) + f". {told}", details
+    return PASS, f"every mark met. {told}", details
 
 
 def check_planned(a, g, d: Path, export: Path):
-    from evals.mujoco import common
-    if not common.load_deploy_cfg(str(export))["arm_goals"]:
+    if not load_deploy_cfg(str(export))["arm_goals"]:
         return "skipped", "the export takes no arm goals", {}
     from evals.deploy.golem.planned_score import SCOPE
     rounds = a.planned_rounds or g["planned"]["rounds"]
@@ -203,6 +262,8 @@ def check_planned(a, g, d: Path, export: Path):
 
 
 def check_golem(a, g, d: Path, export: Path, part: str = "program", name: str = "golem"):
+    if part == "program" and load_deploy_cfg(str(export)).get("waypoint"):
+        return NOT_RUN, "the export is a pose policy, and golem/drive.py orders velocities only", {}
     out = empty_place(d / name)
     log = d / f"{name}.log"
     env = {"GOLEM": a.golem, "SCORE_PYTHON": sys.executable, "PART": part, "CONTROLLER": a.controller}
@@ -236,10 +297,12 @@ def main():
     ap.add_argument("--gate", default=str(HERE / "gate.yaml"))
     ap.add_argument("--golem", default=os.environ.get("GOLEM", os.path.expanduser("~/GOLEM")))
     ap.add_argument("--isaac_python", default=isaac_python(),
-                    help="The python parity runs in (default: $ISAAC_PYTHON, else conda's env_isaaclab).")
-    ap.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
-    ap.add_argument("--drive", default="off", choices=["on", "off"],
-                    help="The stress check with GOLEM's hip-roll drive model (on) or rigid joints (off).")
+                    help="The python parity and stress run in (default: $ISAAC_PYTHON, else ~/isaaclab_3_1's, else this one).")
+    ap.add_argument("--residual", choices=["as_deployed", "as_trained"], default="as_deployed",
+                    help="The arms' learned correction in the export: as in GOLEM's policy in use (off there: off here), or as trained.")
+    ap.add_argument("--take", default=None, help="Another gate's report.json (--export <this gate's export folder> on another computer): its"
+                    " results stand for the checks left out here. Refused unless it judged the same export.")
+    ap.add_argument("--seed", type=int, default=42, help="The stress check's seed; gate.yaml's marks are for 42.")
     ap.add_argument("--imu_calibration_file", default=None,
                     help="The robot's torso-IMU calibration for the GOLEM run (default: GOLEM's"
                          " <controller>/config/imu_calibration.yaml, as the node reads it).")
@@ -248,32 +311,45 @@ def main():
     ap.add_argument("--mirrored_legs", action="store_true", help="The export's legs are the mean of the checkpoint's legs and their mirror image: parity"
                     " mirrors the checkpoint's legs the same way (parity.py).")
     ap.add_argument("--planned_rounds", type=int, default=0, help="Rounds of the planned moves (default: gate.yaml's).")
-    COL.add_argument(ap)
     a = ap.parse_args()
     if not (a.checkpoint or a.export):
         ap.error("--checkpoint or --export")
     g = yaml.safe_load(open(a.gate))
-    from evals.mujoco.policy import export_for
+    told_export = []
     if a.checkpoint:
         a.checkpoint = os.path.abspath(a.checkpoint)
-        run_dir = runs.run_dir_of(a.checkpoint)
-        export = Path(a.export).resolve() if a.export else export_for(
-            a.checkpoint, outputs.eval_dir(runs.name(run_dir), "mujoco", "exports"))
-        d = Path(a.out) if a.out else outputs.eval_dir(runs.name(run_dir), "deploy", f"gate_{runs.step_of(a.checkpoint)}")
+        step = re.search(r"(\d+)\.pt$", a.checkpoint)
+        d = Path(a.out) if a.out else REPO / "logs/evals" / Path(a.checkpoint).parents[1].name / "deploy" / f"gate_{step.group(1) if step else Path(a.checkpoint).stem}"
+    elif not a.out:
+        ap.error("--out with --export")
     else:
-        export = Path(a.export).resolve()
-        if not a.out:
-            ap.error("--out with --export")
         d = Path(a.out)
+    d = d.resolve()
     d.mkdir(parents=True, exist_ok=True)
+    if a.export:
+        export = Path(a.export).resolve()
+    else:
+        export = d / "lmg_h12"
+        told_export = staged(a.checkpoint, export, Path(a.golem) / DEPLOYED, a.residual)
     for old in ("report.json", "report.md"):   # a gate stopped half-way leaves no verdict, not the one before
         empty_place(d / old)
     selected = [c for c in CHECKS if (not a.only or c in a.only.split(",")) and c not in a.skip.split(",")]
     fns = {"parity": check_parity, "stress": check_stress, "golem": check_golem, "planned": check_planned}
+    print_of = fingerprint(export)
+    taken = {}
+    if a.take:
+        other = json.load(open(a.take))
+        if other.get("export_sha256") != print_of:
+            raise SystemExit(f"{a.take} judged another export ({other.get('export_sha256')}), not this one ({print_of})")
+        if other["golem"].split()[-1] != commit(a.golem).split()[-1]:
+            raise SystemExit(f"{a.take} ran GOLEM {other['golem']}, here it is {commit(a.golem)}: both parts of a gate need the same one")
+        taken = {c: v for c, v in other["checks"].items() if v["status"] != "skipped"}
     results = {}
     for name in CHECKS:
         if name not in selected:
             results[name] = {"status": "skipped", "detail": "--skip / --only"}
+            if name in taken:
+                results[name] = {**taken[name], "detail": f"[{a.take}] {taken[name]['detail']}"}
             continue
         try:
             status, detail, extra = check_metric_code(d) if name == "metric_code" else fns[name](a, g, d, export)
@@ -285,18 +361,17 @@ def main():
     for c in told:
         results[c]["decides"] = False
     ran = [r["status"] for c, r in results.items() if r["status"] != "skipped" and c not in told]
-    verdict = PASS if ran and all(s == PASS for s in ran) else FAIL
-    golem_commit = subprocess.run(["git", "-C", a.golem, "rev-parse", "--short", "HEAD"], capture_output=True,
-                                  text=True).stdout.strip()
-    golem_branch = subprocess.run(["git", "-C", a.golem, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True,
-                                  text=True).stdout.strip()
+    left = [c for c in CHECKS if results[c]["status"] == "skipped" and results[c]["detail"] == "--skip / --only" and g.get(c, {}).get("decides", True)]
+    verdict = FAIL if any(s != PASS for s in ran) else INCOMPLETE if left or not ran else PASS
     report = {"verdict": verdict, "checkpoint": a.checkpoint, "export": str(export),
-              "time": datetime.datetime.now().isoformat(timespec="seconds"), "code_commit": conditions.commit(),
-              "golem": f"{golem_branch} {golem_commit}", "skipped": [c for c in CHECKS if c not in selected],
-              "checks": results, "gate": g, "stress_drive": a.drive, "mujoco_colliders": a.colliders, "mujoco": MUJOCO}
+              "time": datetime.datetime.now().isoformat(timespec="seconds"), "code_commit": commit(REPO), "export_sha256": print_of, "taken_over": told_export,
+              "golem": commit(a.golem), "taken_from": a.take and {"report": a.take, "golem": other["golem"], "code_commit": other["code_commit"]},
+              "skipped": [c for c in CHECKS if results[c]["status"] == "skipped"], "checks": results, "gate": g}
     json.dump(report, open(d / "report.json", "w"), indent=1, default=str)
     lines = [f"# Deploy gate: {verdict}", "", f"Export `{export}`" + (f", checkpoint `{a.checkpoint}`" if a.checkpoint else ""),
-             f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; stress hip-roll drive {a.drive}; MuJoCo {MUJOCO}, colliders {a.colliders}.",
+             f"GOLEM {report['golem']}; code {report['code_commit']}; {report['time']}; export sha256 {print_of[:16]}.",
+             *([f"Taken over into the export: {'; '.join(told_export)}."] if told_export else []),
+             *([f"Checks from `{a.take}`: GOLEM {other['golem']}; code {other['code_commit']}."] if a.take else []),
              "" if not report["skipped"] else f"**Skipped (not judged): {', '.join(report['skipped'])}.**", "",
              *(f"**The verdict does not cover `{c}`: it ended {results[c]['status']} and is only reported (gate.yaml, {c}.decides).**" + (
                  f" {TOLD[c]}" if c in TOLD else "") + "\n" for c in told),

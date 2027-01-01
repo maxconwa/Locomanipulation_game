@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import torch
 
 from evals.isaac import small_steps as SS
-from evals.isaac.orders import WaypointOrders, orders_for
+from evals.isaac.orders import WaypointOrders, drive_as_golem, orders_for
 from locomanipulation_game.tasks.locomanip_marl.locomanip_marl_env_cfg import MarlCommandsCfg
 from locomanipulation_game.tasks.locomanip_marl.mdp.commands import ModalVelocityCommand
 from locomanipulation_game.tasks.locomanip_marl.mdp.waypoint import WaypointCommand
@@ -105,6 +105,33 @@ def test_standing_keeps_its_place_and_the_hoist_moves_it():
         base.vel.compute(DT)
     moved = (base.vel.goal[:, :2] - base.xyyaw[:, :2]).norm(dim=1) < 1e-5
     assert moved.tolist() == [True, False, True]
+
+
+def test_driven_as_golem_no_place_is_held():
+    torch.manual_seed(0)
+    base = Base(True, 4)
+    drive_as_golem(base.vel)
+    orders, ids = orders_for(base.vel), torch.arange(4)
+    assert orders is orders_for(base.vel) and orders.places
+    want = torch.tensor([[0.4, 0.0, 0.0], [0.0, -0.3, 0.0], [0.0, 0.0, 0.6], [0.2, 0.1, -0.4]])
+    for _ in range(300):
+        orders.velocity(want)
+        base.xyyaw[:, 0] += 0.001  # drifts, which it isn't told
+        base.move()
+        assert torch.allclose(base.vel.observed, want / 2.0) and not base.vel.arrived.any()
+    assert torch.allclose(base.vel.command, want, atol=2e-3) and torch.allclose(base.vel.measured_velocity(), want)
+    for k in range(300):
+        orders.stand(ids)
+        base.xyyaw[:, 0] += 0.001
+        base.move()
+        assert (base.vel.observed == 0.0).all() and base.vel.arrived.all() and (base.vel.command == 0.0).all()
+    base.vel._resample(ids[:2])  # as a robot that fell
+    orders.stand(ids)
+    base.move()
+    assert (base.vel.observed == 0.0).all()
+    velocities = Base(False, 2).vel
+    drive_as_golem(velocities)
+    assert not orders_for(velocities).places
 
 
 def test_draws_are_the_velocity_tasks():

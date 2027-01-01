@@ -7,7 +7,7 @@ Each class gives
                                       place of the networks' own: ({"legs", "arms"} observations, 12 leg targets, 15 upper targets,
                                       the arms' integral after the step (15,) rad), joints in the export's order
   engage(state, held) and
-  free(state, cmd, legs, arms)        an engage at state with the joint targets held until then (None: no blend from them, as training
+  free(state, cmd, legs, arms, waypoint)   an engage at state with the joint targets held until then (None: no blend from them, as training
                                       starts an episode), and each step after it, with nothing written into the controller: its own
                                       start and its own memory. No arm goal
   settled_command(cmd)                the velocity command the policies see once cmd has been asked for long enough
@@ -46,6 +46,16 @@ class State:
 
 
 @dataclasses.dataclass
+class Waypoint:
+    """A pose policy's order at this step, and the command's memory from before it."""
+
+    goal: np.ndarray      # (3,): x, y (m), unwrapped yaw (rad) in the world
+    pose: np.ndarray      # (3,): the pelvis's, the same way
+    arrived: bool
+    reference: np.ndarray  # (3,): the low-passed reference velocity, which the gait clock goes by
+
+
+@dataclasses.dataclass
 class Sync:
     """The env's command and action state the step starts from."""
 
@@ -65,6 +75,7 @@ class Sync:
     integral: np.ndarray
     frozen: bool
     settled_steps: int
+    waypoint: "Waypoint | None" = None   # a pose policy's order, in the place of cmd and cmd_filtered
     legs_lowpass: np.ndarray | None = None   # (12,) rad: the leg target low-pass's state, when the export has one
 
 
@@ -221,6 +232,9 @@ class GolemControl:
         _set(W, IKSolver=_NoSolver)
         self.W, self.cfg, self.gyro_lowpass = W, {**cfg, "policy_dir": str(export)}, GyroLowpass
         # the model the env's kinematics are compared on; no collision model: only the arm solver, left out here, reads it
+        self.ctrl, self.refused = None, None
+        if cfg.get("waypoint") and not hasattr(W.WholeBodyController, "set_waypoint"):
+            self.refused = "the export is a pose policy (waypoint:), and this controller takes only velocities"
         profile = dataclasses.replace(P.load_profile("h12"), urdf_path=str(urdf), collision=None)
         names = list(cfg["joint_names"])
         if list(profile.body_joints) != names:
@@ -228,7 +242,8 @@ class GolemControl:
         self.legs_net, self.arms_net = (W._load_actor(str(Path(export, cfg[a]["policy"])), int(cfg[a]["num_obs"]), int(cfg[a]["num_actions"]))
                                         for a in ("legs", "arms"))
         self.played = {a: _Played(int(cfg[a]["num_actions"])) for a in ("legs", "arms")}
-        self.ctrl, self.refused = None, None
+        if self.refused:
+            return
         try:
             self.ctrl = W.WholeBodyController(self.cfg, profile=profile, imu_calibration=calibration,
                                               legs_runtime=self.played["legs"], arms_runtime=self.played["arms"])
@@ -260,9 +275,14 @@ class GolemControl:
         tau = float(self.cfg.get("command_filter_tau") or 0.0)
         keep = np.exp(-float(self.cfg["control_dt"]) / tau) if tau > 0.0 else 1.0
         before = (s.cmd_filtered - (1.0 - keep) * s.cmd) / keep
-        c.set_velocity_command(*(float(v) for v in s.cmd))
+        if s.waypoint is None:
+            c.set_velocity_command(*(float(v) for v in s.cmd))
+            _set(c, _cmd_filt=before)
+        else:
+            _set(c, arrived=bool(s.waypoint.arrived), gait_command=s.waypoint.reference.copy())
+            c.set_waypoint(tuple(s.waypoint.goal), tuple(s.waypoint.pose))
         _set(c, mode=self.W.Mode.ARM if s.arm_mode else self.W.Mode.NAV, believed=s.believed.copy(), seed_q=s.seed_q.copy(),
-             seed_error=s.seed_error, _cmd_filt=before, reward_share=dict(s.reward_share), _last_leg_action=s.legs_last.copy())
+             seed_error=s.seed_error, reward_share=dict(s.reward_share), _last_leg_action=s.legs_last.copy())
         _set(c.arm_pipeline, residual=s.residual.copy(), ik_q=s.ik_q.copy(), traj_v=s.traj_v.copy(), integral=s.integral.copy(),
              frozen=s.frozen, settled_steps=s.settled_steps)
         if s.legs_lowpass is not None and c._leg_lowpass is not None:
@@ -275,8 +295,12 @@ class GolemControl:
         _set(self.ctrl, engage_blend_s=0.0 if held is None else self.blend_s)
         self.ctrl.reset(self._state(state), held_legs=None if held is None else np.asarray(held, dtype=np.float64)[self.legs])
 
-    def free(self, state: State, cmd, legs, arms):
-        self.ctrl.set_velocity_command(*(float(v) for v in cmd))
+    def free(self, state: State, cmd, legs, arms, waypoint: Waypoint | None = None):
+        """waypoint: only its goal and pose are given to the controller, which has its own memory."""
+        if waypoint is None:
+            self.ctrl.set_velocity_command(*(float(v) for v in cmd))
+        else:
+            self.ctrl.set_waypoint(tuple(waypoint.goal), tuple(waypoint.pose))
         self.played["legs"].action, self.played["arms"].action = np.asarray(legs, dtype=np.float64), np.asarray(arms, dtype=np.float64)
         q = self.ctrl.step(self._state(state)).q
         return {a: p.obs for a, p in self.played.items()}, q[self.legs], q[self.upper]
@@ -305,7 +329,7 @@ CONTROLLERS = {c.name: c for c in (LmgDeploy, GolemControl)}
 def term_sizes(cfg: dict) -> dict:
     """{agent: {observation term: its length}}, in the export's order."""
     n = len(cfg["joint_names"])
-    size = {"base_ang_vel": 3, "projected_gravity": 3, "velocity_commands": 3, "ee_targets": 14, "joint_pos": n, "joint_vel": n,
+    size = {"base_ang_vel": 3, "projected_gravity": 3, "velocity_commands": 3, "waypoint": 3, "waypoint_velocity": 3, "ee_targets": 14, "joint_pos": n, "joint_vel": n,
             "gait_phase": 2, "gait_phase_cos": 2, "wrist_poses": 14, "wrist_errors": 12, "reward_share": 1}
     return {a: {t: int(cfg[a]["num_actions"]) if t == "actions" else size[t] for t in cfg[f"{a}_obs_terms"]} for a in ("legs", "arms")}
 

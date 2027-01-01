@@ -15,6 +15,8 @@ import torch
 def orders_for(vel) -> "VelocityOrders":
     """The orders for the command term vel ("base_velocity")."""
     from locomanipulation_game.tasks.locomanip_marl.mdp.waypoint import WaypointCommand
+    if getattr(vel, "driven", None) is not None:
+        return vel.driven
     return WaypointOrders(vel) if isinstance(vel, WaypointCommand) else VelocityOrders(vel)
 
 
@@ -110,3 +112,51 @@ class WaypointOrders(VelocityOrders):
         speed = command[:, :2].norm(dim=1, keepdim=True)
         xy = command[:, :2] * (cfg.max_speed / speed.clamp(min=1e-6)).clamp(max=1.0)
         return torch.cat([xy, command[:, 2:].clamp(-cfg.max_turn_rate, cfg.max_turn_rate)], dim=1)
+
+
+class DrivenOrders(WaypointOrders):
+    """A waypoint policy driven by velocities as GOLEM's controller does it: the way left it sees is the velocity ordered over the gains, the
+    same at every step wherever the robot goes, and exactly zero for an order to stand. It holds no place: a robot that is pushed away or
+    drifts is not told. Give it to the command term with drive_as_golem(vel); orders_for(vel) then returns it."""
+    note = ("velocities as GOLEM gives them to a pose policy: a constant way left (v / speed_gain, w / turn_gain), zero to stand, no place "
+            "held; held to the waypoint task's 0.5 m/s in any direction and 0.8 rad/s")
+
+    def __init__(self, vel):
+        super().__init__(vel)
+        self._update = vel._update_command
+        vel._update_command = self._update_driven
+
+    def _update_driven(self):
+        vel = self.vel
+        slow = vel.vel_command_filtered.clone()
+        self._update()
+        self._show()
+        vel.vel_command_filtered[:] = vel._low_passed(slow, vel.vel_command_b)
+
+    def _show(self):
+        """The way left in the place of the one to the goal, before the observations are computed."""
+        vel, cfg = self.vel, self.vel.cfg
+        left = self.walk / self.walk.new_tensor([cfg.speed_gain, cfg.speed_gain, cfg.turn_gain])
+        vel.observed[:] = left
+        vel.true_left[:] = left
+        vel.distance_left[:] = left[:, :2].norm(dim=1)
+        vel.arrived[:] = (left == 0.0).all(dim=1)
+        vel.vel_command_b[:] = vel._reference(left)
+
+    def stand(self, ids: torch.Tensor):
+        self.walk[ids] = 0.0
+        self.vel.is_standing_env[ids] = True
+        self._show()
+
+    def stand_on_hoist(self, hangs: torch.Tensor):
+        self.stand(self._all)
+
+    def keep(self):
+        self.vel.is_standing_env[:] = (self.walk == 0.0).all(dim=1)
+        self._show()
+
+
+def drive_as_golem(vel) -> None:
+    """Order a waypoint policy from now on as GOLEM does when it gets velocities (DrivenOrders); a velocity policy as ever."""
+    if orders_for(vel).places:
+        vel.driven = DrivenOrders(vel)

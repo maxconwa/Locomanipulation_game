@@ -40,8 +40,7 @@ and its comparisons listed as not made ("not_compared"): parity fails.
 For an export on the calibrated torso IMU (export.yaml imu.orientation: calibrated) the controller gets an IMU
 calibration (--imu_calibration_deg) and the quaternion the robot would report with that offset, so the observations
 also check the controller's calibration against the level quaternion the env reads. For one with a gravity lead
-(calibrated_lead, gravity_lead_s) the env's projected gravity is turned on by its unfiltered gyro too, by evals/mujoco/common.py's
-lead_gravity: training has none, the deploy's controller adds it.
+(calibrated_lead, gravity_lead_s) the env's projected gravity is turned on by its unfiltered gyro too, by export_cfg.lead_gravity: training has none, the deploy's controller adds it.
 Writes the worst differences to <out>/parity.json. Exits 1 when any is over --tolerance or the controller refused.
 
     python -m evals.deploy.parity --checkpoint <run>/checkpoints/agent_<N>.pt --export <export dir> \
@@ -80,8 +79,8 @@ parser.add_argument("--mirrored_legs", action="store_true",
 parser.add_argument("--out", default=None)
 args, hydra_args = launch.start(parser, default_engine="physx")
 args.headless = True
-if args.controller == "golem_control":
-    import pinocchio  # noqa: F401  before Isaac loads its own copy: with that one first, golem_control's calls find types missing
+if args.engine != "physx":
+    raise SystemExit(f"parity runs in PhysX, not {args.engine!r}")
 
 import math  # noqa: E402
 
@@ -91,6 +90,8 @@ import torch  # noqa: E402
 from locomanipulation_game.tasks.locomanip_marl.recurrent import MarlRunner  # noqa: E402
 
 from locomanipulation_game.lab.math import quat_from_euler_xyz, quat_mul  # noqa: E402
+from locomanipulation_game.lab.robot import imu_reading  # noqa: E402
+from locomanipulation_game.lab.view import data as lab_data  # noqa: E402
 from isaaclab_rl.skrl import SkrlVecEnvWrapper  # noqa: E402
 
 import locomanipulation_game.tasks  # noqa: E402, F401
@@ -105,7 +106,7 @@ from locomanipulation_game.tasks.locomanip_marl.symmetry import LegsMirrorSpec  
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from evals.deploy.export_cfg import gravity_lead_s, lead_gravity, load_deploy_cfg  # noqa: E402
 
-from evals.deploy.parity_controllers import CONTROLLERS, State, Sync, command_limit_error  # noqa: E402
+from evals.deploy.parity_controllers import CONTROLLERS, State, Sync, Waypoint, command_limit_error  # noqa: E402
 
 args.checkpoint, RUN_DIR, args.task, _ = replay_run(args.checkpoint, args.task, hydra_args)
 torch.set_grad_enabled(False)
@@ -151,11 +152,15 @@ def main(env_cfg, agent_cfg: dict):
         env_cfg.commands.arm_targets.arm_goal_prob = args.arm_goal_prob
     for group in ("legs", "arms"):
         getattr(env_cfg.observations, group).enable_corruption = False
-    env_cfg.action_delay_range = None  # the targets the env applies are the step's own
+    # the targets the env applies are the step's own: no delay, and no stalls of the controller's computer
+    env_cfg.action_delay_range, env_cfg.action_delay_redraw_s, env_cfg.controller_stall_per_min = None, None, 0.0
+    velocity = env_cfg.commands.base_velocity
+    if hasattr(velocity, "pose_lag_s"):  # a pose policy: its pose measured on time and exactly
+        velocity.pose_lag_s, velocity.pose_noise = (0.0, 0.0), (0.0, 0.0)
     env_cfg.encoder_offset_rad = None  # the deploy reads the joints as they are
     env = SkrlVecEnvWrapper(gym.make(args.task, cfg=env_cfg))
     base = env.unwrapped
-    robot, imu = base.scene["robot"], base.scene["imu"]
+    robot = base.scene["robot"]
     arm, vel = base.command_manager.get_term("arm_targets"), base.command_manager.get_term("base_velocity")
     # the arm command's solve in float64 (the controller's precision): kin/arm_solve's reference
     env_kin64 = EnvArmKinematics(arm.cfg.kinematics_urdf, arm.cfg.kinematics_spheres, device=arm.device,
@@ -212,7 +217,7 @@ def main(env_cfg, agent_cfg: dict):
     base.lowstate_imu.gyro_lowpass = deploy_gyro = DeployGyro(base.lowstate_imu.gyro_lowpass)
 
     def raw_gyro(i: int) -> np.ndarray:
-        return deploy_gyro.raw[i] if deploy_gyro.raw[i] is not None else imu.data.ang_vel_b[i].double().cpu().numpy()
+        return deploy_gyro.raw[i] if deploy_gyro.raw[i] is not None else imu_reading(base)[1][i].double().cpu().numpy()
 
     if lead:
         plain = base.lowstate_imu.projected_gravity
@@ -225,8 +230,8 @@ def main(env_cfg, agent_cfg: dict):
         print(f"[INFO] gravity lead: the env's projected gravity is turned {1000 * lead:g} ms on by its unfiltered gyro")
 
     def env_state(i: int = 0) -> State:
-        d = robot.data
-        gyro = deploy_gyro.value if deploy_gyro.value is not None else imu.data.ang_vel_b[i].double().cpu().numpy()
+        d = lab_data(robot)
+        gyro = deploy_gyro.value if deploy_gyro.value is not None else imu_reading(base)[1][i].double().cpu().numpy()
         # the joints as the encoders read them, as the env's observations do (with the hip-roll series drive, the
         # rotors in place of the links: the robot's encoders sit on the motors)
         q, dq = reported_joint_state(base, d.joint_pos, d.joint_vel)
@@ -235,13 +240,29 @@ def main(env_cfg, agent_cfg: dict):
         if base.joint_vel_lowpass is not None:
             dq[base.joint_vel_lowpass_ids] = base.joint_vel_lowpass.output[i].to(dq.dtype)
         return State(q=q[ids].double().cpu().numpy(), dq=dq[ids].double().cpu().numpy(),
-                     quat=reported_quat(imu.data.quat_w[i]), gyro=gyro, gyro_raw=raw_gyro(i) if lead else None)
+                     quat=reported_quat(imu_reading(base)[0][i]), gyro=gyro, gyro_raw=raw_gyro(i) if lead else None)
 
     def reported_quat(quat_w: torch.Tensor) -> np.ndarray:
         """The quaternion /lowstate would give: the true one, times the calibration's offset for a calibrated export."""
         if calibrated:
             quat_w = quat_mul(quat_w.unsqueeze(0), offset_q.to(quat_w.device))[0]
         return quat_w.double().cpu().numpy()
+
+    places = hasattr(vel, "goal")  # a pose policy (mdp.WaypointCommand)
+    before = {}   # its command's memory before the update that gave this step's observations
+    if places:
+        update = vel._update_command
+
+        def remembered_update():
+            before.update(arrived=vel.arrived.clone(), reference=vel.vel_command_filtered.clone())
+            update()
+            before["pose"] = vel.pelvis_pose_unwrapped().clone()
+        vel._update_command = remembered_update
+
+    def waypoint(i: int = 0) -> Waypoint | None:
+        host = lambda x: x.double().cpu().numpy().copy()  # noqa: E731
+        return Waypoint(goal=host(vel.goal[i]), pose=host(before["pose"][i]), arrived=bool(before["arrived"][i]),
+                        reference=host(before["reference"][i])) if places else None
 
     def sync(i: int = 0) -> Sync:
         """Env i's command and action state."""
@@ -251,7 +272,7 @@ def main(env_cfg, agent_cfg: dict):
         lowpass = getattr(legs_term, "_lowpass", None)
         return Sync(arm_mode=bool(arm.arm_mode[i]), believed=host(arm.believed_b[i]), seed_q=host(arm.seed_q[i]).reshape(-1),
                     seed_error=float(arm.seed_error[i]), cmd=host(vel.vel_command_b[i, :3]), cmd_filtered=host(vel.command[i, :3]),
-                    steps=int(base.episode_length_buf[i]),
+                    steps=int(base.episode_length_buf[i]), waypoint=waypoint(i),
                     reward_share={agent: float(base.reward_share.lambda_of(agent)[i]) for agent in base.possible_agents},
                     legs_last=host(legs_term.applied_actions[i]), arms_last=host(arms_term.applied_actions[i]),
                     residual=host(arms_term._residual[i]), ik_q=host(arms_term._ik_q[i]), traj_v=host(arms_term._traj_v[i]),
@@ -292,7 +313,8 @@ def main(env_cfg, agent_cfg: dict):
     if not refused:
         worst["kin/rest_pose"] = float(np.abs(ctrl.wrist_poses(default_q) - rest).max())
         worst["rest_pose"] = float(np.abs(ctrl.rest_pose - rest).max())
-        worst["rule/velocity_limits"] = command_limit_error(ctrl, cfg)
+        if not places:   # a pose policy's reference has its limits in the terms compared
+            worst["rule/velocity_limits"] = command_limit_error(ctrl, cfg)
     legs_net.reset(), arms_net.reset()
     started = False   # the controller's episode has begun at the env's
     integral_drift = np.zeros(len(names) - upper)
@@ -318,7 +340,7 @@ def main(env_cfg, agent_cfg: dict):
         states = base.state()
         done = bool(terminated["legs"][0] | truncated["legs"][0])
         if not refused:
-            applied = robot.data.joint_pos_target[0, ids].double().cpu().numpy()
+            applied = lab_data(robot).joint_pos_target[0, ids].double().cpu().numpy()
             worst["target/legs"] = max(worst["target/legs"], float(np.abs(target_legs - applied[:n_legs]).max()))
             worst["target/arms"] = max(worst["target/arms"], float(np.abs(target_arms - applied[upper:]).max()))
             if not done:   # a reset has already zeroed the env's
@@ -352,7 +374,7 @@ def main(env_cfg, agent_cfg: dict):
 
     def leg_bounds():
         """(low, high) (12,): the legs' targets the torque bound allows now, by the raw speeds and by the reported ones: the tighter."""
-        dq = reported_joint_state(base, robot.data.joint_pos, robot.data.joint_vel)[1].clone()
+        dq = reported_joint_state(base, lab_data(robot).joint_pos, lab_data(robot).joint_vel)[1].clone()
         if base.joint_vel_lowpass is not None:
             dq[:, base.joint_vel_lowpass_ids] = base.joint_vel_lowpass.output.to(dq.dtype)
         both = [torque_bounds(robot, leg_ids, legs_term.cfg.torque_headroom, v) for v in (base.encoder_joint_vel, dq)]
@@ -370,7 +392,8 @@ def main(env_cfg, agent_cfg: dict):
                 raise RuntimeError("an arm goal in the engages: the controller on its own is not given one")
             actions = act(obs, states)
             a_legs, a_arms = (actions[a][0].double().clamp(-clip, clip).cpu().numpy() for a in ("legs", "arms"))
-            deploy_obs, target_legs, target_arms = ctrl.free(env_state(), vel.vel_command_b[0, :3].double().cpu().numpy(), a_legs, a_arms)
+            deploy_obs, target_legs, target_arms = ctrl.free(env_state(), vel.vel_command_b[0, :3].double().cpu().numpy(), a_legs, a_arms,
+                                                              *([waypoint()] if places else []))
             for agent, terms in (("legs", LEGS), ("arms", ARMS)):
                 k = 0
                 for name, size in terms:
@@ -386,7 +409,7 @@ def main(env_cfg, agent_cfg: dict):
             states = base.state()
             if bool(terminated["legs"][0] | truncated["legs"][0]):
                 break   # the robot fell: the targets now belong to the next episode
-            applied = robot.data.joint_pos_target[0, ids].double().cpu().numpy()
+            applied = lab_data(robot).joint_pos_target[0, ids].double().cpu().numpy()
             free = (np.minimum(target_legs, applied[:n_legs]) > low + 1e-3) & (np.maximum(target_legs, applied[:n_legs]) < high - 1e-3)
             bounded += int((~free).sum())
             compare("engage/target", [("legs", n_legs), ("arms", len(names) - upper)],

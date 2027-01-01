@@ -1,4 +1,4 @@
-"""Parity of H1-2 joint dynamics across CL_Assets, LMG training, MuJoCo evals, and GOLEM's RoboCasa sim.
+"""Parity of H1-2 joint dynamics across CL_Assets, LMG training, and GOLEM's RoboCasa sim.
 
     python -m evals.deploy.test_dynamics_parity [--golem ~/GOLEM]
 
@@ -8,8 +8,7 @@ Checks (each PASS / FAIL; exit 1 on any FAIL):
   isaac_armature  assets/h1_2.py per-joint armatures match joint_dynamics.yaml on all 27 body joints
   joint_friction  mdp/joint_friction.py covers all 27 joints with mode-1 values matching joint_dynamics.yaml
   hip_roll_sea    hip_roll_drive.py HipRollDriveCfg DR ranges match joint_dynamics.yaml
-  lowpass         locomanip_marl_env_cfg.py, evals/mujoco/sim.py, and GOLEM h12_drive.py agree on 20.0 Hz
-  mujoco_eval     MarlMujoco (physics='robocasa' and 'isaac') applies measured dynamics and gravcomp=0
+  lowpass         locomanip_marl_env_cfg.py and GOLEM h12_drive.py agree on 20.0 Hz
 
 CPU-only, no Isaac Lab required (isaaclab is stubbed when importing h1_2.py / hip_roll_drive.py).
 """
@@ -194,7 +193,6 @@ def main() -> int:
     m = re.search(r"^JOINT_VEL_LOWPASS_HZ\s*=\s*([0-9.]+)", env_cfg_src, re.M)
     if not m or abs(float(m.group(1)) - hz_want) > TOL:
         problems.append(f"locomanip_marl_env_cfg.py JOINT_VEL_LOWPASS_HZ={m.group(1) if m else None} != {hz_want}")
-    sim_mod = _load_module("evals_mujoco_sim_check", REPO / "evals" / "mujoco" / "sim.py") if False else None
     golem_drive = golem / "golem_robocasa" / "h12_drive.py"
     if golem_drive.is_file():
         gd_src = golem_drive.read_text()
@@ -202,34 +200,6 @@ def main() -> int:
         if not mg or abs(float(mg.group(1)) - hz_want) > TOL:
             problems.append(f"GOLEM h12_drive.py LAG_HZ={mg.group(1) if mg else None} != {hz_want}")
     check("lowpass", problems, f"JOINT_VEL_LOWPASS_HZ == GOLEM LAG_HZ == {hz_want} Hz")
-
-    # 6. MuJoCo sim.py check (if mujoco is importable)
-    problems = []
-    try:
-        import mujoco
-        import numpy as np
-        sys.path.insert(0, str(REPO))
-        from evals.mujoco import sim as msim
-
-        if abs(msim.ROBOT_JOINT_VEL_LOWPASS["cutoff_hz"] - hz_want) > TOL:
-            problems.append(f"sim.ROBOT_JOINT_VEL_LOWPASS cutoff {msim.ROBOT_JOINT_VEL_LOWPASS['cutoff_hz']} != {hz_want}")
-        assets = golem / "CL_Assets" if (golem / "CL_Assets" / "mujoco_assets" / "h1_2_magpie.xml").is_file() else msim.C.DEFAULT_ASSETS
-        if (assets / "mujoco_assets" / "h1_2_magpie.xml").is_file():
-            mj = mujoco.MjModel.from_xml_path(str(msim.mjcf_path(assets)))
-            for jname, vals in dyn.items():
-                jid = mujoco.mj_name2id(mj, mujoco.mjtObj.mjOBJ_JOINT, jname)
-                a = mj.jnt_dofadr[jid]
-                if abs(mj.dof_armature[a] - vals["armature"]) > 1e-6:
-                    problems.append(f"MJCF {jname} armature {mj.dof_armature[a]} != {vals['armature']}")
-                if abs(mj.dof_damping[a] - vals["damping"]) > 1e-6:
-                    problems.append(f"MJCF {jname} damping {mj.dof_damping[a]} != {vals['damping']}")
-                if abs(mj.dof_frictionloss[a] - vals["frictionloss"]) > 1e-6:
-                    problems.append(f"MJCF {jname} frictionloss {mj.dof_frictionloss[a]} != {vals['frictionloss']}")
-            if not np.all(mj.body_gravcomp == 0):
-                problems.append("MJCF has nonzero body_gravcomp")
-        check("mujoco_eval", problems, f"sim.py cutoff={hz_want} Hz & MJCF dynamics/gravcomp verified")
-    except ImportError as exc:
-        check("mujoco_eval", [], f"skipped (mujoco/torch not in this python: {exc})")
 
     print(f"[{'PASS' if all(ok for _, ok in results) else 'FAIL'}] {sum(ok for _, ok in results)}/{len(results)} checks")
     return 0 if all(ok for _, ok in results) else 1

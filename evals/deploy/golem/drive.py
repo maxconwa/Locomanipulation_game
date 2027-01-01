@@ -1,5 +1,5 @@
 """The deploy test's driver, in GOLEM's ros container (run.sh starts it): confirm the engage as the operator does, wait
-for the policy node's release of the sim's elastic band, then send THE command program (evals/common/program.py, its
+for the policy node's release of the sim's elastic band, then send THE command program (program.py, its
 moves and stops from "standing free" on) on /cmd_vel at 50 Hz of sim time, and, if the export takes arm goals, GOLEM's
 real skill goals run.sh picked (<out>/arm_goals.npz: per goal each arm's grasp-frame pose in the pelvis frame, x y z
 qw qx qy qz, NaN for an arm not in it, and its recorded timeout) as /grasp_frame_target goals
@@ -27,8 +27,7 @@ sys.path.insert(0, "/home/code/tests/g1")
 import test_sim_bringup as bringup_test  # noqa: E402  (GOLEM's test helpers, mounted read-only)
 import test_sim_stack as stack_test  # noqa: E402
 
-from evals.common import program  # noqa: E402
-from evals.deploy.golem import controllers  # noqa: E402
+from evals.deploy.golem import controllers, program  # noqa: E402
 
 GRASP_ACTION = "/grasp_frame_target"   # the whole-body controller's, GraspFrameTarget.action
 GOAL_FRAME = "pelvis"                  # the skills' goals' frame (skill_goals.npz pos_pelvis)

@@ -424,6 +424,8 @@ class GantryStressTracker:
         self._pitch_deg: list[np.ndarray] = []
         self._roll_deg: list[np.ndarray] = []
         self._height_err_cm: list[np.ndarray] = []
+        self._tilt_sum_deg = np.zeros((2, num_envs))  # signed pitch and roll over the settled stance, per robot
+        self._tilt_steps = np.zeros(num_envs)
 
     def step(
         self,
@@ -471,6 +473,8 @@ class GantryStressTracker:
 
         settled = free_alive & (self._t_since_release >= self.settle_after_s)
         if np.any(settled):
+            self._tilt_sum_deg[:, settled] += np.degrees(np.stack([pitch_rad[settled], roll_rad[settled]]))
+            self._tilt_steps[settled] += 1
             self._pitch_deg.append(np.abs(np.degrees(pitch_rad[settled])))
             self._roll_deg.append(np.abs(np.degrees(roll_rad[settled])))
             self._height_err_cm.append(np.abs(pelvis_pos_rel[settled, 2] - self.stance_height) * 100.0)
@@ -480,6 +484,9 @@ class GantryStressTracker:
         pitch = cat(self._pitch_deg)
         roll = cat(self._roll_deg)
         herr = cat(self._height_err_cm)
+
+        stood = (self._tilt_steps > 0) & ~self._fell
+        lean = np.abs(self._tilt_sum_deg[:, stood] / self._tilt_steps[stood]).max(axis=1) if stood.any() else (float("nan"),) * 2
 
         fall_rate = float(self._fell.mean())
         estop_rate = float(self._estop_after_contact.mean())
@@ -500,6 +507,8 @@ class GantryStressTracker:
             "estop_rate": estop_rate,
             "estop_legs_rate": float(self._estop_legs.mean()),
             "estop_arms_rate": float(self._estop_arms.mean()),
+            "stance_pitch_max_deg": float(lean[0]),  # the robot that leans the most, by its mean over the stance
+            "stance_roll_max_deg": float(lean[1]),
             "pitch_mean_deg": _safe_mean(pitch),
             "pitch_p95_deg": pitch_p95,
             "roll_mean_deg": _safe_mean(roll),
