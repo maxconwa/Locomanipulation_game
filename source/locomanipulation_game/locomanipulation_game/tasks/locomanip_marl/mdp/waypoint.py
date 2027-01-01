@@ -1,12 +1,11 @@
 """The legs' waypoint command: a pose (x, y, yaw) for the pelvis to go to, in place of a velocity.
 
-The policies see what is left of the way, updated every policy step: the waypoint in the pelvis's heading frame, never
-more than waypoint_cap (m) away. A goal nearer than that is the waypoint itself, so a small step ends at a place; a goal
-farther away is walked to with the waypoint waypoint_cap ahead on the straight line to it, and only its last
-waypoint_cap is a shrinking distance. The turn left is shown whole, up to pi.
+The legs see what is left of the way, updated every policy step as the robot moves: x and y to the waypoint in the
+pelvis's heading frame and the turn left, up to pi. A step ends at a place, not after a time.
 
 The rewards, the gait clock and the metrics keep reading a velocity (`command`): a reference that closes the true
-distance left, zero once the robot has arrived.
+distance left, zero once the robot has arrived. The arms' policy sees that velocity too, as in the velocity task, from the
+same measured pose as the legs' waypoint.
 """
 
 from __future__ import annotations
@@ -25,12 +24,12 @@ from .heading_hold import wrap_to_pi
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv, ManagerBasedRLEnv
 
-__all__ = ["WaypointCommand", "WaypointCommandCfg", "waypoint_in_heading", "waypoint_state"]
+__all__ = ["WaypointCommand", "WaypointCommandCfg", "waypoint_in_heading", "waypoint_state", "waypoint_velocity"]
 
 
-def remaining(goal: torch.Tensor, pose: torch.Tensor, cap: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def remaining(goal: torch.Tensor, pose: torch.Tensor, cap: float) -> tuple[torch.Tensor, torch.Tensor]:
     """((n, 3), (n,)): the way left from pose to goal, both (n, 3) x, y (m) and unwrapped yaw (rad) in the world: x, y in
-    pose's heading frame, shortened to cap (n,) m, and the turn left in [-pi, pi]; and the whole distance left (m)."""
+    pose's heading frame, at most cap (m) long, and the turn left in [-pi, pi]; and the whole distance left (m)."""
     d = goal[:, :2] - pose[:, :2]
     cos, sin = torch.cos(pose[:, 2]), torch.sin(pose[:, 2])
     local = torch.stack([cos * d[:, 0] + sin * d[:, 1], cos * d[:, 1] - sin * d[:, 0]], dim=1)
@@ -46,8 +45,8 @@ class WaypointCommand(ModalVelocityCommand):
     **Goals.** A resample is a hold (the pose it has now) with probability hold_prob. Of the others, small_prob are small
     ones: up to small_distance m away in any direction, up to small_turn rad of turn, a third each only the distance, only
     the turn and both, held until the way is done and small_rest_range s more. The rest are walks of walk_distance m:
-    along x or along y keeping the heading (walk_x_prob, walk_y_prob), otherwise in any direction to any heading. Half the
-    walks see the waypoint at waypoint_cap, half nearer, down to waypoint_cap_min: a nearer waypoint is a slower walk.
+    along x or along y keeping the heading (walk_x_prob, walk_y_prob), otherwise in any direction to any heading, kept
+    walk_time_range s, so some give way to the next goal before they are done.
 
     **What the policies see** (`observed`) comes from a measured pose: the pelvis's pose pose_lag_s late (drawn per
     episode) with pose_noise on it, as an odometry gives it. The yaw is unwrapped, so a half turn keeps its direction.
@@ -55,8 +54,8 @@ class WaypointCommand(ModalVelocityCommand):
     **Arrival.** The robot has arrived once the measured pose is within arrive_pos and arrive_yaw of the goal; it walks
     again past restart_pos or restart_yaw. Arrived, `command` is zero: the gait clock stands.
 
-    **Reference velocity** (`command`): speed_gain x the true way left (capped as the waypoint is) and turn_gain x the
-    turn left, up to max_turn_rate; low-passed (command_filter_tau) while it grows, never while it shrinks.
+    **Reference velocity** (`command`): speed_gain x the true way left, up to max_speed, and turn_gain x the turn left, up
+    to max_turn_rate; low-passed (command_filter_tau) while it grows, never while it shrinks.
 
     The pose target of mdp.pose_target_exp / pose_target_linear is the goal, at every step; the heading hold applies on
     walks that keep the heading.
@@ -68,7 +67,6 @@ class WaypointCommand(ModalVelocityCommand):
         super().__init__(cfg, env)
         zeros = lambda *shape: torch.zeros(self.num_envs, *shape, device=self.device)  # noqa: E731
         self.goal_offset = zeros(3)  # the goal from the pose at the command's first step: x, y (its heading frame), yaw
-        self.cap = zeros() + cfg.waypoint_cap  # m: the farthest waypoint shown
         self.keeps_heading = zeros().bool()
         self.arrived = zeros().bool() | True
         self.observed = zeros(3)
@@ -120,11 +118,10 @@ class WaypointCommand(ModalVelocityCommand):
         dist = torch.where(walk, self._uniform(n, *cfg.walk_distance), torch.where(small, small_dist, 0.0))
         turn = torch.where(straight | hold, 0.0, torch.where(small, small_turn, self._uniform(n, -math.pi, math.pi)))
         self.goal_offset[ids] = torch.stack([dist * torch.cos(bearing), dist * torch.sin(bearing), turn], dim=1)
-        slower = walk & (torch.rand(n, device=self.device) < 0.5)
-        self.cap[ids] = torch.where(slower, self._uniform(n, cfg.waypoint_cap_min, cfg.waypoint_cap), cfg.waypoint_cap)
         self.keeps_heading[ids] = straight
         self.time_left[ids] = torch.where(
-            small, 1.0 + turn.abs() / (0.75 * cfg.max_turn_rate) + self._uniform(n, *cfg.small_rest_range), self.time_left[ids])
+            small, 1.0 + turn.abs() / (0.75 * cfg.max_turn_rate) + self._uniform(n, *cfg.small_rest_range),
+            torch.where(walk, self._uniform(n, *cfg.walk_time_range), self.time_left[ids]))
 
         self.is_standing_env[ids] = hold
         self.mode[ids] = torch.where(hold, 1, torch.where(small, 2, 0))
@@ -138,7 +135,6 @@ class WaypointCommand(ModalVelocityCommand):
         """Hold the pose of the next step for env_ids until their next resample."""
         super().stand(env_ids)
         self.goal_offset[env_ids] = 0.0
-        self.cap[env_ids] = self.cfg.waypoint_cap
         self.keeps_heading[env_ids] = False
         self.arrived[env_ids] = True
         self._pose_fresh[env_ids] = True
@@ -163,19 +159,13 @@ class WaypointCommand(ModalVelocityCommand):
         self._start_goals(pose)
         measured = self._measure(pose)
 
-        self.observed, dist = remaining(self.pose_target, measured, self.cap)
+        self.observed, dist = remaining(self.pose_target, measured, cfg.waypoint_cap)
         turn = self.observed[:, 2].abs()
         self.arrived = torch.where(self.arrived, (dist < cfg.restart_pos) & (turn < cfg.restart_yaw),
                                    (dist < cfg.arrive_pos) & (turn < cfg.arrive_yaw))
 
-        self.true_left, self.distance_left = remaining(self.pose_target, pose, self.cap)
-        reference = self.true_left * self.true_left.new_tensor([cfg.speed_gain, cfg.speed_gain, cfg.turn_gain])
-        reference[:, 2].clamp_(-cfg.max_turn_rate, cfg.max_turn_rate)
-        # over the stand/walk gate until it has arrived, however near the true pose is
-        creep = ~self.arrived & (reference.norm(dim=1) < 2.0 * self._env.cfg.zero_cmd_eps)
-        reference[:, 2] = torch.where(creep, torch.where(self.true_left[:, 2] < 0.0, -2.0, 2.0) * self._env.cfg.zero_cmd_eps,
-                                      reference[:, 2])
-        reference[self.arrived] = 0.0
+        self.true_left, self.distance_left = remaining(self.pose_target, pose, cfg.waypoint_cap)
+        reference = self._reference(self.true_left)
         self.vel_command_b[:] = reference
 
         slow = self.vel_command_filtered + self._filter_alpha * (reference - self.vel_command_filtered)
@@ -187,6 +177,21 @@ class WaypointCommand(ModalVelocityCommand):
         error, active = self.heading_hold_error()
         self._pose_sums["heading_n"] += active.float()
         self._pose_sums["heading_yaw"] += error.abs() * active.float()
+
+    def _reference(self, left: torch.Tensor) -> torch.Tensor:
+        """(num_envs, 3): the velocity (x, y in m/s, yaw rate in rad/s) that closes the way left (num_envs, 3); zero once
+        arrived, and over the stand/walk gate until then, however little is left."""
+        cfg, least = self.cfg, 2.0 * self._env.cfg.zero_cmd_eps
+        xy = left[:, :2] * cfg.speed_gain
+        xy = xy * (cfg.max_speed / xy.norm(dim=1).clamp(min=1e-6)).clamp(max=1.0).unsqueeze(1)
+        turn = (left[:, 2] * cfg.turn_gain).clamp(-cfg.max_turn_rate, cfg.max_turn_rate)
+        creep = torch.sqrt(xy.square().sum(dim=1) + turn.square()) < least
+        turn = torch.where(creep, torch.where(left[:, 2] < 0.0, -least, least), turn)
+        return torch.cat([xy, turn.unsqueeze(1)], dim=1) * (~self.arrived).float().unsqueeze(1)
+
+    def measured_velocity(self) -> torch.Tensor:
+        """(num_envs, 3): the reference velocity from the measured pose."""
+        return self._reference(self.observed)
 
     def _start_goals(self, pose: torch.Tensor):
         """Place the goals drawn since the last step, from the pelvis's pose now."""
@@ -238,14 +243,14 @@ class WaypointCommand(ModalVelocityCommand):
         self._seg_cmd = torch.where(new.unsqueeze(1), command, torch.maximum(most, command))
 
     def _add_sport_samples(self, vel: torch.Tensor):
-        """The tracking metrics' samples, only where the reference is steady: a walk with the goal past its waypoint, a
-        turn at the full rate."""
+        """The tracking metrics' samples, only on the way: walks with little turn and over 0.15 m left, and turns with over
+        0.4 rad left."""
         cfg = self.cfg
         cmd = self._cmd_samples.sum(dim=1) / self._count.clamp(min=1.0).unsqueeze(-1)
         valid = (self._count >= self._window) & (self._since_cmd >= self._settle_steps)
         valid &= (self._env_ids + self._env.common_step_counter) % cfg.sport_metric_stride == 0
-        walks = valid & (self.distance_left > self.cap + 0.1) & (self.true_left[:, 2].abs() < 0.2)
-        turns = valid & (self.true_left[:, 2].abs() > cfg.max_turn_rate / cfg.turn_gain + 0.2)
+        walks = valid & (self.distance_left > 0.15) & (self.true_left[:, 2].abs() < 0.2)
+        turns = valid & (self.true_left[:, 2].abs() > 0.4)
         both = walks | turns
         if not both.any():
             return
@@ -274,18 +279,23 @@ def waypoint_in_heading(env: ManagerBasedRLEnv, command_name: str) -> torch.Tens
 
 
 def waypoint_state(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
-    """Observation term for the critics: the true waypoint (x, y, turn left), the whole distance left up to 3 m, and
-    whether the robot has arrived. Shape (num_envs, 5)."""
+    """Observation term for the critics: the true waypoint (x, y, turn left) and whether the robot has arrived. Shape
+    (num_envs, 4)."""
     term = env.command_manager.get_term(command_name)
-    return torch.cat([term.true_left, term.distance_left.clamp(max=3.0).unsqueeze(1), term.arrived.float().unsqueeze(1)], dim=1)
+    return torch.cat([term.true_left, term.arrived.float().unsqueeze(1)], dim=1)
+
+
+def waypoint_velocity(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+    """Observation term for the arms: the velocity the waypoint asks for, from the measured pose
+    (WaypointCommand.measured_velocity). Shape (num_envs, 3)."""
+    return env.command_manager.get_term(command_name).measured_velocity()
 
 
 @configclass
 class WaypointCommandCfg(ModalVelocityCommandCfg):
     class_type: type = WaypointCommand
-    waypoint_cap: float = 0.1
-    waypoint_cap_min: float = 0.04
-    """m: the farthest waypoint shown, and the nearest such cap half the walks are drawn with (slower walks)."""
+    waypoint_cap: float = 1.0
+    """m: a waypoint farther away is shown this far, on the line to it."""
     hold_prob: float = 0.2
     small_prob: float = 0.5
     """Share of all commands that hold the pose; share of the others that are small goals (the rest are walks)."""
@@ -293,13 +303,15 @@ class WaypointCommandCfg(ModalVelocityCommandCfg):
     small_turn: float = math.pi  # rad, either way
     small_rest_range: tuple[float, float] = (2.5, 5.0)
     """s a small goal is kept after the time its way takes."""
-    walk_distance: tuple[float, float] = (0.1, 3.0)  # m
+    walk_distance: tuple[float, float] = (0.1, 1.0)  # m
+    walk_time_range: tuple[float, float] = (1.5, 9.0)  # s
     walk_x_prob: float = 0.45
     walk_y_prob: float = 0.25
     """Shares of the walks along x and along y, either sign, that keep the heading; the rest go anywhere, to any heading."""
-    speed_gain: float = 4.0
+    speed_gain: float = 2.0
     turn_gain: float = 2.0
-    """1/s: the reference velocity per m and per rad left: 0.4 m/s with the waypoint 0.1 m ahead."""
+    """1/s: the reference velocity per m and per rad left."""
+    max_speed: float = 0.5  # m/s
     max_turn_rate: float = 0.8  # rad/s
     arrive_pos: float = 0.015
     arrive_yaw: float = 0.04
@@ -310,3 +322,6 @@ class WaypointCommandCfg(ModalVelocityCommandCfg):
     pose_noise: tuple[float, float] = (0.005, 0.01)
     """s, and +- m and rad per step: the lag (drawn per episode) and the noise of the measured pose."""
     command_filter_tau: float = 0.25
+    # fewer samples than the velocity task's: walks of 1 m give few, and old ones would hide that the robot has learnt
+    sport_metric_samples: int = 2**16
+    sport_settle_s: float = 0.7
