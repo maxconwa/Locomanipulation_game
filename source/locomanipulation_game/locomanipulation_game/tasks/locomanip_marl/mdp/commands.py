@@ -160,6 +160,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.pose_target = torch.zeros(self.num_envs, 3, device=self.device)
         self.pose_start = torch.zeros(self.num_envs, 3, device=self.device)
         self._pose_fresh = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        self.pushed_s = zeros()  # s for which the pose target still comes along after a push (follow_push)
         self._pose_sums = {key: zeros() for key in ("stand_n", "stand_pos", "stand_yaw",
                                                      "walkstop_n", "walkstop_travel", "heading_n", "heading_yaw",
                                                      "short_n", "short_pos", "short_yaw")}
@@ -306,6 +307,7 @@ class ModalVelocityCommand(UniformVelocityCommand):
         self.mode[all_ids] = is_stand.long()
         self.after_walk[all_ids] = walked & is_stand
         self._pose_fresh[all_ids] = True
+        self.pushed_s[all_ids] = 0.0
         self._draw_short_moves(all_ids[~is_stand])
         n_stand = int(is_stand.sum())
         self.drawn["stand"] += n_stand
@@ -339,9 +341,17 @@ class ModalVelocityCommand(UniformVelocityCommand):
             self.vel_command_filtered += self._filter_alpha * (self.vel_command_b - self.vel_command_filtered)
         if self.cfg.pose_target:
             self._advance_pose_target()
+            if self.cfg.pose_target_follows_push:
+                self.pose_target[:] = torch.where((self.pushed_s > 0.0).unsqueeze(1), self.pelvis_pose(), self.pose_target)
+                self.pushed_s -= self._env.step_dt
             error, active = self.heading_hold_error()
             self._pose_sums["heading_n"] += active.float()
             self._pose_sums["heading_yaw"] += error.abs() * active.float()
+
+    def follow_push(self, ids: torch.Tensor, seconds: torch.Tensor):
+        """A push on ids: for these seconds the pose target comes along with the robot and then stays where that left it
+        (with pose_target_follows_push)."""
+        self.pushed_s[ids] = seconds
 
     def _advance_pose_target(self):
         """Start the fresh pose targets at the pelvis's pose; advance every target by one step of the low-passed
@@ -519,6 +529,9 @@ class ModalVelocityCommandCfg(UniformVelocityCommandCfg):
     """s: left out after a resample or reset."""
     pose_target: bool = True
     """The integrated horizontal pose target of stand commands (mdp.pose_target_exp / pose_target_linear)."""
+    pose_target_follows_push: bool = False
+    """A push (mdp.pelvis_pushes) moves the pose target to where the robot is once it has caught itself: the policies see no
+    place, so without this they are charged for one they can't return to. Not read by WaypointCommand, whose held places stay."""
     heading_hold_max_wz: float = 0.05
     heading_hold_min_speed: float = 0.1
     """rad/s, m/s: the heading hold applies on walks whose sampled command turns at most and moves at least these

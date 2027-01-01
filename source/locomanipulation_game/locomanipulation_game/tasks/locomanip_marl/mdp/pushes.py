@@ -14,6 +14,9 @@ if TYPE_CHECKING:
 __all__ = ["pelvis_pushes", "push_force"]
 
 
+CAUGHT_S = 2.0  # s after a push in which the robot catches itself (the command's follow_push)
+
+
 class pelvis_pushes(ManagerTermBase):
     """Interval event, every policy step (interval_range_s (0, 0), global time).
 
@@ -79,6 +82,8 @@ class pelvis_pushes(ManagerTermBase):
             self.time_left[ids] = torch.empty(k, device=dev).uniform_(*duration_range)
             self.pending[ids], self.hard[ids] = True, share >= hard_share
             self.started += k
+            legs = env.command_manager.get_term("base_velocity")
+            legs.follow_push(ids, self.time_left[ids] + CAUGHT_S)
         set_wrench(self._asset, self.force_w, self._none, self._body_ids, is_global=True)
 
     def state_dict(self) -> dict:

@@ -50,6 +50,7 @@ def test_pushes_grow_while_survived_and_spare_the_hoist():
     hung[:100] = 0.5
     env = SimpleNamespace(num_envs=n, device="cpu", step_dt=DT, support_share=lambda: hung,
                           scene={"robot": SimpleNamespace(find_bodies=lambda names: ([0], names))},
+                          command_manager=SimpleNamespace(get_term=lambda name: SimpleNamespace(follow_push=lambda ids, s: None)),
                           _arm_command=SimpleNamespace(goals_enabled=True),
                           termination_manager=SimpleNamespace(terminated=torch.zeros(n, dtype=torch.bool)))
     settings = {**PELVIS_PUSHES, "window": 300}
@@ -67,6 +68,32 @@ def test_pushes_grow_while_survived_and_spare_the_hoist():
     assert push.largest <= grown + 10.0 and push.share < 0.1
     force = torch.stack(forces)
     assert not (force[:, :100] > 0.0).any() and force.max() <= push.largest and 0.2 < (force > 0.0).sum() * DT / push.started < 0.3
+
+
+def test_a_push_moves_the_velocity_tasks_pose_target():
+    for follows in (False, True):
+        torch.manual_seed(2)
+        base = Base(False, 4)
+        vel, ids = base.vel, torch.arange(4)
+        vel.cfg.pose_target_follows_push = follows
+        vel.stand(ids)
+        vel._pose_fresh[:] = True
+        for k in range(600):
+            vel.time_left[:] = 99.0
+            if k == 100:
+                vel.follow_push(ids[:2], torch.full((2,), 2.25))
+            if 100 <= k < 200:
+                base.xyyaw[:2, 0] += 0.003  # pushed 0.3 m away, and turned
+                base.xyyaw[:2, 2] += 0.001
+            if k >= 400:
+                base.xyyaw[:, 1] += 0.0005  # much later: a drift, which still counts
+            vel.compute(DT)
+            if k == 399:
+                off, yaw, pays = vel.pose_target_error()
+                assert pays.all() and off[2:].max() < 1e-6
+                assert off[:2].max() < 1e-6 and yaw[:2].max() < 1e-6 if follows else off[:2].min() > 0.29
+        off, _, _ = vel.pose_target_error()
+        assert abs(off[3] - 0.1) < 1e-3 and (not follows or abs(off[0] - 0.1) < 1e-3)
 
 
 if __name__ == "__main__":

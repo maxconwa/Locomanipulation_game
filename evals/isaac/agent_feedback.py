@@ -91,8 +91,12 @@ class Rollout:
         monitor.log = kept
 
     def limits(self) -> dict:
-        """Per cause the share of robots past a limit, and the joints, by how many robots."""
-        out = {}
+        """Per cause the share of robots past a limit, and the joints, by how many robots; the share past any limit by a leg
+        joint, and by another (the arms and the torso)."""
+        from locomanipulation_game.tasks.locomanip_marl.golem_safety import LEG_JOINT_PREFIXES
+        legs = torch.tensor([name.startswith(LEG_JOINT_PREFIXES) for name in self.joint_names], device=self.ids.device)
+        past = torch.stack(list(self.past_limits.values())).any(dim=0)
+        out = {"legs_pct": _share(past[:, legs].any(dim=1)), "arms_pct": _share(past[:, ~legs].any(dim=1))}
         for c, past in self.past_limits.items():
             robots = past.sum(dim=0).tolist()
             out[c] = {"robots_pct": _share(past.any(dim=1)),

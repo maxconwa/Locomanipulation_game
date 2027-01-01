@@ -76,6 +76,9 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
         out["limits"] = share(round(a["estop_pct"] * n / 100), n)
         past = a.get("past_limits") or {}
         if past:
+            if "legs_pct" in past:
+                out["leg_limits"] = share(round(past["legs_pct"] * n / 100), n)
+                out["arm_limits"] = share(round(past["arms_pct"] * n / 100), n)
             out["which"] = plain(" / ".join(f"{past[c]['robots_pct']:g}" for c in LIMITS))
             hits = {}
             for c in LIMITS:
@@ -170,7 +173,8 @@ ROWS = [
     ("**Standing, new hand goals**", None, 0),
     ("fell", "robots that fell in 40 s", -1), ("steps", "hand goals with a step nobody ordered", -1),
     ("moved", "base moved per goal, cm", 0), ("turned", "turned over all goals, deg", 0),
-    ("limits", "robots past a GOLEM limit", -1), ("which", "... by position / velocity / torque, %", 0),
+    ("leg_limits", "robots past a GOLEM limit, by a leg joint", -1), ("arm_limits", "... by an arm joint or the torso", 0),
+    ("limits", "... by any joint", 0), ("which", "... by position / velocity / torque, %", 0),
     ("joints", "... mostly at", 0), ("stalls", "fell with stalls, for information", 0),
     ("**Hand error, mm**", None, 0),
     ("hand_arm_work", "standing (arm work)", 0), ("hand_stand", "standing (after small steps)", -1),
@@ -190,7 +194,7 @@ ROWS = [
     ("normal_falls", "falls walking with hand goals (normal test), goals", 0),
     ("**Pushes of 0.25 s and the hoist**", None, 0),
     *((f"{key}_{mode}_{f}", f"{text} {f} N, {mode}", better) for mode in ("standing", "walking") for f in (60, 140)
-      for key, text, better in (("push", "stay up at", 1), ("away", "end away from their place, cm, after", 0))),
+      for key, text, better in (("push", "stay up at" if f < 100 else "(counts, doesn't decide alone) stay up at", 1), ("away", "end away from their place, cm, after", 0))),
     ("hoist", "falls at the hoist start", -1),
 ]
 
