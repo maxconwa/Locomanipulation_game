@@ -126,7 +126,8 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
     d = kept(load(at / "slow" / "slow_walks.json"))
     if d:
         rows = d["hands"].get("rest") or {}
-        out["slow"] = plain("; ".join(f"{k}: {v['steps_pct']:.0f} %, {v['speed']}" for k, v in rows.items()) or None)
+        out["slow_steps"] = plain(" / ".join(f"{v['steps_pct']:.0f}" for v in rows.values()) or None)
+        out["slow_speeds"] = plain(" / ".join("-" if v["speed"] is None else f"{v['speed']:.2f}" for v in rows.values()) or None)
 
     # -- pushes
     for mode in ("standing", "walking"):
@@ -163,6 +164,7 @@ def ordered() -> np.ndarray:
     return np.array([o[1] for o in order_list()])
 
 
+SLOW = "forward 0.05 / 0.07 / 0.10 / 0.15, sideways 0.10 m/s, turning 0.10 / 0.20 rad/s"
 # (key, name, which way is better: -1 less, 1 more, 0 never marked)
 ROWS = [
     ("**Standing, new hand goals**", None, 0),
@@ -183,7 +185,8 @@ ROWS = [
     ("speed_forward", "forward, ordered 0.20 / 0.30 / 0.50 m/s", 0), ("speed_back", "back, the same", 0),
     ("speed_sideways", "sideways, the same", 0), ("speed_turning", "turning, ordered 0.30 / 0.60 rad/s", 0),
     ("speed_error", "off the ordered speed, %", -1), ("walk_falls", "robots that fell", -1),
-    ("slow", "slow orders: take a step, speed", 0), ("velocity", "velocity error walking (normal test), m/s", 0),
+    ("slow_steps", f"slow orders ({SLOW}): take a step, %", 0), ("slow_speeds", "... speed reached", 0),
+    ("velocity", "velocity error walking (normal test), m/s", 0),
     ("normal_falls", "falls walking with hand goals (normal test), goals", 0),
     ("**Pushes of 0.25 s and the hoist**", None, 0),
     *((f"{key}_{mode}_{f}", f"{text} {f} N, {mode}", better) for mode in ("standing", "walking") for f in (60, 140)
