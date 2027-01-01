@@ -738,6 +738,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
             "action_accel_started": self._accel_started_at is not None,
             "arm_targets": self._arm_command.state_dict(),
         }
+        if self.cfg.pelvis_pushes:
+            env_state["pelvis_push"] = self.event_manager.get_term_cfg("pelvis_push").func.state_dict()
         directory = os.path.join(self.cfg.log_dir, "curriculum")
         os.makedirs(directory, exist_ok=True)
         for name in (f"state_{self.common_step_counter}.pt", "state_latest.pt"):
@@ -748,6 +750,8 @@ class LocoManipMarlEnv(DirectMARLEnv):
         self.command_manager.get_term("base_velocity").load_state_dict(state["base_velocity"])
         self._arm_command.goals_enabled |= state["arm_goals_enabled"]
         self._arm_command.load_state_dict(state.get("arm_targets") or {})
+        if self.cfg.pelvis_pushes:
+            self.event_manager.get_term_cfg("pelvis_push").func.load_state_dict(state.get("pelvis_push") or {})
         if state.get("action_accel_started"):  # a resumed run restarts its step count: the full weight at once
             self._accel_started_at = -max(self.cfg.action_accel_ramp_steps, 0)
         print(

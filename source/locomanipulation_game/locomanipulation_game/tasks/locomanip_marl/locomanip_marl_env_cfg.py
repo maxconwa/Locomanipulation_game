@@ -640,6 +640,11 @@ class MarlRewardsCfg:
     arms: ArmsRewardsCfg = ArmsRewardsCfg()
 
 
+# pelvis_pushes: as long as the push test's (0.25 s), up to a little over the 140 N it ends at
+PELVIS_PUSHES = {"rate_per_min": 2.0, "duration_range": (0.15, 0.35), "share_range": (0.3, 1.0), "force_range": (40.0, 160.0),
+                 "force_step": 10.0, "window": 600, "survive_share": 0.95, "hard_share": 0.7, "judge_s": 3.0}
+
+
 @configclass
 class MarlEventCfg:
     # friction and torso mass, drawn once per env at startup (PhysX writes them through the CPU: too slow per reset)
@@ -651,6 +656,7 @@ class MarlEventCfg:
         "num_buckets": 64,
         "make_consistent": True,  # dynamic <= static
     })
+    pelvis_push: EventTerm | None = None  # sync_derived sets it from the env cfg's pelvis_pushes
     one_friction: EventTerm | None = None  # after physics_material: sync_derived sets it from the env cfg's one_friction
     add_torso_mass = EventTerm(func=mdp.randomize_rigid_body_mass, mode="startup", params={
         "asset_cfg": SceneEntityCfg("robot", body_names="torso_link"), "mass_distribution_params": (-2.0, 4.0),
@@ -740,6 +746,7 @@ class MarlTerminationsCfg:
 class MarlCurriculumCfg:
     # only logs: the kernel stages move in the velocity command
     velocity_kernels = CurrTerm(func=mdp.velocity_kernels, params={"command_name": "base_velocity"})
+    push_force: CurrTerm | None = None  # with pelvis_pushes
 
 
 def without_implicit_fast_joints(actuators: dict, group: str = "arms") -> dict:
@@ -945,6 +952,8 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
     action_delay_redraw_s: tuple[float, float] | None = None
     """s: each env's action delay is drawn anew within an episode too, after a time drawn uniformly from this range
     (e.g. (5.0, 25.0)) each time; None: only at each reset."""
+    pelvis_pushes: bool = False
+    """Pushes at the pelvis while training (mdp.pelvis_pushes: PELVIS_PUSHES), harder as the robots learn to stay up."""
     controller_stall_per_min: float = 0.0
     """Stalls of the controller's computer per robot and minute, once the warm start has ended (0: none). Through a stall of
     controller_stall_s a new joint target reaches the motors only every controller_stall_gap_s, both drawn per stall; the
@@ -1006,6 +1015,9 @@ class LocoManipMarlEnvCfg(DirectMARLEnvCfg):
         robot = self.scene.robot
         robot.spawn.colliders, robot.spawn.feet = self.colliders, self.feet
         self.events.one_friction = EventTerm(func=one_friction, mode="startup") if self.one_friction else None
+        self.events.pelvis_push = EventTerm(func=mdp.pelvis_pushes, mode="interval", interval_range_s=(0.0, 0.0),
+                                            is_global_time=True, params=dict(PELVIS_PUSHES)) if self.pelvis_pushes else None
+        self.curriculum.push_force = CurrTerm(func=mdp.push_force) if self.pelvis_pushes else None
         if self.one_joint_speed and not self.joint_vel_from_motion:
             raise ValueError("one_joint_speed is the encoders' speed: it needs joint_vel_from_motion")
         if self.hip_roll_drive.enabled:

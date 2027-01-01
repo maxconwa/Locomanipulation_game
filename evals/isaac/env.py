@@ -225,6 +225,8 @@ def configure_eval_env(
                 setattr(env_cfg.events, term, None)
     if hasattr(env_cfg, "controller_stall_per_min"):
         env_cfg.controller_stall_per_min = 0.0
+    if getattr(env_cfg, "pelvis_pushes", False):  # the tests push themselves
+        env_cfg.pelvis_pushes, env_cfg.events.pelvis_push, env_cfg.curriculum.push_force = False, None, None
     velocity = getattr(getattr(env_cfg, "commands", None), "base_velocity", None)
     for share in ("stop_after_walk_prob", "short_move_prob"):  # the tests draw walks and stands themselves
         if hasattr(velocity, share):

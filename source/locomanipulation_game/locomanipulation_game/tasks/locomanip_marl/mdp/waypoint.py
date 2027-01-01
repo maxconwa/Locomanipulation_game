@@ -76,6 +76,8 @@ class WaypointCommand(ModalVelocityCommand):
         self.observed = zeros(3)
         self.true_left = zeros(3)
         self.distance_left = zeros()
+        self.free = zeros().bool()  # holds without a place, and drives (the way left is driven ahead, not measured)
+        self.drive = zeros(3)  # the way left of a drive; zero on a free hold
         self._yaw = zeros()  # unwrapped
         low, high = (int(round(s / env.step_dt)) for s in cfg.pose_lag_s)
         self._lag_range = (low, high)
@@ -127,6 +129,7 @@ class WaypointCommand(ModalVelocityCommand):
             small, 1.0 + turn.abs() / (0.75 * cfg.max_turn_rate) + self._uniform(n, *cfg.small_rest_range),
             torch.where(walk, self._uniform(n, *cfg.walk_time_range), self.time_left[ids]))
 
+        self._draw_free(ids, hold, walk)
         self.is_standing_env[ids] = hold
         self.mode[ids] = torch.where(hold, 1, torch.where(small, 2, 0))
         self.after_walk[ids] &= hold
@@ -135,9 +138,43 @@ class WaypointCommand(ModalVelocityCommand):
         for key, mask in (("walk", walk), ("stand", hold), ("short", small)):
             self.drawn[key] += int(mask.sum())
 
+    def _draw_free(self, ids: torch.Tensor, hold: torch.Tensor, walk: torch.Tensor):
+        """Of the commands just drawn for ids: the holds without a place, the long holds, the drives."""
+        cfg, n = self.cfg, len(ids)
+        self.free[ids], self.drive[ids] = False, 0.0
+        if cfg.free_hold_share > 0.0:
+            self.free[ids] = hold & (torch.rand(n, device=self.device) < cfg.free_hold_share)
+        if cfg.long_hold_share > 0.0:
+            long = hold & (torch.rand(n, device=self.device) < cfg.long_hold_share)
+            self.time_left[ids] = torch.where(long, self._uniform(n, *cfg.long_hold_range), self.time_left[ids])
+        if cfg.drive_share > 0.0:
+            drive = walk & (torch.rand(n, device=self.device) < cfg.drive_share)
+            speed = self._uniform(n, *cfg.drive_speed) / cfg.speed_gain
+            bearing = torch.atan2(self.goal_offset[ids, 1], self.goal_offset[ids, 0])
+            turn = self._uniform(n, *cfg.drive_turn) * torch.sign(torch.rand(n, device=self.device) - 0.5) / cfg.turn_gain
+            kind = torch.rand(n, device=self.device)  # half only go, a quarter only turn, a quarter both
+            speed = torch.where((kind >= 0.5) & (kind < 0.75), 0.0, speed)
+            turn = torch.where(kind < 0.5, 0.0, turn)
+            way = torch.stack([speed * torch.cos(bearing), speed * torch.sin(bearing), turn], dim=1)
+            self.drive[ids] = way * drive.unsqueeze(1)
+            self.free[ids] |= drive
+            self.keeps_heading[ids] &= ~drive  # its heading is held by the turn rate alone
+            self.time_left[ids] = torch.where(drive, self._uniform(n, *cfg.drive_time_range), self.time_left[ids])
+
+    def _end_drives(self):
+        """A drive ends in a free hold of small_rest_range s: the way left drops to zero."""
+        done = self.free & (self.drive != 0.0).any(dim=1) & (self.time_left <= self._env.step_dt)
+        if done.any():
+            ids = done.nonzero(as_tuple=True)[0]
+            self._judge_pose_targets(ids)
+            self.stand(ids)
+            self.free[ids] = True
+            self.time_left[ids] = self._uniform(len(ids), *self.cfg.small_rest_range)
+
     def stand(self, env_ids: torch.Tensor):
         """Hold the pose of the next step for env_ids until their next resample."""
         super().stand(env_ids)
+        self.free[env_ids], self.drive[env_ids] = False, 0.0
         self.goal_offset[env_ids] = 0.0
         self.keeps_heading[env_ids] = False
         self.arrived[env_ids] = True
@@ -158,16 +195,22 @@ class WaypointCommand(ModalVelocityCommand):
 
     def _update_command(self):
         cfg, pose = self.cfg, self.pelvis_pose()
+        if cfg.drive_share > 0.0:
+            self._end_drives()
         self._yaw += wrap_to_pi(pose[:, 2] - self._yaw)
         pose[:, 2] = self._yaw
         self._start_goals(pose)
+        if self.free.any():
+            self._lead_free(pose)
         self._move_pose_target()
-        measured = self._measure(pose)
+        measured = torch.where(self.free.unsqueeze(1), pose, self._measure(pose))
 
         self.observed, dist = remaining(self.goal, measured, cfg.waypoint_cap)
         turn = self.observed[:, 2].abs()
         self.arrived = torch.where(self.arrived, (dist < cfg.restart_pos) & (turn < cfg.restart_yaw),
                                    (dist < cfg.arrive_pos) & (turn < cfg.arrive_yaw))
+        if self.free.any():  # a free hold stands, a drive goes, however short its way left
+            self.arrived = torch.where(self.free, (self.drive == 0.0).all(dim=1), self.arrived)
 
         self.true_left, self.distance_left = remaining(self.goal, pose, cfg.waypoint_cap)
         reference = self._reference(self.true_left)
@@ -178,6 +221,15 @@ class WaypointCommand(ModalVelocityCommand):
         error, active = self.heading_hold_error()
         self._pose_sums["heading_n"] += active.float()
         self._pose_sums["heading_yaw"] += error.abs() * active.float()
+
+    def _lead_free(self, pose: torch.Tensor):
+        """The goals of the free commands, drive ahead of the pelvis. The pose target comes along with the robot: the policy
+        could not see how far it is from a place of its own."""
+        c, s = torch.cos(pose[:, 2]), torch.sin(pose[:, 2])
+        d = self.drive
+        ahead = pose + torch.stack([c * d[:, 0] - s * d[:, 1], s * d[:, 0] + c * d[:, 1], d[:, 2]], dim=1)
+        self.goal[:] = torch.where(self.free.unsqueeze(1), ahead, self.goal)
+        self.pose_target[:] = torch.where(self.free.unsqueeze(1), pose, self.pose_target)
 
     def _low_passed(self, slow: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
         """slow one step closer to reference (command_filter_tau), and never over it in speed or turn rate."""
@@ -191,6 +243,8 @@ class WaypointCommand(ModalVelocityCommand):
         """Move the pose target (world x, y, unwrapped yaw) one step along its way to the goal."""
         left, _ = remaining(self.goal, self.pose_target, self.cfg.waypoint_cap)
         self._target_vel[:] = self._low_passed(self._target_vel, self._closing_velocity(left))
+        if self.free.any():
+            self._target_vel[self.free] = 0.0
         v, yaw = self._target_vel, self.pose_target[:, 2]
         cos, sin = torch.cos(yaw), torch.sin(yaw)
         step = torch.stack([cos * v[:, 0] - sin * v[:, 1], sin * v[:, 0] + cos * v[:, 1], v[:, 2]], dim=1)
@@ -218,7 +272,8 @@ class WaypointCommand(ModalVelocityCommand):
         turn = turn.squeeze(1)
         creep = torch.sqrt(xy.square().sum(dim=1) + turn.square()) < least
         turn = torch.where(creep, torch.where(left[:, 2] < 0.0, -least, least), turn)
-        return torch.cat([xy, turn.unsqueeze(1)], dim=1) * (~self.arrived).float().unsqueeze(1)
+        reference = torch.cat([xy, turn.unsqueeze(1)], dim=1) * (~self.arrived).float().unsqueeze(1)
+        return torch.where(self.free.unsqueeze(1), self._closing_velocity(left), reference) if self.free.any() else reference
 
     def measured_velocity(self) -> torch.Tensor:
         """(num_envs, 3): the reference velocity from the measured pose."""
@@ -328,6 +383,18 @@ def waypoint_velocity(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor
 @configclass
 class WaypointCommandCfg(ModalVelocityCommandCfg):
     class_type: type = WaypointCommand
+    free_hold_share: float = 0.0
+    """Share of the holds without a place: the way left is exactly zero and the pose target comes along with the robot, so
+    nothing pulls it back (GOLEM's order to stand)."""
+    long_hold_share: float = 0.0
+    long_hold_range: tuple[float, float] = (20.0, 40.0)
+    """Share of the holds that last this long (s)."""
+    drive_share: float = 0.0
+    drive_speed: tuple[float, float] = (0.05, 0.5)
+    drive_turn: tuple[float, float] = (0.1, 0.8)
+    drive_time_range: tuple[float, float] = (2.0, 6.0)
+    """Share of the walks that are drives: the way left stays what closes at a speed (m/s) and turn rate (rad/s) drawn from
+    these, for these s, then a free hold (GOLEM's way to give a velocity)."""
     waypoint_cap: float = 1.0
     """m: a waypoint farther away is shown this far, on the line to it."""
     hold_prob: float = 0.2
