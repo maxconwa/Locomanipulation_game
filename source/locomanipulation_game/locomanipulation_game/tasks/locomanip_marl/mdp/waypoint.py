@@ -57,8 +57,10 @@ class WaypointCommand(ModalVelocityCommand):
     **Reference velocity** (`command`): speed_gain x the true way left, up to max_speed, and turn_gain x the turn left, up
     to max_turn_rate; low-passed (command_filter_tau) while it grows, never while it shrinks.
 
-    The pose target of mdp.pose_target_exp / pose_target_linear is the goal, at every step; the heading hold applies on
-    walks that keep the heading.
+    The pose target of mdp.pose_target_exp / pose_target_linear is, at every step, where a robot at the reference velocity
+    would be by now: it leaves with the command and ends at the goal. Paid for the goal itself, a robot earns more the
+    sooner it is there, and learns to turn faster than max_turn_rate. The heading hold applies on walks that keep the
+    heading.
     """
 
     cfg: WaypointCommandCfg
@@ -67,6 +69,8 @@ class WaypointCommand(ModalVelocityCommand):
         super().__init__(cfg, env)
         zeros = lambda *shape: torch.zeros(self.num_envs, *shape, device=self.device)  # noqa: E731
         self.goal_offset = zeros(3)  # the goal from the pose at the command's first step: x, y (its heading frame), yaw
+        self.goal = zeros(3)  # the same in the world: x, y, unwrapped yaw
+        self._target_vel = zeros(3)  # the pose target's velocity, in its own heading frame
         self.keeps_heading = zeros().bool()
         self.arrived = zeros().bool() | True
         self.observed = zeros(3)
@@ -157,34 +161,61 @@ class WaypointCommand(ModalVelocityCommand):
         self._yaw += wrap_to_pi(pose[:, 2] - self._yaw)
         pose[:, 2] = self._yaw
         self._start_goals(pose)
+        self._move_pose_target()
         measured = self._measure(pose)
 
-        self.observed, dist = remaining(self.pose_target, measured, cfg.waypoint_cap)
+        self.observed, dist = remaining(self.goal, measured, cfg.waypoint_cap)
         turn = self.observed[:, 2].abs()
         self.arrived = torch.where(self.arrived, (dist < cfg.restart_pos) & (turn < cfg.restart_yaw),
                                    (dist < cfg.arrive_pos) & (turn < cfg.arrive_yaw))
 
-        self.true_left, self.distance_left = remaining(self.pose_target, pose, cfg.waypoint_cap)
+        self.true_left, self.distance_left = remaining(self.goal, pose, cfg.waypoint_cap)
         reference = self._reference(self.true_left)
         self.vel_command_b[:] = reference
 
-        slow = self.vel_command_filtered + self._filter_alpha * (reference - self.vel_command_filtered)
-        speed, most = slow[:, :2].norm(dim=1), reference[:, :2].norm(dim=1)
-        slow[:, :2] *= (most / speed.clamp(min=1e-6)).clamp(max=1.0).unsqueeze(1)
-        slow[:, 2] = torch.minimum(torch.maximum(slow[:, 2], -reference[:, 2].abs()), reference[:, 2].abs())
-        self.vel_command_filtered[:] = slow
+        self.vel_command_filtered[:] = self._low_passed(self.vel_command_filtered, reference)
 
         error, active = self.heading_hold_error()
         self._pose_sums["heading_n"] += active.float()
         self._pose_sums["heading_yaw"] += error.abs() * active.float()
 
-    def _reference(self, left: torch.Tensor) -> torch.Tensor:
-        """(num_envs, 3): the velocity (x, y in m/s, yaw rate in rad/s) that closes the way left (num_envs, 3); zero once
-        arrived, and over the stand/walk gate until then, however little is left."""
-        cfg, least = self.cfg, 2.0 * self._env.cfg.zero_cmd_eps
+    def _low_passed(self, slow: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
+        """slow one step closer to reference (command_filter_tau), and never over it in speed or turn rate."""
+        slow = slow + self._filter_alpha * (reference - slow)
+        speed, most = slow[:, :2].norm(dim=1), reference[:, :2].norm(dim=1)
+        slow[:, :2] *= (most / speed.clamp(min=1e-6)).clamp(max=1.0).unsqueeze(1)
+        slow[:, 2] = torch.minimum(torch.maximum(slow[:, 2], -reference[:, 2].abs()), reference[:, 2].abs())
+        return slow
+
+    def _move_pose_target(self):
+        """Move the pose target (world x, y, unwrapped yaw) one step along its way to the goal."""
+        left, _ = remaining(self.goal, self.pose_target, self.cfg.waypoint_cap)
+        self._target_vel[:] = self._low_passed(self._target_vel, self._closing_velocity(left))
+        v, yaw = self._target_vel, self.pose_target[:, 2]
+        cos, sin = torch.cos(yaw), torch.sin(yaw)
+        step = torch.stack([cos * v[:, 0] - sin * v[:, 1], sin * v[:, 0] + cos * v[:, 1], v[:, 2]], dim=1)
+        self.pose_target[:] = self.pose_target + step * self._env.step_dt
+
+    def _closing_velocity(self, left: torch.Tensor) -> torch.Tensor:
+        """(num_envs, 3): speed_gain and turn_gain x the way left (num_envs, 3), up to max_speed and max_turn_rate."""
+        cfg = self.cfg
         xy = left[:, :2] * cfg.speed_gain
         xy = xy * (cfg.max_speed / xy.norm(dim=1).clamp(min=1e-6)).clamp(max=1.0).unsqueeze(1)
         turn = (left[:, 2] * cfg.turn_gain).clamp(-cfg.max_turn_rate, cfg.max_turn_rate)
+        return torch.cat([xy, turn.unsqueeze(1)], dim=1)
+
+    def pelvis_pose_unwrapped(self) -> torch.Tensor:
+        """(num_envs, 3): the pelvis's x, y and yaw in the world, the yaw unwrapped up to the last command update."""
+        pose = self.pelvis_pose()
+        pose[:, 2] = self._yaw + wrap_to_pi(pose[:, 2] - self._yaw)
+        return pose
+
+    def _reference(self, left: torch.Tensor) -> torch.Tensor:
+        """(num_envs, 3): the velocity (x, y in m/s, yaw rate in rad/s) that closes the way left (num_envs, 3); zero once
+        arrived, and over the stand/walk gate until then, however little is left."""
+        least = 2.0 * self._env.cfg.zero_cmd_eps
+        xy, turn = self._closing_velocity(left).split((2, 1), dim=1)
+        turn = turn.squeeze(1)
         creep = torch.sqrt(xy.square().sum(dim=1) + turn.square()) < least
         turn = torch.where(creep, torch.where(left[:, 2] < 0.0, -least, least), turn)
         return torch.cat([xy, turn.unsqueeze(1)], dim=1) * (~self.arrived).float().unsqueeze(1)
@@ -200,8 +231,10 @@ class WaypointCommand(ModalVelocityCommand):
             return
         at, offset = pose[fresh], self.goal_offset[fresh]
         cos, sin = torch.cos(at[:, 2]), torch.sin(at[:, 2])
-        self.pose_target[fresh] = at + torch.stack(
+        self.goal[fresh] = at + torch.stack(
             [cos * offset[:, 0] - sin * offset[:, 1], sin * offset[:, 0] + cos * offset[:, 1], offset[:, 2]], dim=1)
+        self.pose_target[fresh] = at
+        self._target_vel[fresh] = self.vel_command_filtered[fresh]
         self.pose_start[fresh] = at
         self._pose_fresh[:] = False
 
@@ -279,10 +312,11 @@ def waypoint_in_heading(env: ManagerBasedRLEnv, command_name: str) -> torch.Tens
 
 
 def waypoint_state(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
-    """Observation term for the critics: the true waypoint (x, y, turn left) and whether the robot has arrived. Shape
-    (num_envs, 4)."""
+    """Observation term for the critics: the true waypoint (x, y, turn left), whether the robot has arrived, and the pose
+    target in the pelvis's heading frame (x, y, turn). Shape (num_envs, 7)."""
     term = env.command_manager.get_term(command_name)
-    return torch.cat([term.true_left, term.arrived.float().unsqueeze(1)], dim=1)
+    target, _ = remaining(term.pose_target, term.pelvis_pose_unwrapped(), term.cfg.waypoint_cap)
+    return torch.cat([term.true_left, term.arrived.float().unsqueeze(1), target], dim=1)
 
 
 def waypoint_velocity(env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
