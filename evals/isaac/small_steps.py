@@ -104,7 +104,7 @@ def tables(rows: dict[str, np.ndarray], which: np.ndarray, tol_deg: float) -> di
 def markdown(report: dict) -> str:
     pair = lambda v: "-" if v is None else f"{v[0]:g} / {v[1]:g}"  # noqa: E731
     lines = [f"# Single goals: {report['policy']}", "",
-             f"Checkpoint `{report['checkpoint']}`, {report['task']}, PhysX, seed {report['seed']}. Goals are given as "
+             f"Checkpoint `{report['checkpoint']}`, {report['task']}, PhysX, seed {report['seed']}. The arms' learned correction x {report.get('arms_correction')}. Goals are given as "
              f"{report['ordered_as']}. Arrives: done within {100 * report['tol'][0]:g} cm and {report['tol'][1]:g} deg, "
              f"and three quarters of the way, not fallen (in brackets: within GOLEM's {100 * GOLEM_TOL[0]:g} cm and {GOLEM_TOL[1]:.1f} deg). Pairs are median / 95th "
              "percentile over the robots that did not fall.", ""]

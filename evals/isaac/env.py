@@ -200,6 +200,14 @@ def new_goals(base, arm, ids):
     return {agent: base._obs_buf[agent] for agent in base.cfg.possible_agents}
 
 
+def settings_asked(base, overrides: list[str]) -> dict:
+    """For a report's head: the overrides of the command line, and the gain the arms' learned correction runs at (1: as
+    trained; 0: off, the base controller alone, as GOLEM runs its policy)."""
+    terms = base.action_manager.active_terms
+    gain = base.action_manager.get_term("arm_pos").cfg.residual_gain if "arm_pos" in terms else None
+    return {"overrides": list(overrides), "arms_correction": gain}
+
+
 def configure_eval_env(
     env_cfg,
     *,

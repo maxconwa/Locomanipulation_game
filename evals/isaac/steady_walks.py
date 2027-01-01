@@ -100,7 +100,8 @@ def table(rows: dict[str, np.ndarray], slow: bool = False) -> dict:
 
 
 def markdown(report: dict) -> str:
-    lines = [f"# Held velocities: {report['policy']}", "", f"{report['task']}, PhysX, seed {report['seed']}. {report['orders']}"]
+    lines = [f"# Held velocities: {report['policy']}", "", f"{report['task']}, PhysX, seed {report['seed']}. "
+             f"The arms' learned correction x {report.get('arms_correction')}. {report['orders']}"]
     for hands, rows in report["hands"].items():
         lines += ["", f"## Hands {'at rest' if hands == 'rest' else 'holding goals'}", "", "| order | robots | take a step % | speed, median (5 - 95 %) "
                   "| across the order m/s | turn besides rad/s | falls | hands mm, median / 95 % |", "|---" + "|---:" * 7 + "|"]

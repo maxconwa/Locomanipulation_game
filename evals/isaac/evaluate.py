@@ -515,6 +515,7 @@ def main() -> None:
                 "arms_checkpoint": arms_ckpt,
                 "reward_share": args_cli.reward_share,
                 "suites": applicable,
+                **E.settings_asked(base, hydra_args),
             }
         }
         orders = orders_for(base.command_manager.get_term("base_velocity"))

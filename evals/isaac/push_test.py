@@ -332,6 +332,7 @@ def main() -> None:
                 "with_dr": args_cli.with_dr,
                 "legs_checkpoint": legs_ckpt,
                 "arms_checkpoint": arms_ckpt,
+                **E.settings_asked(base, hydra_args),
             },
             "push_test": push_res,
         }
