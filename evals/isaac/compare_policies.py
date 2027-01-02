@@ -249,7 +249,9 @@ def table(columns: list[tuple[str, dict]], marks: list[tuple[str, dict]]) -> str
             lines.append(f"| {key} |" + " |" * len(names))
             continue
         cells, best = [c.get(key) for _, c in columns], [c.get(key) for _, c in marks]
-        if not any(cells + best):
+        if not any(cells + best):  # nobody has it yet: no row, but no policy passes without it
+            for part_found in found.values() if better and "coasts" not in key else ():
+                part_found[None].append((key, f"{part}: {name}"))
             continue
         mark = best_mark(best, better)
         texts = []
@@ -271,7 +273,8 @@ def table(columns: list[tuple[str, dict]], marks: list[tuple[str, dict]]) -> str
                   else "passes" if gains else "does not pass: clearly better in nothing that counts as a gain")
         lines.append(f"- **{title}: {result}.** Worse: {'; '.join(stops + hard) or 'nothing'}. Better: "
                      f"{'; '.join(name for _, name in said['better']) or 'nothing'}."
-                     + (f" No result or no mark: {'; '.join(name for _, name in said[None])}." if said[None] else ""))
+                     + (f" Without a result or a mark: {len(said[None])} rows, in {'; '.join(dict.fromkeys(name.split(':')[0] for _, name in said[None]))}."
+                        if said[None] else ""))
     walking = ["{}: {}".format(title, ", ".join(f"{c[key][0]} ({text})" for key, text in WALKING_HANDS if c.get(key)))
                for title, c in columns + marks if any(c.get(key) for key, _ in WALKING_HANDS)]
     if walking:
