@@ -320,6 +320,7 @@ def main() -> None:
             "meta": {
                 "task": task,
                 "engine": args_cli.engine,
+                "arms_start_radps2": E.arms_start(base),
                 "seed": args_cli.seed,
                 "num_envs": args_cli.num_envs,
                 "golem_margin": args_cli.golem_margin,
