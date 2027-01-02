@@ -427,7 +427,8 @@ def main() -> None:
         rc = subprocess.call(cmd, cwd=ROOT)
         if rc != 0:
             raise SystemExit(f"[eval] push test failed with exit code {rc}")
-        push_result = json.loads((push_dir / "push_test.json").read_text()).get("push_test")
+        push_report = json.loads((push_dir / "push_test.json").read_text())
+        push_result = push_report.get("push_test")
         timings_s["push"] = round(time.perf_counter() - t0, 2)
 
     if not in_proc:
@@ -439,6 +440,7 @@ def main() -> None:
                 "meta": {
                     "task": E.coupled_task(main_ckpt) if (LEGS and ARMS) else (_recorded_task(main_ckpt) or "?"),
                     "engine": args_cli.engine,
+                    "arms_start_radps2": push_report["meta"]["arms_start_radps2"],
                     "seed": args_cli.seed,
                     "legs_checkpoint": legs_ckpt,
                     "arms_checkpoint": arms_ckpt,
@@ -513,6 +515,7 @@ def main() -> None:
             "meta": {
                 "task": task,
                 "engine": args_cli.engine,
+                "arms_start_radps2": E.arms_start(base),
                 "seed": args_cli.seed,
                 "num_envs": args_cli.num_envs,
                 "golem_margin": args_cli.golem_margin,

@@ -168,6 +168,32 @@ class BoundedJointPositionActionCfg(JointPositionActionCfg):
     """If True, hold alpha=1.0 (unfiltered) through warm-start then ramp to target_lowpass_hz with action_accel_scale."""
 
 
+GENTLE_PAST = 0.02
+"""rad a joint may run past its posture before it brakes harder than trajectory_gentle_acc: GOLEM's GENTLE_PAST (golem_control
+ik/arm_pipeline.py)."""
+
+
+def gentle_step(ik_q, traj_v, posture, dt: float, max_vel: float, max_acc: float, gentle_acc: float, past: float):
+    """One step of the trajectory of (N, joints) ik_q (rad) at traj_v (rad/s) toward posture: (ik_q, traj_v) after it. All joints
+    move together along the straight line, the fastest at max_vel (rad/s), with gentle_acc (rad/s^2) for starts and planned stops,
+    and up to max_acc for a joint that would otherwise run more than past rad over its target: a new goal behind it or right ahead.
+
+    GOLEM's rule (golem_control ik/arm_pipeline.py, ArmPipeline._synchronized_step); evals/deploy/test_golem_arm_path.py holds it
+    to GOLEM's own function."""
+    delta = posture - ik_q
+    dist = delta.abs().amax(dim=1, keepdim=True).clamp(min=1e-9)
+    gentle = min(gentle_acc, max_acc)
+    room = (delta * torch.sign(traj_v)).clamp(min=0.0) + past
+    need = (traj_v.square() / (2.0 * room)).amax(dim=1, keepdim=True)
+    acc = need.clamp(min=gentle, max=max_acc)
+    # the most from which a stop at the target fits, with the way this step still goes at it: GOLEM's
+    # gentle * (sqrt(dt^2 + 2 dist / gentle) - dt), written without the difference, which float32 would round off
+    cap = (2.0 * dist / (torch.sqrt(dt**2 + 2.0 * dist / gentle) + dt)).clamp(max=max_vel)
+    dv = delta / dt * (cap * dt / dist).clamp(max=1.0) - traj_v
+    v = traj_v + dv * (acc * dt / dv.abs().amax(dim=1, keepdim=True).clamp(min=1e-12)).clamp(max=1.0)
+    return ik_q + v * dt, v
+
+
 class IKPostureArmAction(_BoundedTargets):
     """Arm joint targets: a base controller toward the arm command's joint solution, plus the policy's residual.
 
@@ -176,8 +202,8 @@ class IKPostureArmAction(_BoundedTargets):
       least squares re-solved every step; the default angles for the rest pose), inside the target bounds less
       limit_margin;
     - the trajectory: the target moves from its own last value toward the posture, each arm's joints together along
-      the straight joint-space line, the fastest at trajectory_max_vel, slowed to stop at the posture and its velocity
-      changed by at most trajectory_max_acc (_synchronized_step);
+      the straight joint-space line, the fastest at trajectory_max_vel, starting and arriving gently
+      (trajectory_gentle_acc) and never changing its velocity by more than trajectory_max_acc (_synchronized_step);
     - the gravity offset: each arm joint's gravity torque at the trajectory's target (the command's ArmKinematics, the
       URDF's masses, gravity from the pelvis's projected gravity) over its nominal kp, so the PD holds the target's
       angles instead of sagging under the arms' weight;
@@ -393,22 +419,13 @@ class IKPostureArmAction(_BoundedTargets):
 
     def _synchronized_step(self) -> torch.Tensor:
         """(N, joints): the trajectory's next target: all coordinated upper-body joints (torso + both arms when torso
-        is unlocked, else per arm) along the straight joint-space line to the posture, the fastest at
-        trajectory_max_vel, slowed to stop at the posture and velocity changed by at most trajectory_max_acc."""
-        cfg, dt = self.cfg, self._env.step_dt
-        vmax, amax = cfg.trajectory_max_vel, cfg.trajectory_max_acc
+        is unlocked, else per arm) one gentle_step further to the posture."""
+        cfg = self.cfg
         ik = self._ik_q.clone()
-        groups = [self._upper_cols] if self._torso_col is not None else self._arm_cols
-        for cols in groups:
-            delta = self._posture[:, cols] - self._ik_q[:, cols]
-            dist = delta.abs().amax(dim=1, keepdim=True).clamp(min=1e-9)
-            cap = (2.0 * amax * dist).sqrt().clamp(max=vmax)
-            v_want = delta / dt * (cap * dt / dist).clamp(max=1.0)
-            v = self._traj_v[:, cols]
-            dv = v_want - v
-            v = v + dv * (amax * dt / dv.abs().amax(dim=1, keepdim=True).clamp(min=1e-12)).clamp(max=1.0)
-            self._traj_v[:, cols] = v
-            ik[:, cols] = self._ik_q[:, cols] + v * dt
+        for cols in [self._upper_cols] if self._torso_col is not None else self._arm_cols:
+            ik[:, cols], self._traj_v[:, cols] = gentle_step(
+                self._ik_q[:, cols], self._traj_v[:, cols], self._posture[:, cols], self._env.step_dt, cfg.trajectory_max_vel,
+                cfg.trajectory_max_acc, cfg.trajectory_gentle_acc, GENTLE_PAST)
         return ik
 
     def reset(self, env_ids: Sequence[int] | None = None) -> None:
@@ -451,7 +468,10 @@ class IKPostureArmActionCfg(JointPositionActionCfg):
     """rad/s: each arm's joints move together along the straight joint-space line to the posture, the fastest at this
     speed (IKPostureArmAction._synchronized_step)."""
     trajectory_max_acc: float = 10.0
-    """rad/s^2 of the fastest-changing joint."""
+    """rad/s^2 of the fastest-changing joint, at most."""
+    trajectory_gentle_acc: float = 3.0
+    """rad/s^2 of it for starts and arrivals: GOLEM's GENTLE_ACC (golem_control controllers/whole_body.py), a constant
+    there, so the export does not carry it."""
     arrived_tol: float = 0.01
     """rad: the trajectory has arrived with its target this close to the posture ..."""
     arrived_reach_tol: float = 0.01

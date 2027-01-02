@@ -208,6 +208,13 @@ def settings_asked(base, overrides: list[str]) -> dict:
     return {"overrides": list(overrides), "arms_correction": gain}
 
 
+def arms_start(base) -> float | None:
+    """For a report's head: rad/s^2 with which the arms' trajectory started (trajectory_gentle_acc, GOLEM's rule); None: no arms.
+    Reports without it are from before 2027-01-01, when it started with up to 10: don't compare them with these."""
+    terms = base.action_manager.active_terms
+    return getattr(base.action_manager.get_term("arm_pos").cfg, "trajectory_gentle_acc", None) if "arm_pos" in terms else None
+
+
 def configure_eval_env(
     env_cfg,
     *,

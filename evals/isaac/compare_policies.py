@@ -57,14 +57,16 @@ def plain(text: str | None):
     return None if text is None else (text, None, None)
 
 
-def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
-    """(row name -> (text, value, standard error) or None, the corrections' gains its reports name)."""
+def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set, set]:
+    """(row name -> (text, value, standard error) or None, the corrections' gains its reports name, how the arms started in them)."""
     name, _, stand = folder.partition(":")
-    at, out, gains = root / name, {}, set()
+    at, out, gains, starts = root / name, {}, set(), set()
 
     def kept(report):
         if report is not None:
-            gains.add((report.get("meta") or report).get("arms_correction"))
+            head = report.get("meta") or report
+            gains.add(head.get("arms_correction"))
+            starts.add(head.get("arms_start_radps2"))
         return report
 
     # -- standing with hand goals
@@ -96,7 +98,7 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
                     hits[joint] = hits.get(joint, 0) + k
             out["joints"] = plain(", ".join(sorted(hits, key=hits.get, reverse=True)[:3]))
     d = load(stalls) if stalls else None
-    if d and "arm_work_stalls" in d:
+    if d and "arm_work_stalls" in d and starts <= {d.get("arms_start_radps2")}:  # the same arm start
         out["stalls"] = plain(f"{d['arm_work_stalls']['fell_pct']:.1f} %")
 
     # -- small steps
@@ -161,8 +163,8 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
     # -- the normal tests
     d = kept(load(at / "normal" / "report.json"))
     if d:
-        starts = d["gantry_stress"]["scenarios"].values()
-        out["hoist"] = share(sum(s["falls"] for s in starts), sum(s["num_envs"] for s in starts))
+        hoists = d["gantry_stress"]["scenarios"].values()
+        out["hoist"] = share(sum(s["falls"] for s in hoists), sum(s["num_envs"] for s in hoists))
         out["velocity"] = plain(f"{d['legs_arms_home']['lin_vel_err_walk_mean_mps']:.3f}")
         still, walk = d["arms_legs_still"], d["walk_and_arms"]["arms"]
         out["normal_hand_stand"] = plain(f"{still['end_pos_err_median_mm']:.1f} / {still['end_pos_err_mean_mm']:.1f}")
@@ -170,7 +172,7 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
         falls, n = walk["falls"] + walk.get("pre_walk_falls", 0), d["meta"]["num_envs"]  # several goals a robot: the robots' error
         out["normal_falls"] = (share(falls / walk["goals"] * n, n, f"{falls} of {walk['goals']}") if "pre_walk_falls" in walk else
                                plain(f"{falls} of {walk['goals']} (without the walk before)"))
-    return out, gains
+    return out, gains, starts
 
 
 def far_goals() -> list[int]:
@@ -294,12 +296,15 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
     stalls = {k: Path(v) for k, v in (s.rsplit("=", 1) for s in args.stalls)}
-    read, gains = {"columns": [], "mark": []}, {}
+    read, gains, starts = {"columns": [], "mark": []}, {}, {}
     for group in read:
         for text in getattr(args, group):
             title, folder = text.rsplit("=", 1)
-            rows, gains[title] = column(args.root, folder, stalls.get(title))
+            rows, gains[title], starts[title] = column(args.root, folder, stalls.get(title))
             read[group].append((title, rows))
+    if len(set().union(*starts.values())) > 1:
+        raise SystemExit("[compare] these results ran with different starts of the arms (rad/s^2; None: up to 10, before 2027-01-01) "
+                         f"and can't be compared: {', '.join(f'{k}: {sorted(map(str, v))}' for k, v in starts.items())}")
     out = table(read["columns"], read["mark"])
     out += ("\nTwo numbers are the median and the 95th percentile unless the row says otherwise; the median is judged. Mark: the best "
             "policy's result, the better one of its columns. Better and worse: by more than chance (1 % in each row, so in many rows one "
@@ -310,6 +315,8 @@ def main() -> None:
         out += f"\n**Not the same arm correction everywhere:** {', '.join(f'{k}: {sorted(map(str, v))}' for k, v in gains.items())}\n"
     elif seen:
         out += f"\nThe arms' learned correction: x {seen.pop():g}.\n"
+    for start in set().union(*starts.values()):
+        out += f"\nThe arms start {f'gently, with {start:g} rad/s^2, as in GOLEM' if start else 'with up to 10 rad/s^2: the rule before 2027-01-01, GOLEM starts with 3'}.\n"
     if args.out:
         args.out.write_text(out)
     print(out)

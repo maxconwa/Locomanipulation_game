@@ -309,7 +309,7 @@ def run(args, hydra_args, body) -> None:
             E.load_agent(runner, ckpt, agent)
         runner.agent.enable_training_mode(False, apply_to_models=True)
         base.event_manager.get_term_cfg("prepose").params["prob"] = 0.0
-        report = {"checkpoint": ckpt, "task": task, "imu_lag_ms": list(args.imu_lag_ms), "seed": args.seed,
+        report = {"checkpoint": ckpt, "task": task, "imu_lag_ms": list(args.imu_lag_ms), "seed": args.seed, "arms_start_radps2": E.arms_start(base),
                   **E.settings_asked(base, hydra_args)}
         with torch.inference_mode():
             body(Rollout(base, runner), report, out)
