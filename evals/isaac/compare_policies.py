@@ -24,6 +24,8 @@ from pathlib import Path
 
 import numpy as np
 
+from evals.isaac.small_steps import GOLEM_TOL
+
 Z = 2.6  # two-sided 1 %
 LIMITS = ("position", "velocity", "torque")
 
@@ -108,6 +110,8 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
             there = far & up & (z["pos"] <= z["tol"]) & (z["yaw"] <= d["tol"][1])
             key = f"{hands}{kind}"
             out[f"arrive_{key}"] = share(there.sum(), int(far.sum()))
+            near = far & up & (z["pos"] <= GOLEM_TOL[0]) & (z["yaw"] <= GOLEM_TOL[1])
+            out[f"arrive_golem_{key}"] = share(near.sum(), int(far.sum()))
             out[f"off_{key}"] = median(100.0 * z["pos"][far & up])
             out[f"step_falls_{key}"] = share(z["fell"].sum() + before, len(up) + before, "{:.1f} %")
             if hands == "goals" and not kind:
@@ -192,7 +196,8 @@ ROWS = [
     ("**Small steps of 5 cm and up**", None, 0),
     *((f"{key}_{hands}{kind}", f"{text}, hands {'at rest' if hands == 'rest' else 'on goals'}{', coasts measured here' if kind else ''}", better)
       for kind in ("", "_coasts") for hands in ("rest", "goals")
-      for key, text, better in (("arrive", "arrive within 3 cm and 5 deg", 1), ("off", "off by, cm", -1),
+      for key, text, better in (("arrive_golem", "arrive within GOLEM's 8 cm and 0.15 rad", 1),
+                                ("arrive", "arrive within 3 cm and 5 deg", 1), ("off", "off by, cm", -1),
                                 ("step_falls", "robots that fell (all goals)", -1))),
     ("**Walking**", None, 0),
     ("speed_forward", "forward, ordered 0.20 / 0.30 / 0.50 m/s", 0), ("speed_back", "back, the same", 0),
@@ -252,7 +257,8 @@ def table(columns: list[tuple[str, dict]], marks: list[tuple[str, dict]]) -> str
             said = verdict(cell, mark, better)
             if better and (said or "coasts" not in key):  # a policy that is given places has no coasts to measure
                 found[title][said].append((key, f"{part}: {name}"))
-            texts.append("-" if cell is None else cell[0] + (f" ({said})" if said else ""))
+            apart = f": {cell[1] - mark[1]:+.1f} ± {math.hypot(cell[2], mark[2]):.1f}" if said == "same" else ""
+            texts.append("-" if cell is None else cell[0] + (f" ({said}{apart})" if said else ""))
         texts += ["-" if mark is None else f"**{mark[0]}**"] + ["-" if c is None else c[0] for c in best]
         lines.append(f"| {name} | " + " | ".join(texts) + " |")
     empty = lambda i: lines[i].startswith("| **") and (i + 1 == len(lines) or lines[i + 1].startswith("| **"))  # noqa: E731
@@ -291,7 +297,7 @@ def main() -> None:
     out = table(read["columns"], read["mark"])
     out += ("\nTwo numbers are the median and the 95th percentile unless the row says otherwise; the median is judged. Mark: the best "
             "policy's result, the better one of its columns. Better and worse: by more than chance (1 % in each row, so in many rows one "
-            "may be wrong). The deploy gate has its own marks. Hand error standing: only where no foot left the ground in the last "
+            "may be wrong). Same: not proven different, which is not equal; behind it the difference to the mark and its standard error. The deploy gate has its own marks. Hand error standing: only where no foot left the ground in the last "
             "2 s (small steps: 2.5 s, and the goal was reached or the step skill had ended). All in PhysX.\n" + f"\nA wish list, no marks: {WISHES}.\n")
     seen = set().union(*gains.values())
     if len(seen) > 1 or None in seen:
