@@ -75,6 +75,8 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set]:
         out["fell"] = share(round(a["fell_pct"] * n / 100), n, f"{{:.1f}} % of {n}")
         # goals of one robot are not independent: the error is that of n robots
         out["steps"] = share(a["goals_with_unordered_step_pct"] * n / 100, n)
+        out["rocks"] = share(a["rocking_over_1deg_pct"] * n / 100, n)  # as above: the error is that of n robots
+        out["rocking"] = plain("{median} / {p95}".format(**a["rocking_deg"]))
         out["moved"] = plain("{median} / {p95}".format(**a["base_moved_per_goal_cm"]))
         out["turned"] = plain("{median} / {p95}".format(**a["turned_over_all_goals_deg"]))
         still = a.get("hand_error_standing")  # older files don't leave out the robots that stepped: no verdict
@@ -186,6 +188,7 @@ SLOW = "forward 0.05 / 0.07 / 0.10 / 0.15, sideways 0.10 m/s, turning 0.10 / 0.2
 ROWS = [
     ("**Standing, new hand goals**", None, 0),
     ("fell", "robots that fell in 40 s", -1), ("steps", "hand goals with a step nobody ordered", -1),
+    ("rocks", "hand goals with more than 1 deg of rocking (pitch, last 2 s)", -1), ("rocking", "... rocking, deg", 0),
     ("moved", "base moved per goal, cm", 0), ("turned", "turned over all goals, deg", 0),
     ("leg_limits", "robots past a GOLEM limit, by a leg joint", -1), ("arm_limits", "... by an arm joint or the torso", 0),
     ("limits", "... by any joint", 0), ("which", "... by position / velocity / torque, %", 0),
