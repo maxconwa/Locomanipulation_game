@@ -6,7 +6,8 @@ times a second from a pose as late and noisy as the one the waypoint policies we
 - a policy that is given velocities: --speeds along the path from the nearest point on it, GAIN x the way to the path and the
   path's turn 0.5 s ahead plus GAIN x the heading error, within that speed and Nav2's 0.5 rad/s, changed no faster than Nav2's smoother
   lets it. MPPI, the local controller Nav2 runs in GOLEM, looks ahead and weighs its orders differently: this is a stand-in.
-- a policy that is given places: a place on the path, so far ahead that the task's own law walks at that speed
+- a policy that is given places: a place on the path, so far ahead that the task's own law walks at that speed, or --ahead m: it
+  sees the way left to it in its own frame, as measured, and exactly zero once ordered to stand
   (--by velocities: as the others, each order as a constant way left, which is how GOLEM hands it Nav2's orders).
 At less than 0.25 m from the end, Nav2's tolerance, the robot is ordered to stand, and does so for --rest_s.
 
@@ -130,7 +131,7 @@ def follow_path(r, args, seed: int, hands: str) -> dict[str, np.ndarray]:
     path, late = Path5m(r.pose(), mirrored), LatePose(r)
     places = r.orders.places and args.by == "places"
     if places:  # the law's speed is speed_gain x the way left
-        ahead = torch.round(speed / r.vel.cfg.speed_gain / SPACING).long()
+        ahead = torch.round((speed / r.vel.cfg.speed_gain if args.ahead is None else torch.full_like(speed, args.ahead)) / SPACING).long()
         r.vel.go_to(r.ids, torch.zeros(n, 3, device=device))
         late.lag = r.vel._lag  # the place ahead and the way left come from the same measured pose
 
@@ -256,6 +257,7 @@ def main() -> None:
     parser.add_argument("--num_envs", type=int, default=512)
     parser.add_argument("--speeds", type=float, nargs="+", default=[0.2, 0.3], help="m/s, shared out over the robots (Nav2 orders up to 0.2).")
     parser.add_argument("--by", choices=("places", "velocities"), default="places", help="How a policy that is given places gets the path.")
+    parser.add_argument("--ahead", type=float, default=None, help="m: the place this far ahead at every speed (policies given places).")
     parser.add_argument("--hands", choices=("rest", "goals", "both"), default="goals")
     parser.add_argument("--rest_s", type=float, default=5.0, help="Standing at the end.")
     parser.add_argument("--limit", type=float, default=2.5, help="Time for the walk, x the path's length / the slowest speed.")
@@ -266,8 +268,8 @@ def main() -> None:
 
     def body(r: AF.Rollout, report: dict, out: Path):
         by = "places" if r.orders.places and args.by == "places" else "velocities"
-        report.update(policy=f"{out.parent.parent.name} {out.name}", by=by, hands={}, orders=f"Ordered as {by}, 20 times a second.")
-        name = "follow_path" + ("_velocities" if r.orders.places and by == "velocities" else "")
+        report.update(policy=f"{out.parent.parent.name} {out.name}", by=by, hands={}, orders=f"Ordered as {by}, 20 times a second." + (f" The place {args.ahead:g} m ahead." if args.ahead is not None and by == "places" else ""))
+        name = "follow_path" + ("_velocities" if r.orders.places and by == "velocities" else "" if args.ahead is None else f"_{100 * args.ahead:g}cm_ahead")
         for hands in ("rest", "goals") if args.hands == "both" else (args.hands,):
             rows = follow_path(r, args, args.seed + 6, hands)
             np.savez(out / f"{name}_{hands}.npz", **rows)

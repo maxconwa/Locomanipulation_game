@@ -225,7 +225,7 @@ ROWS = [
     ("**A curved path of 5 m, hands on goals**", None, 0),
     ("path_falls", "robots that fell", -1), ("path_end", "get to its end", 1), ("path_off", "off the path, mean over the walk, cm", -1),
     ("path_off_max", "... at most, cm", 0), ("path_heading", "heading from the path's, mean, deg", -1),
-    ("path_pitch", "rocking while walking, pitch, deg", -1), ("path_roll", "... roll, deg", 0),
+    ("path_pitch", "rocking while walking, pitch, deg", -1), ("path_roll", "... roll, deg", -1),
     ("path_pace", "real speed, ordered 0.20 / 0.30 m/s", 0),
     ("**Pushes of 0.25 s and the hoist**", None, 0),
     *((f"{key}_{mode}_{f}", f"{text} {f} N, {mode}", better) for mode in ("standing", "walking") for f in (60, 140)
@@ -236,7 +236,7 @@ ROWS = [
 
 ALONE = ("push_standing_140", "push_walking_140")
 """Count, but alone they rule no policy out."""
-GAINS = ("fell", "steps", "arrive_", "off_", "hand_arm_work", "hand_stand")
+GAINS = ("fell", "steps", "arrive_", "off_", "hand_arm_work", "hand_stand", "path_off", "path_pitch", "path_roll")
 WALKING_HANDS = (("walk_hand_steps", "small steps"), ("walk_hand_speeds", "held speeds"), ("walk_hand_normal", "normal test, median / mean"))
 """Never judged (Max, 2027-01-01): one line under the table."""
 WISHES = ("falls in arm work at most 1 %; goals with an unordered step at most 1 %; hand error standing at most 8 / 25 mm; "

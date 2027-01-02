@@ -257,7 +257,7 @@ def _walk_the_path(places: bool, by: str, slow: float = 1.0):
     if slow != 1.0:  # a robot that does less than it is ordered
         kind = type(base.vel)
         base.vel.__class__ = type("Slow", (kind,), {"command": property(lambda term: slow * kind.command.fget(term))})
-    return FP.follow_path(Rollout(base), SimpleNamespace(speeds=[0.2, 0.3], by=by, rest_s=5.0, limit=2.5), 0, "rest")
+    return FP.follow_path(Rollout(base), SimpleNamespace(speeds=[0.2, 0.3], by=by, ahead=None, rest_s=5.0, limit=2.5), 0, "rest")
 
 
 def test_a_robot_that_moves_as_ordered_keeps_to_the_path():
