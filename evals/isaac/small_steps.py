@@ -175,12 +175,32 @@ class Places:
         return "arrived by its own measure"
 
 
+class LatePose:
+    """The robots' pose as the waypoint policies' training measures it: late (drawn once per robot) and with noise."""
+
+    def __init__(self, r):
+        import torch
+        from locomanipulation_game.tasks.locomanip_marl.mdp.waypoint import WaypointCommandCfg
+        lag, self.noise, dt = WaypointCommandCfg().pose_lag_s, WaypointCommandCfg().pose_noise, float(r.base.step_dt)
+        self.ids = r.ids
+        self.lag = torch.randint(round(lag[0] / dt), round(lag[1] / dt) + 1, (len(r.ids),), device=r.base.device)
+        self.past = r.pose().repeat(round(lag[1] / dt) + 1, 1, 1)  # newest first
+
+    def keep(self, pose):
+        """Every step: the true pose now."""
+        import torch
+        self.past = torch.cat([pose.unsqueeze(0), self.past[:-1]])
+
+    def read(self):
+        import torch
+        late = self.past[self.lag, self.ids]
+        return late + (2.0 * torch.rand_like(late) - 1.0) * late.new_tensor([self.noise[0], self.noise[0], self.noise[1]])
+
+
 class Skill:
     """Walks a policy that takes velocities to the goals with GOLEM's step skill."""
 
     def __init__(self, r, args):
-        import torch
-        from locomanipulation_game.tasks.locomanip_marl.mdp.waypoint import WaypointCommandCfg
         coasts = measured_coasts(r, args.seed + 4) if args.coasts == "here" else {}
         self.r, self.cfg = r, golem_step.StepCfg(lin_tol=args.skill_tol[0], ang_tol=args.skill_tol[1], **coasts)
         self.ordered_as = f"velocities, by GOLEM's step skill with a tolerance of {args.skill_tol[0]:g} m and {args.skill_tol[1]:g} rad"
@@ -189,30 +209,21 @@ class Skill:
                 f"{k.removeprefix('lmg_coast_')} {v}" for k, v in coasts.items())
         self.dt = float(r.base.step_dt)
         self.every = round(1.0 / (golem_step.RATE_HZ * self.dt))
-        lag, self.noise = WaypointCommandCfg().pose_lag_s, WaypointCommandCfg().pose_noise
-        n, device = r.base.num_envs, r.base.device
-        self.lag = torch.randint(round(lag[0] / self.dt), round(lag[1] / self.dt) + 1, (n,), device=device)
-        self.past = r.pose().repeat(round(lag[1] / self.dt) + 1, 1, 1)  # newest first
-
-    def _measured(self):
-        import torch
-        late = self.past[self.lag, self.r.ids]
-        size = late.new_tensor([self.noise[0], self.noise[0], self.noise[1]])
-        return (late + (2.0 * torch.rand_like(late) - 1.0) * size).tolist()
+        self.late = LatePose(r)
 
     def start(self, offset):
         import torch
         self.k, self.command = 0, torch.zeros_like(offset)
-        self.past[:] = self.r.pose()
-        self.runs = [golem_step.StepRun(self.cfg, o, 0.0, p) for o, p in zip(offset.tolist(), self._measured())]
+        self.late.past[:] = self.r.pose()
+        self.runs = [golem_step.StepRun(self.cfg, o, 0.0, p) for o, p in zip(offset.tolist(), self.late.read().tolist())]
         self.steps = [run.run() for run in self.runs]
         self.how: list[str | None] = [None] * len(self.runs)
 
     def step(self, gone):
         import torch
-        self.past = torch.cat([self.r.pose().unsqueeze(0), self.past[:-1]])
+        self.late.keep(self.r.pose())
         if self.k % self.every == 0:
-            poses, gone, now, commands = self._measured(), gone.tolist(), self.k * self.dt, self.command.tolist()
+            poses, gone, now, commands = self.late.read().tolist(), gone.tolist(), self.k * self.dt, self.command.tolist()
             for i, steps in enumerate(self.steps):
                 if self.how[i] is not None:
                     continue

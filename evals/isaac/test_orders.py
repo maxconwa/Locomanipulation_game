@@ -4,8 +4,10 @@ graphics card, but Isaac Lab's Python. python -m evals.isaac.test_orders (or pyt
 import math
 from types import SimpleNamespace
 
+import numpy as np
 import torch
 
+from evals.isaac import follow_path as FP
 from evals.isaac import small_steps as SS
 from evals.isaac import steady_walks as SW
 from evals.isaac.orders import WaypointOrders, orders_for
@@ -66,6 +68,9 @@ class Rollout:
 
     def pose(self):
         return self.base.xyyaw.clone()
+
+    def roll_pitch(self):
+        return torch.zeros(self.base.num_envs, 2)
 
 
 def test_the_task_decides():
@@ -218,13 +223,60 @@ def test_ordered_velocities_are_held():
     for places in (True, False):
         for slow in (False, True):
             r = Rollout(Base(places, 2 * len(SW.order_list(slow))))
-            rows = SW.steady_walks(r, SimpleNamespace(walk_s=8.0, over_s=5.0, slow=slow), 0, "rest")
+            rows = SW.steady_walks(r, SimpleNamespace(walk_s=8.0, over_s=5.0, slow=slow, grid=False), 0, "rest")
             table = SW.table(rows, slow)
             for name, t in table.items():
                 assert abs(t["speed"] - float(name.split()[1])) < 2e-3 and t["across_mps"] < 2e-3, (places, name, t)
                 assert t["steps_pct"] == 100.0
             text = SW.markdown({"policy": "p", "task": "t", "seed": 0, "orders": "", "hands": {"rest": table}})
             assert text.count("\n| ") == 1 + len(table)
+
+
+def test_the_grid_of_speeds():
+    for places in (True, False):
+        r = Rollout(Base(places, 2 * len(SW.order_list(grid=True))))
+        rows = SW.grid_table(SW.steady_walks(r, SimpleNamespace(walk_s=8.0, over_s=5.0, slow=False, grid=True), 0, "rest"))
+        assert len(rows) == 42
+        for name, t in rows.items():
+            assert t["of_order_pct"] == 100 and max(abs(t[k] or 0.0) for k in ("forward", "left", "turn")) < 2e-3, (places, name, t)
+        text = SW.grid_markdown({"policy": "p", "task": "t", "seed": 0, "orders": "", "walk_s": 8.0, "over_s": 5.0, "hands": {"rest": rows}})
+        assert text.count("\n| ") == 43
+
+
+def test_the_path():
+    for mirrored in (False, True):
+        p = FP.path_points(mirrored)
+        assert abs(FP.LENGTH - 5.0) < 0.01 and abs(np.hypot(*np.diff(p[:, :2], axis=0).T).sum() - FP.LENGTH) < 0.01
+        # a half circle of 0.7 m radius and one back: 2.8 m to the side, looking forward again
+        assert np.allclose(p[-1, :3], (0.6, -2.8 if mirrored else 2.8, 0.0), atol=0.01) and np.hypot(p[:, 0], p[:, 1]).max() < 3.0
+
+
+def _walk_the_path(places: bool, by: str, slow: float = 1.0):
+    torch.manual_seed(4)
+    base = Base(places, 40)
+    if slow != 1.0:  # a robot that does less than it is ordered
+        kind = type(base.vel)
+        base.vel.__class__ = type("Slow", (kind,), {"command": property(lambda term: slow * kind.command.fget(term))})
+    return FP.follow_path(Rollout(base), SimpleNamespace(speeds=[0.2, 0.3], by=by, rest_s=5.0, limit=2.5), 0, "rest")
+
+
+def test_a_robot_that_moves_as_ordered_keeps_to_the_path():
+    for places, by in ((True, "places"), (True, "velocities"), (False, "places")):
+        rows = _walk_the_path(places, by)
+        assert rows["reached"].all() and not rows["fell"].any()
+        assert rows["off"].max() < 0.05 and rows["off_max"].max() < 0.08, (places, by, rows["off"].max(), rows["off_max"].max())
+        assert rows["heading"].max() < 8.0, (places, by, rows["heading"].max())
+        ratio = rows["pace"] / rows["speed"]  # this robot goes by the true way left, which is shorter than the late one the policies see
+        assert ratio.max() < 1.05 and ratio.min() > (0.7 if by == "places" and places else 0.9), (places, by, ratio)
+        t = FP.table(rows)
+        assert set(t) == {"0.2 m/s", "0.3 m/s"} and t["0.2 m/s"]["hand_stand"] is None and not rows["step_rest"].any()
+        assert FP.markdown({"policy": "p", "task": "t", "seed": 0, "orders": "", "hands": {"rest": t}}).count("\n| ") == 12
+
+
+def test_a_slow_robot_still_keeps_to_the_path():
+    rows = _walk_the_path(False, "velocities", slow=0.75)
+    assert rows["reached"].all() and rows["off"].max() < 0.08
+    assert (np.abs(rows["pace"] / rows["speed"] - 0.75) < 0.08).all()
 
 
 if __name__ == "__main__":

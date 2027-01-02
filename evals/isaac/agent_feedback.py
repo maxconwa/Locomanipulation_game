@@ -140,10 +140,14 @@ class Rollout:
     def pose(self) -> torch.Tensor:
         return self.vel.pelvis_pose().clone()
 
-    def pitch(self) -> torch.Tensor:
+    def roll_pitch(self) -> torch.Tensor:
+        """(n, 2), rad."""
         from locomanipulation_game.lab.math import euler_xyz_from_quat
         from locomanipulation_game.lab.view import data as lab_data
-        return _wrap(euler_xyz_from_quat(lab_data(self.robot).root_quat_w)[1])
+        return _wrap(torch.stack(euler_xyz_from_quat(lab_data(self.robot).root_quat_w)[:2], dim=1))
+
+    def pitch(self) -> torch.Tensor:
+        return self.roll_pitch()[:, 1]
 
     def lifted(self) -> torch.Tensor:
         """(n, 2): the feet off the ground."""

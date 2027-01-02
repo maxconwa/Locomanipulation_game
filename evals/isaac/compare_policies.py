@@ -1,7 +1,7 @@
 """One table of several policies from their PhysX tests: the rows are the measures, the columns the policies.
 
 Reads, in <root>/<folder> of each column, what is there of: agent_feedback (arm_work*/), small_steps (steps/), steady_walks
-(walks/, slow/), push_test (push_standing*/, push_walking/) and evaluate (normal/). What is missing is "-".
+(walks/, slow/), follow_path (path/), push_test (push_standing*/, push_walking/) and evaluate (normal/). What is missing is "-".
 
 The mark of a row is the best policy's result in the same test (Max, 2027-01-01), the better one where --mark names several
 columns of it (on the robot it trained on, and on the others' one). Each policy is better, the same or worse: different by over
@@ -149,6 +149,17 @@ def column(root: Path, folder: str, stalls: Path | None) -> tuple[dict, set, set
         out["slow_steps"] = plain(" / ".join(f"{v['steps_pct']:.0f}" for v in rows.values()) or None)
         out["slow_speeds"] = plain(" / ".join("-" if v["speed"] is None else f"{v['speed']:.2f}" for v in rows.values()) or None)
 
+    # -- the long path
+    d = kept(load(at / "path" / "follow_path.json"))
+    if d and "goals" in d["hands"]:
+        z = dict(np.load(at / "path" / "follow_path_goals.npz"))
+        up = ~z["fell"]
+        out["path_falls"] = share(z["fell"].sum(), len(up))
+        out["path_end"] = share((up & z["reached"]).sum(), len(up))
+        for key, scale in (("off", 100.0), ("off_max", 100.0), ("heading", 1.0), ("pitch", 1.0), ("roll", 1.0)):
+            out[f"path_{key}"] = median(scale * z[key][up], "{:.2f} / {:.2f}" if key in ("pitch", "roll") else "{:.1f} / {:.1f}")
+        out["path_pace"] = plain(" / ".join(f"{np.median(z['pace'][up & (z['speed'] == v)]):.2f}" for v in np.unique(z["speed"])))
+
     # -- pushes
     for mode in ("standing", "walking"):
         files = [at / f"push_{mode}_{stand}" / "push_test.json"] if stand and mode == "standing" else []
@@ -207,10 +218,15 @@ ROWS = [
     ("**Walking**", None, 0),
     ("speed_forward", "forward, ordered 0.20 / 0.30 / 0.50 m/s", 0), ("speed_back", "back, the same", 0),
     ("speed_sideways", "sideways, the same", 0), ("speed_turning", "turning, ordered 0.30 / 0.60 rad/s", 0),
-    ("speed_error", "off the ordered speed, %", -1), ("walk_falls", "robots that fell", -1),
+    ("speed_error", "off the ordered speed, % (no mark)", 0), ("walk_falls", "robots that fell", -1),
     ("slow_steps", f"slow orders ({SLOW}): take a step, %", 0), ("slow_speeds", "... speed reached", 0),
     ("velocity", "velocity error walking (normal test), m/s", 0),
     ("normal_falls", "falls walking with hand goals (normal test), goals", -1),
+    ("**A curved path of 5 m, hands on goals**", None, 0),
+    ("path_falls", "robots that fell", -1), ("path_end", "get to its end", 1), ("path_off", "off the path, mean over the walk, cm", -1),
+    ("path_off_max", "... at most, cm", 0), ("path_heading", "heading from the path's, mean, deg", -1),
+    ("path_pitch", "rocking while walking, pitch, deg", -1), ("path_roll", "... roll, deg", 0),
+    ("path_pace", "real speed, ordered 0.20 / 0.30 m/s", 0),
     ("**Pushes of 0.25 s and the hoist**", None, 0),
     *((f"{key}_{mode}_{f}", f"{text} {f} N, {mode}", better) for mode in ("standing", "walking") for f in (60, 140)
       for key, text, better in (("push", "stay up at" if f < 100 else "(counts, doesn't decide alone) stay up at", 1), ("away", "end away from their place, cm, after", 0))),
@@ -225,7 +241,7 @@ WALKING_HANDS = (("walk_hand_steps", "small steps"), ("walk_hand_speeds", "held 
 """Never judged (Max, 2027-01-01): one line under the table."""
 WISHES = ("falls in arm work at most 1 %; goals with an unordered step at most 1 %; hand error standing at most 8 / 25 mm; "
           "stay up at 60 N 99 %, at 140 N 95 % standing and 90 % walking; 95 % of the small steps within 8 cm and "
-          "0.15 rad; speeds within 15 % of the order; a leg joint past a GOLEM limit in at most 1 % of the robots; no fall at the hoist")
+          "0.15 rad; a leg joint past a GOLEM limit in at most 1 % of the robots; no fall at the hoist")
 """Not marks: what would be good for block stacking (proposed 2027-01-01)."""
 
 
